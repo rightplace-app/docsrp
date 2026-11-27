@@ -1,0 +1,3627 @@
+{
+  "schemaVersion": 2,
+  "runtime": "portable",
+  "portable": {
+    "profile": "portable-wasm-v1",
+    "methodsEntry": "dist/methods.wasm",
+    "commands": [
+      "cmd_clipboard_copy_files",
+      "cmd_clipboard_read_files",
+      "cmd_download_to_temp",
+      "cmd_fs_copy_files",
+      "cmd_fs_create_file",
+      "cmd_fs_create_folder",
+      "cmd_fs_delete",
+      "cmd_fs_list_entries",
+      "cmd_fs_move_files",
+      "cmd_fs_read_file",
+      "cmd_fs_read_file_base64",
+      "cmd_fs_rename",
+      "cmd_fs_stat",
+      "cmd_fs_write_binary",
+      "cmd_fs_write_binary_unique",
+      "cmd_fs_write_file",
+      "cmd_fs_write_file_base64",
+      "cmd_get_project",
+      "cmd_git_ignored_paths",
+      "cmd_list_resources_by_type",
+      "cmd_notify_resource_content_changed",
+      "cmd_pdf_page_count",
+      "cmd_pdf_render_page",
+      "cmd_pdf_rotate_pages"
+    ]
+  },
+  "id": "@rightplace/docs",
+  "version": "0.10.7",
+  "package": {
+    "sdkVersion": "^0.1.0",
+    "minHostVersion": "1.0.0-rc.20",
+    "publisher": {
+      "name": "RightPlace"
+    },
+    "requiresPlatformApi": {
+      "methods": 1
+    }
+  },
+  "name": "Docs",
+  "description": "Create and edit Markdown documents, CSV spreadsheets and multi-page canvases in one library.",
+  "deleteMessage": "If this Docs Applet uses an external path, deleting it only unlinks that folder from this project. The external files stay in place.",
+  "agent_instruction": "Manage markdown documents inside a docs resource. The applet mixes THREE identifier conventions — mind them: fs ops take `path`+`basePath` (absolute; basePath = configJson.folderPath from `rprp resource get <resourceId>`), graph/publish ops take `projectId` (`rprp context project`), and search/linkAudit take `resourceId` directly. File ops (path+basePath): listEntries, readFile, writeFile, createFile, createFolder, rename, copyFiles, moveFiles, delete. Doc-graph ops (projectId, plus folderPath for scanLinks/getUnlinkedMentions): scanLinks, getBacklinks, getUnlinkedMentions, getTags. Templates (folderPath): listTemplates, getTemplate. Publish administration (projectId): createSite, setAcl, getAcl. Content publication is performed by the explicit pub-store workflow, not private sync. Composed verbs (resourceId): searchDocs (path+text query across the resource) and linkAudit (broken/orphan-link rollup). Teardown of a published site is UI-only (no agent tool). See each skill for exact call shapes.",
+  "author": "RightPlace Team",
+  "icon": "FileText",
+  "color": "#3b82f6",
+  "category": "Content",
+  "published": true,
+  "defaultTabType": "docs",
+  "resourceTypes": [
+    "docs"
+  ],
+  "tabs": [
+    { "id": "content", "label": "Browse" },
+    { "id": "agent" },
+    { "id": "settings" },
+    { "id": "appearance", "label": "Appearance", "mountApplet": true }
+  ],
+  "widgetPanels": [
+    {
+      "id": "docs-pdf-pages-widget",
+      "label": "Pages",
+      "iconName": "FileText",
+      "matchType": "docs",
+      "matchFileExt": [
+        "pdf"
+      ],
+      "exportName": "WidgetPanel",
+      "order": 5
+    },
+    {
+      "id": "docs-links-widget",
+      "label": "Links",
+      "iconName": "Link",
+      "matchType": "docs",
+      "matchFileExt": [
+        "md"
+      ],
+      "exportName": "LinksPanel",
+      "order": 4
+    }
+  ],
+  "scopes": [
+    "system:sidecar",
+    "resources:read",
+    "projects:read",
+    "docs:read",
+    "docs:write",
+    "storage:kv",
+    "events:emit",
+    "fs:local:read",
+    "fs:local:write",
+    "native:capabilities",
+    "project_sync:publish",
+    "filesystem:read",
+    "filesystem:write",
+    "filesystem:delete",
+    "git:read",
+    "clipboard:read",
+    "clipboard:write",
+    "pdf:read",
+    "pdf:write",
+    "methods:invoke",
+    "stock_images:read",
+    "stock_images:write",
+    "resource_sync:read",
+    "resource_sync:manage"
+  ],
+  "nativeCapabilities": {
+    "browserIsolatedMethods": [
+      "@rightplace/docs.initResource",
+      "@rightplace/docs.listEntries",
+      "@rightplace/docs.readFile",
+      "@rightplace/docs.writeFile"
+    ],
+    "resourceFileRoots": [
+      {
+        "id": "docs-root",
+        "resourceType": "docs",
+        "projectRelativePointer": "/folderPath",
+        "projectRelativeFallback": "rightplace/docs/{resourceId}",
+        "externalAbsolutePointer": "/folderPath",
+        "rights": [
+          "read",
+          "write"
+        ],
+        "legacyExternalAdoption": "pre-activation-owner-snapshot"
+      }
+    ]
+  },
+  "providers": [
+    {
+      "id": "knowledge",
+      "role": "knowledge",
+      "schemaVersion": 1,
+      "resourceTypes": [
+        "docs"
+      ],
+      "method": "@rightplace/docs.extractKnowledge",
+      "operations": [
+        "extractKnowledge"
+      ]
+    },
+    {
+      "id": "docs",
+      "role": "search",
+      "schemaVersion": 1,
+      "resourceTypes": [
+        "docs"
+      ],
+      "method": "@rightplace/docs.projectSearchIndex",
+      "operations": [
+        "probeIndex",
+        "collectIndex"
+      ],
+      "indexed": {
+        "category": "doc",
+        "label": "Documents"
+      }
+    }
+  ],
+  "categories": [
+    {
+      "id": "docs",
+      "label": "Docs Index"
+    },
+    {
+      "id": "files",
+      "label": "Files"
+    },
+    {
+      "id": "clipboard",
+      "label": "Clipboard"
+    },
+    {
+      "id": "publish",
+      "label": "Publish"
+    },
+    {
+      "id": "events",
+      "label": "Events"
+    },
+    {
+      "id": "search",
+      "label": "Search"
+    },
+    {
+      "id": "lifecycle",
+      "label": "Lifecycle"
+    },
+    {
+      "id": "docx",
+      "label": "Word Documents"
+    },
+    {
+      "id": "workbooks",
+      "label": "Workbooks"
+    },
+    {
+      "id": "pdf",
+      "label": "PDF"
+    }
+  ],
+  "methods": [
+    {
+      "name": "@rightplace/docs.projectSearchIndex",
+      "category": "search",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Provide bounded Docs rows to the platform indexed Search owner.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "providerRole": {
+            "type": "string",
+            "const": "search"
+          },
+          "operation": {
+            "type": "string",
+            "enum": [
+              "probeIndex",
+              "collectIndex"
+            ]
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "expectedFingerprint": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "resourceId",
+          "providerRole",
+          "operation",
+          "params"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "fingerprint": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "subtitle": {
+                  "type": "string"
+                },
+                "body": {
+                  "type": "string"
+                },
+                "keywords": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "route": {
+                  "type": "string"
+                },
+                "icon": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "route"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "nextOffset": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "fingerprint"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "safety:write",
+        "kind:action"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.extractKnowledge",
+      "category": "search",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read a Docs resource through its captured local folder for Knowledge indexing.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "providerRole": {
+            "type": "string",
+            "const": "knowledge"
+          },
+          "operation": {
+            "type": "string",
+            "const": "extractKnowledge"
+          },
+          "params": {
+            "type": "object",
+            "properties": {
+              "unitKey": {
+                "type": "string"
+              },
+              "offset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "projection": {
+                "type": "string",
+                "enum": [
+                  "memory",
+                  "legacy-rag"
+                ]
+              },
+              "baseProjectId": {
+                "type": "string"
+              },
+              "sourceSlug": {
+                "type": "string"
+              }
+            },
+            "required": [
+              "unitKey",
+              "offset"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "resourceId",
+          "providerRole",
+          "operation",
+          "params"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "sourceItemId": {
+                  "type": "string"
+                },
+                "sourceUri": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "text": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "sourceItemId",
+                "sourceUri",
+                "title",
+                "text"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "nextOffset": {
+            "type": "integer"
+          },
+          "done": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "items",
+          "nextOffset",
+          "done"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "safety:write",
+        "kind:action"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.health",
+      "category": "lifecycle",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Liveness probe for docs sidecar registration. Returns ok + applet id + sidecar pid + node version + timestamp. No params required.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "appletId": {
+            "type": "string"
+          },
+          "pid": {
+            "type": "integer"
+          },
+          "nodeVersion": {
+            "type": "string"
+          },
+          "serverTs": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "appletId",
+          "pid",
+          "nodeVersion",
+          "serverTs"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "metadata",
+        "health"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.searchDocs",
+      "category": "search",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Search markdown files in a docs resource by path substring and/or content text. Returns matches[] with path/snippet/lineNumber. Use when an agent needs to find a doc by its body, not just its title.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query": {
+            "type": "string",
+            "default": ""
+          },
+          "pathContains": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 200,
+            "default": 50
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "matches": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                },
+                "snippet": {
+                  "type": "string"
+                },
+                "lineNumber": {
+                  "type": "integer"
+                }
+              },
+              "required": [
+                "path",
+                "snippet"
+              ],
+              "additionalProperties": false
+            },
+            "default": []
+          }
+        },
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "search"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.linkAudit",
+      "category": "search",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Aggregate doc-graph health for a resource: counts of broken wiki-links, orphan docs (no inbound), and unlinked mentions. Use when triaging a docs resource for stale or disconnected content.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": "string"
+          },
+          "brokenLinks": {
+            "type": "integer",
+            "default": 0
+          },
+          "orphanDocs": {
+            "type": "integer",
+            "default": 0
+          },
+          "unlinkedMentions": {
+            "type": "integer",
+            "default": 0
+          }
+        },
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "search",
+        "metadata"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.scanLinks",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Scan markdown files in folderPath for wiki-links and tags.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "folderPath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getBacklinks",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Return all wiki-links pointing at the given target file.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "fileName"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getTags",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Return tags from a fresh folder scan, with file references.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.listTemplates",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "List _templates/*.md filenames available in the resource folder.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "folderPath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getTemplate",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read a template's content with date/time/project variables expanded.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "folderPath": {
+            "type": "string"
+          },
+          "templateName": {
+            "type": "string"
+          },
+          "projectName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "folderPath",
+          "templateName"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getUnlinkedMentions",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Find plain-text mentions of fileName not yet wiki-linked.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "folderPath",
+          "fileName"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.listNotes",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "List every Markdown note of the Docs folder (path, name without .md, folder) from the per-device link index, for link suggestions.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getNoteLinks",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Return the links of one note (outgoing, each resolved or not) and the links from other notes that point at it, from the per-device link index.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          },
+          "fileName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "fileName"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.rebuildLinkIndex",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Delete the per-device link index and build it again from the Markdown files; returns the number of notes, links and tags found.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "folderPath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:action",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.initResource",
+      "category": "lifecycle",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Initialize on-disk state (folder + .rightplacedoc + HOME.md) for a docs resource before it opens. Idempotent. Returns merged configJson.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          },
+          "resourceName": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "lifecycle"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.listEntries",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "List filesystem entries under path, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "depth": {
+            "type": "number"
+          },
+          "foldersOnly": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.readFile",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read a file's text content, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.readFileBase64",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read a file as base64 (binary-safe), constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.stat",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Get file metadata, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.writeFile",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Write text content to a file, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.writeBinary",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Write binary data to a file, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ],
+      "maxParamsBytes": 16777216
+    },
+    {
+      "name": "@rightplace/docs.writeNewBinary",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Write a new binary file without replacing an existing entry and return its path.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "data"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "string"
+      },
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.runSheetCommand",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Run one command of the copied Spreadsheet page on a .csv file in Docs: rows are read by window from the file, edits are kept in a per-device journal, and cmd_sheet_flush saves only the edited rows atomically.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "command": {
+            "type": "string"
+          },
+          "args": {
+            "type": "object"
+          },
+          "title": {
+            "type": "string"
+          },
+          "keepLayout": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "command"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object"
+      },
+      "tags": [
+        "kind:action",
+        "safety:write"
+      ],
+      "maxParamsBytes": 16777216
+    },
+    {
+      "name": "@rightplace/docs.fetchRemoteToTemp",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Download a URL into a temporary file (used for embedding remote images on the canvas).",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "url": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "url"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "string",
+        "description": "Absolute path of the downloaded temp file"
+      },
+      "tags": [
+        "kind:action",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.writeBase64",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Write base64-encoded bytes to a file, constrained to basePath. OOM-safe alternative to writeBinary — bytes arrive as a single string, not a per-byte JSON array. Used for folder-upload of binary docs (docx/pdf).",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "base64": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "base64"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.createFile",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Create a new empty file, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.recoverCsvOperation",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Finish a pending paired CSV file operation for the current Docs resource.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {}
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.createDocument",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Create a Markdown, CSV or Canvas document in the selected Docs folder.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string",
+            "enum": [
+              "Markdown",
+              "CSV",
+              "Canvas"
+            ]
+          },
+          "layout": {
+            "type": "string",
+            "description": "Initial SQLite layout database for a CSV, encoded as base64."
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.createFolder",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Create a new folder, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.delete",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Delete a file or folder, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:destructive"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.rename",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Rename a file or folder, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "oldPath": {
+            "type": "string"
+          },
+          "newPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "oldPath",
+          "newPath",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.copyFiles",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Copy files into destination directory within basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "sourcePaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "destDir": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourcePaths",
+          "destDir",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.moveFiles",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Move files into destination directory within basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "sourcePaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "destDir": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "sourcePaths",
+          "destDir",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.gitIgnoredPaths",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Return git-ignored direct children of a directory.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.copyFilesToClipboard",
+      "category": "clipboard",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Copy file paths to the OS clipboard.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "paths"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:action",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.readFiles",
+      "category": "clipboard",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read file paths from the OS clipboard.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.resourceContentChanged",
+      "category": "events",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Emit a resource-content-changed notification to trigger UI refresh.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "resourceId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:action",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.createSite",
+      "category": "publish",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Provision a published site for the docs resource.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "hostname": {
+            "type": "string"
+          },
+          "kind": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "hostname",
+          "kind"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.deleteSite",
+      "category": "publish",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Tear down a published site.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "hostname": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostname"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:destructive"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.setAcl",
+      "category": "publish",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Replace project ACL rows.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "additionalProperties": {}
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getAcl",
+      "category": "publish",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read current ACL rows for a project.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.docxExtractText",
+      "category": "docx",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Extract plain text from a .docx as indexed paragraphs (document order, table cells included). locked=true marks tracked-changes regions that in-place edits refuse to touch.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "text": {
+            "type": "string"
+          },
+          "paragraphs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "integer"
+                },
+                "text": {
+                  "type": "string"
+                },
+                "locked": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "index",
+                "text",
+                "locked"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "text",
+          "paragraphs"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.docxToMarkdown",
+      "category": "docx",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Convert a .docx to a Markdown doc (mammoth semantic HTML -> GFM markdown) written next to it (or at outPath). The original .docx is never modified. Returns conversion warnings — always surface them.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "outPath": {
+            "type": "string"
+          },
+          "overwrite": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outPath": {
+            "type": "string"
+          },
+          "warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "outPath",
+          "warnings"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.docxReplaceText",
+      "category": "docx",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Find & replace literal text inside a .docx, in place. Only matches contained in a single formatting run are replaced; cross-run and tracked-changes matches are skipped and counted. Everything untouched is preserved.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "find": {
+            "type": "string",
+            "minLength": 1
+          },
+          "replace": {
+            "type": "string"
+          },
+          "matchCase": {
+            "type": "boolean"
+          },
+          "maxReplacements": {
+            "type": "integer",
+            "exclusiveMinimum": 0
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "find",
+          "replace"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "replacements": {
+            "type": "integer"
+          },
+          "skippedCrossRun": {
+            "type": "integer"
+          },
+          "skippedLocked": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "replacements",
+          "skippedCrossRun",
+          "skippedLocked"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:destructive"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.docxSetParagraphText",
+      "category": "docx",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Rewrite the plain text of one paragraph in a .docx (index from docxExtractText), keeping the paragraph's first-run formatting and all non-text content. Fails on tracked-changes paragraphs.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "paragraphIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath",
+          "paragraphIndex",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          }
+        },
+        "required": [
+          "ok"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:setter",
+        "safety:destructive"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.excelWorkbookInfo",
+      "category": "workbooks",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "List the sheets of an Excel workbook (.xlsx/.xlsm/.xlsb/.xls/.ods) via the Rust parser.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputPath",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "format": {
+            "type": "string"
+          },
+          "sheets": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "index": {
+                  "type": "number"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "hidden": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "index",
+                "name",
+                "hidden"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "format",
+          "sheets"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "workbooks"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.excelSheetMeta",
+      "category": "workbooks",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Sheet dimensions, resolved styles, merges, column widths, row heights and hyperlinks.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "sheetIndex": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "inputPath",
+          "basePath",
+          "sheetIndex"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "rows": {
+            "type": "number"
+          },
+          "cols": {
+            "type": "number"
+          },
+          "styles": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "number"
+                },
+                "numFmt": {
+                  "type": "string"
+                },
+                "isDate": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "id"
+              ],
+              "additionalProperties": true
+            }
+          },
+          "merges": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "r0": {
+                  "type": "number"
+                },
+                "c0": {
+                  "type": "number"
+                },
+                "r1": {
+                  "type": "number"
+                },
+                "c1": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "r0",
+                "c0",
+                "r1",
+                "c1"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "colWidths": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "c": {
+                  "type": "number"
+                },
+                "width": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "c",
+                "width"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "rowHeights": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "r": {
+                  "type": "number"
+                },
+                "height": {
+                  "type": "number"
+                }
+              },
+              "required": [
+                "r",
+                "height"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "hyperlinks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "r": {
+                  "type": "number"
+                },
+                "c": {
+                  "type": "number"
+                },
+                "url": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "r",
+                "c",
+                "url"
+              ],
+              "additionalProperties": false
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "rows",
+          "cols",
+          "styles",
+          "merges",
+          "colWidths",
+          "rowHeights",
+          "hyperlinks"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "workbooks"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.excelGetRange",
+      "category": "workbooks",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "A dense row window of a sheet (≤50k cells per call).",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "sheetIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "startRow": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "endRow": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "inputPath",
+          "basePath",
+          "sheetIndex",
+          "startRow",
+          "endRow"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "t": {
+                    "type": "string"
+                  },
+                  "v": {
+                    "anyOf": [
+                      {
+                        "type": [
+                          "string",
+                          "number",
+                          "boolean"
+                        ]
+                      },
+                      {
+                        "type": "null"
+                      }
+                    ]
+                  },
+                  "d": {
+                    "type": "string"
+                  },
+                  "f": {
+                    "type": "string"
+                  },
+                  "s": {
+                    "type": "number"
+                  }
+                },
+                "required": [
+                  "t"
+                ],
+                "additionalProperties": true
+              }
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "rows"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "workbooks"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.previewSource",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Preview the Markdown documents in a Docs resource.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "resourceId": {
+            "type": "string",
+            "minLength": 1
+          },
+          "query": {
+            "type": "object",
+            "properties": {
+              "page": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "pageSize": {
+                "type": "integer",
+                "minimum": 0,
+                "maximum": 4294967295
+              },
+              "sort": {
+                "anyOf": [
+                  {
+                    "type": "object",
+                    "properties": {
+                      "columnId": {
+                        "type": "string"
+                      },
+                      "direction": {
+                        "type": "string"
+                      }
+                    },
+                    "required": [
+                      "columnId",
+                      "direction"
+                    ],
+                    "additionalProperties": false
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "filter": {
+                "anyOf": [
+                  {
+                    "type": "array",
+                    "items": {
+                      "type": "object",
+                      "properties": {
+                        "columnId": {
+                          "type": "string"
+                        },
+                        "value": {
+                          "type": "string"
+                        }
+                      },
+                      "required": [
+                        "columnId",
+                        "value"
+                      ],
+                      "additionalProperties": false
+                    }
+                  },
+                  {
+                    "type": "null"
+                  }
+                ]
+              },
+              "search": {
+                "type": [
+                  "string",
+                  "null"
+                ]
+              }
+            },
+            "required": [
+              "page",
+              "pageSize"
+            ],
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "resourceId",
+          "query"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "items": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "filename": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "excerpt": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "filename",
+                "title",
+                "excerpt"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "total": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "items",
+          "total"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.renderPage",
+      "category": "pdf",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Render a 0-based page to a base64 PNG (PDFium).",
+      "handler": "backend",
+      "timeoutMs": 120000,
+      "maxResultBytes": 16777216,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "scale": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "inputPath",
+          "basePath",
+          "page"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "pngBase64": {
+            "type": "string"
+          },
+          "width": {
+            "type": "integer"
+          },
+          "height": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "pngBase64",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.pageCount",
+      "category": "pdf",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Return the page count (PDFium).",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputPath",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.rotatePages",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Rotate pages by a multiple of 90°. pages=[] rotates every page.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "default": []
+          },
+          "degrees": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "degrees"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.merge",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Merge multiple PDFs in order into one.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputs": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "inputs",
+          "outputPath",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.split",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Split into one output PDF per page-range. outputPattern uses {i} for the index.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "outputPattern": {
+            "type": "string"
+          },
+          "ranges": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          }
+        },
+        "required": [
+          "inputPath",
+          "basePath",
+          "outputPattern",
+          "ranges"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputs": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "ok",
+          "outputs"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.extractPages",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Keep only the given 0-based page indices into a new PDF.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.reorderPages",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Reorder pages by a new 0-based index order (permutation).",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "order": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "order"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.deletePages",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Delete the given 0-based page indices.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.addText",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Overlay text on a page at (x,y) with font family, bold/italic/underline, size and colour. Standard PDF fonts.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "text": {
+            "type": "string"
+          },
+          "size": {
+            "type": "number",
+            "default": 14
+          },
+          "color": {
+            "type": "string",
+            "default": "#000000"
+          },
+          "font": {
+            "type": "string",
+            "enum": [
+              "helvetica",
+              "times",
+              "courier"
+            ],
+            "default": "helvetica"
+          },
+          "bold": {
+            "type": "boolean",
+            "default": false
+          },
+          "italic": {
+            "type": "boolean",
+            "default": false
+          },
+          "underline": {
+            "type": "boolean",
+            "default": false
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "page",
+          "x",
+          "y",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.addImage",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Overlay a JPG/PNG image on a page. Reads imagePath via fs.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "imagePath": {
+            "type": "string"
+          },
+          "page": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "scale": {
+            "type": "number",
+            "default": 1
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "imagePath",
+          "page",
+          "x",
+          "y"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.addWatermark",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Overlay a diagonal text watermark on each page.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string"
+          },
+          "opacity": {
+            "type": "number",
+            "minimum": 0,
+            "maximum": 1,
+            "default": 0.2
+          },
+          "size": {
+            "type": "number",
+            "default": 48
+          },
+          "color": {
+            "type": "string",
+            "default": "#888888"
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "text"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.addPageNumbers",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Stamp page numbers onto each page.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "format": {
+            "type": "string",
+            "default": "{n}"
+          },
+          "startAt": {
+            "type": "integer",
+            "default": 1
+          },
+          "marginPts": {
+            "type": "number",
+            "default": 28
+          },
+          "position": {
+            "type": "string",
+            "enum": [
+              "bottom-center",
+              "bottom-right"
+            ],
+            "default": "bottom-center"
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.cropPages",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Set the crop box of pages (x,y,width,height in PDF points).",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "inputPath": {
+            "type": "string"
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            },
+            "default": []
+          },
+          "x": {
+            "type": "number"
+          },
+          "y": {
+            "type": "number"
+          },
+          "width": {
+            "type": "number"
+          },
+          "height": {
+            "type": "number"
+          }
+        },
+        "required": [
+          "inputPath",
+          "outputPath",
+          "basePath",
+          "x",
+          "y",
+          "width",
+          "height"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.imagesToPdf",
+      "category": "pdf",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Combine JPG/PNG images (in order) into one PDF, one image per page.",
+      "handler": "backend",
+      "timeoutMs": 300000,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "images": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path"
+              ],
+              "additionalProperties": false
+            },
+            "minItems": 1
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "images",
+          "outputPath",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "ok": {
+            "type": "boolean",
+            "const": true
+          },
+          "outputPath": {
+            "type": "string"
+          },
+          "pages": {
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "outputPath",
+          "pages"
+        ],
+        "additionalProperties": false
+      },
+      "tags": [
+        "kind:action",
+        "safety:write",
+        "pdf"
+      ]
+    }
+  ],
+  "events": {
+    "publishes": [
+      "docs.changed"
+    ],
+    "subscribes": []
+  },
+  "outboundUrl": [],
+  "folderTemplate": "rightplace/docs/{slug}",
+  "addForm": {
+    "fields": [
+      {
+        "id": "name-env",
+        "type": "rp-name-env",
+        "key": "_meta",
+        "label": ""
+      },
+      {
+        "id": "folderPath",
+        "type": "rp-folder-picker",
+        "key": "folderPath",
+        "label": "Folder (optional)",
+        "placeholder": "Leave empty for default location"
+      }
+    ]
+  },
+  "frontend": {
+    "entry": "dist/index.js",
+    "mount": "mount"
+  },
+  "tools": [
+    "@rightplace/docs.previewSource",
+    "@rightplace/docs.projectSearchIndex",
+    "@rightplace/docs.copyFiles",
+    "@rightplace/docs.createFile",
+    "@rightplace/docs.createFolder",
+    "@rightplace/docs.createSite",
+    "@rightplace/docs.delete",
+    "@rightplace/docs.docxExtractText",
+    "@rightplace/docs.docxReplaceText",
+    "@rightplace/docs.docxSetParagraphText",
+    "@rightplace/docs.docxToMarkdown",
+    "@rightplace/docs.getAcl",
+    "@rightplace/docs.getBacklinks",
+    "@rightplace/docs.getTags",
+    "@rightplace/docs.getTemplate",
+    "@rightplace/docs.getUnlinkedMentions",
+    "@rightplace/docs.linkAudit",
+    "@rightplace/docs.listEntries",
+    "@rightplace/docs.listTemplates",
+    "@rightplace/docs.moveFiles",
+    "@rightplace/docs.readFile",
+    "@rightplace/docs.rename",
+    "@rightplace/docs.scanLinks",
+    "@rightplace/docs.searchDocs",
+    "@rightplace/docs.setAcl",
+    "@rightplace/docs.writeFile"
+  ],
+  "toolVersion": "2026-05-06-083846",
+  "skills": [
+    {
+      "id": "search-and-navigate",
+      "title": "Search and Navigate the Docs Library",
+      "description": "Find documents by keyword, tag, or folder path.",
+      "path": "skills/search-and-navigate.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.searchDocs"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.getTags"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.listEntries"
+        }
+      ]
+    },
+    {
+      "id": "create-and-edit-documents",
+      "title": "Create and Edit Documents",
+      "description": "Create new docs or update existing ones.",
+      "path": "skills/create-and-edit-documents.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.createFile"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.writeFile"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.readFile"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.listEntries"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.createFolder"
+        }
+      ]
+    },
+    {
+      "id": "organise-document-library",
+      "title": "Organise the Document Library",
+      "description": "Rename, move, and restructure documents.",
+      "path": "skills/organise-document-library.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.rename"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.moveFiles"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.delete"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.listEntries"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.createFolder"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.copyFiles"
+        }
+      ]
+    },
+    {
+      "id": "audit-and-repair-links",
+      "title": "Audit and Repair Document Links",
+      "description": "Find broken links, backlinks, and unlinked mentions.",
+      "path": "skills/audit-and-repair-links.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.linkAudit"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.getBacklinks"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.getUnlinkedMentions"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.scanLinks"
+        }
+      ]
+    },
+    {
+      "id": "publish-to-web",
+      "title": "Publish Docs to the Web",
+      "description": "Create a published site and manage access for explicitly published docs.",
+      "path": "skills/publish-to-web.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.createSite"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.setAcl"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.getAcl"
+        }
+      ]
+    },
+    {
+      "id": "start-doc-from-template",
+      "title": "Start a New Doc from a Template",
+      "description": "Start a new doc from a markdown template in _templates/ — list available templates, read one with variables expanded, and write it to a new path. Use when the user wants a boilerplate (meeting notes, weekly review, brief) instead of writing from scratch.",
+      "path": "skills/start-doc-from-template.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.listTemplates"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.getTemplate"
+        },
+        {
+          "critical": true,
+          "method": "@rightplace/docs.writeFile"
+        }
+      ]
+    },
+    {
+      "id": "work-with-docx",
+      "title": "Work with Word Documents (.docx)",
+      "description": "Read, convert, and safely text-edit .docx files stored in a docs resource.",
+      "path": "skills/work-with-docx.md",
+      "requires": [
+        {
+          "critical": true,
+          "method": "@rightplace/docs.docxExtractText"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.docxToMarkdown"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.docxReplaceText"
+        },
+        {
+          "critical": false,
+          "method": "@rightplace/docs.docxSetParagraphText"
+        }
+      ]
+    }
+  ],
+  "nativeWorkers": [
+    {
+      "id": "docs-excel",
+      "entryByTarget": {
+        "darwin-arm64": "native/sheet-engine/darwin-arm64",
+        "darwin-x64": "native/sheet-engine/darwin-x64",
+        "win32-x64": "native/sheet-engine/win32-x64.exe",
+        "linux-x64": "native/sheet-engine/linux-x64",
+        "linux-arm64": "native/sheet-engine/linux-arm64"
+      },
+      "protocolVersion": 1,
+      "maxDurationMs": 120000,
+      "readonlyFile": true
+    }
+  ]
+}

@@ -1,0 +1,1393 @@
+//! `runSheetCommand`: the copied Spreadsheet page's commands on a Docs
+//! `.csv` file through the row-index window backend (owner decision
+//! 2026-11-25, one backend for every size; design
+//! docs/superpowers/specs/2026-11-25-docs-large-csv-mode-design.md).
+//!
+//! - Reads: the `docs-excel` read-only worker opens the real file through
+//!   `rootKind: "project"` (no per-job copy) and keeps its row index; a
+//!   window parses only its rows (`csv_window.rs` in sheet-engine).
+//! - Edits: written to a per-device journal in the Applet KV (`storage.*`,
+//!   `appcache.db`, never synced) before they are acknowledged, then
+//!   mirrored to the worker's overlay. The CSV is not touched.
+//! - Save (`cmd_sheet_flush`, the adapter's 1.5 s flush): Core's streamed
+//!   write (sibling temporary file, fsync, rename) of the patched file the
+//!   worker produces in 3 MB chunks; edited rows are re-encoded, every other
+//!   row keeps its bytes. Then the journal is cleared.
+//! - Recovery: a journal whose base stamp no longer matches the file is
+//!   cleared when every journal cell already equals the file (a save that
+//!   renamed before the clear), otherwise held until the user applies or
+//!   discards it (`docs_csv_recover`). A journal that does not parse is kept
+//!   under a `corrupt` key and never applied.
+//!
+//! Styles, views, column types, undo, sort/filter and row/column insertion
+//! are off in this step (capabilities); their commands answer `not_available`.
+
+use rp_applet_guest::{Ctx, MethodError};
+use serde_json::{json, Map, Value};
+
+use crate::lock::with_lock;
+use crate::root::{bind, root_relative, text, Root, R};
+use crate::shared::invoke;
+
+/// The single sheet of a CSV file.
+const SHEET_ID: &str = "csv";
+/// Rows per journal block key (a KV value holds at most 1 MB).
+const BLOCK_ROWS: usize = 100;
+/// The first window an open returns.
+const FIRST_WINDOW: usize = 200;
+/// The smallest grid shown, as the original Spreadsheet's new sheet
+/// (`_sheets` defaults `col_count 26`, `row_count 100`, store.rs).
+const MIN_ROWS: u64 = 100;
+const MIN_COLS: u64 = 26;
+const CHANGED_ON_DISK: &str = "csv_changed_on_disk: This file changed on disk. Reload it to see the latest version.";
+
+fn coded(message: &str) -> MethodError {
+    MethodError::new(message.to_owned())
+}
+
+/// What a CSV sheet supports (the copied UI gates on these). Formatting
+/// (styles, column widths, views) is on when the file has a layout
+/// (`<name>.csv.layout.json`, or an old `.csv.layout.sqlite` read-only).
+fn capabilities(formatting: bool) -> Value {
+    json!({ "formulas": true, "cellStyles": formatting, "undo": false, "redo": false, "views": formatting, "multiSheet": false, "formatting": formatting })
+}
+
+/// An empty layout: the original engine's layout tables as JSON, keyed like
+/// the UI's `GridData` (owner decision 2026-11-25: a text file next to the CSV).
+fn empty_layout() -> Value {
+    json!({ "version": 1, "colWidths": {}, "rowHeights": {}, "cellStyles": {}, "views": [], "columns": [] })
+}
+
+fn sha256_hex(text: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(text.as_bytes()))
+}
+
+/// A style with no field set (store.rs `CellStyle::is_empty`): the cell's
+/// style is removed, as `set_cells_style_batch` deletes the row.
+fn style_is_empty(style: &Value) -> bool {
+    match style {
+        Value::Null => true,
+        Value::Object(map) => map.values().all(Value::is_null),
+        _ => false,
+    }
+}
+
+/// Layout files above this size are not written (Core's `writeText` takes
+/// 4 MB per request, with room for JSON escaping); the edits stay unsaved
+/// and the user is told, never dropped.
+const MAX_LAYOUT_BYTES: usize = 3_900_000;
+
+/// Sorted keys at every level (`serde_json` here keeps insertion order).
+fn canonical(value: &Value) -> Value {
+    match value {
+        Value::Object(map) => {
+            let mut keys: Vec<&String> = map.keys().collect();
+            keys.sort();
+            Value::Object(keys.into_iter().map(|k| (k.clone(), canonical(&map[k]))).collect())
+        }
+        Value::Array(items) => Value::Array(items.iter().map(canonical).collect()),
+        other => other.clone(),
+    }
+}
+
+/// The bytes of a layout file (owner rule, 2026-11-25, for sync): sorted
+/// keys, views by (sortOrder, id) without timestamps, columns by
+/// (colIndex, id), compact UTF-8; the same layout gives the same bytes.
+fn layout_bytes(layout: &Value, csv_sha256: Option<&str>) -> Result<String, MethodError> {
+    let mut out = layout.clone();
+    out["version"] = json!(1);
+    for key in ["colWidths", "rowHeights", "cellStyles"] {
+        if !out[key].is_object() {
+            out[key] = json!({});
+        }
+    }
+    let mut views: Vec<Value> = out["views"].as_array().cloned().unwrap_or_default();
+    for view in &mut views {
+        if let Some(map) = view.as_object_mut() {
+            map.remove("createdAt");
+            map.remove("updatedAt");
+        }
+    }
+    views.sort_by(|a, b| (a["sortOrder"].as_i64().unwrap_or(0), a["id"].as_str().unwrap_or("")).cmp(&(b["sortOrder"].as_i64().unwrap_or(0), b["id"].as_str().unwrap_or(""))));
+    out["views"] = Value::Array(views);
+    let mut columns: Vec<Value> = out["columns"].as_array().cloned().unwrap_or_default();
+    columns.sort_by(|a, b| (a["colIndex"].as_i64().unwrap_or(0), a["id"].as_str().unwrap_or("")).cmp(&(b["colIndex"].as_i64().unwrap_or(0), b["id"].as_str().unwrap_or(""))));
+    out["columns"] = Value::Array(columns);
+    match csv_sha256 {
+        Some(sha) => out["csvSha256"] = json!(sha),
+        None => {}
+    }
+    serde_json::to_string(&canonical(&out)).map_err(|e| MethodError::new(e.to_string()))
+}
+
+/// Views as the UI's `SheetView` (timestamps are not stored in the file).
+fn ui_views(layout: &Value) -> Value {
+    let mut views = layout["views"].as_array().cloned().unwrap_or_default();
+    for view in &mut views {
+        for key in ["createdAt", "updatedAt"] {
+            if view[key].is_null() {
+                view[key] = json!(0);
+            }
+        }
+    }
+    Value::Array(views)
+}
+
+/// Where a file's layout came from.
+#[derive(Clone, Debug, PartialEq)]
+enum LayoutSource {
+    /// `<name>.csv.layout.json` with the SHA-256 of the text read.
+    Json(String),
+    /// An old `.csv.layout.sqlite`, imported read-only (no JSON yet).
+    Sqlite,
+    /// Turned on now; no file yet.
+    New,
+}
+
+/// One CSV file of the selected Docs Resource.
+struct CsvSheet<'a> {
+    ctx: &'a Ctx,
+    root: Root<'a>,
+    binding: String,
+    resource: String,
+    /// Docs-root relative path (Core root ops, journal keys).
+    rel: String,
+    /// Absolute path and Docs root (Core streamed write).
+    path: String,
+    base: String,
+    /// Project-relative path (the read-only worker's `rootKind: "project"`).
+    input: String,
+    title: String,
+}
+
+/// The journal header: base stamp of the file the edits apply to, version,
+/// grown grid size and the block keys in use.
+#[derive(Default, Clone)]
+struct Journal {
+    base: String,
+    version: u64,
+    row_count: u64,
+    col_count: u64,
+    blocks: Vec<u64>,
+    updated_at: i64,
+}
+
+impl Journal {
+    fn parse(text: &str) -> Option<Self> {
+        let value: Value = serde_json::from_str(text).ok()?;
+        Some(Self {
+            base: value["base"].as_str()?.to_owned(),
+            version: value["version"].as_u64()?,
+            row_count: value["rowCount"].as_u64().unwrap_or(0),
+            col_count: value["colCount"].as_u64().unwrap_or(0),
+            blocks: value["blocks"].as_array()?.iter().filter_map(Value::as_u64).collect(),
+            updated_at: value["updatedAt"].as_i64().unwrap_or(0),
+        })
+    }
+
+    fn to_json(&self) -> Value {
+        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "updatedAt": self.updated_at })
+    }
+
+    fn version_text(&self) -> String {
+        self.version.to_string()
+    }
+}
+
+/// `true` when `relative` is inside the project, as Spreadsheet search's
+/// `project_relative` (spreadsheet/methods-rs/src/search.rs) decides.
+fn project_relative(value: &str, project_root: &str) -> Result<String, MethodError> {
+    let root = project_root.trim_end_matches(['/', '\\']);
+    let relative = value
+        .strip_prefix(root)
+        .filter(|rest| !root.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])))
+        .map(|rest| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
+        .ok_or_else(|| coded("outside_project: This Docs folder is outside its project. Move it into the project folder to edit sheets."))?;
+    if relative.split('/').any(|part| part == "..") || relative.is_empty() {
+        return Err(coded("outside_project: This Docs folder is outside its project. Move it into the project folder to edit sheets."));
+    }
+    Ok(relative)
+}
+
+impl<'a> CsvSheet<'a> {
+    fn new(ctx: &'a Ctx, params: &Value) -> Result<Self, MethodError> {
+        let base = text(params, "basePath")?;
+        let path = text(params, "path")?;
+        let rel = root_relative(&base, &path)?;
+        if !rel.to_ascii_lowercase().ends_with(".csv") {
+            return Err(MethodError::invalid("runSheetCommand needs a .csv file"));
+        }
+        let resource = ctx.resource_id.as_deref().ok_or_else(|| MethodError::new("Missing Docs resource"))?.to_owned();
+        let binding = bind(ctx)?;
+        let row = ctx.op("resources.get", json!({ "id": resource, "bindingRef": binding }))?;
+        let project_id = row["projectId"].as_str().ok_or_else(|| MethodError::new("Docs resource has no project"))?.to_owned();
+        let project = invoke(ctx, "cmd_get_project", json!({ "id": project_id }))?;
+        let project_root = project["folderPath"].as_str().unwrap_or_default().to_owned();
+        let input = project_relative(&path, &project_root)?;
+        let title = params.get("title").and_then(Value::as_str).map(str::to_owned)
+            .unwrap_or_else(|| rel.rsplit('/').next().unwrap_or("Sheet 1").trim_end_matches(".csv").to_owned());
+        Ok(Self { ctx, root: Root::open(ctx)?, binding, resource, rel, path, base, input, title })
+    }
+
+    // ── File and worker ─────────────────────────────────────────────────
+
+    /// `size:modifiedAt` of the CSV, from Core's root `stat`.
+    fn stamp(&self) -> Result<String, MethodError> {
+        let stat = self.root.call("stat", &self.rel, json!({}))?;
+        Ok(format!("{}:{}", stat["size"].as_u64().unwrap_or(0), stat["modifiedAt"].as_u64().unwrap_or(0)))
+    }
+
+    fn worker_raw(&self, command: &str, mut args: Value) -> R {
+        args["inputPath"] = json!(self.input);
+        self.worker_raw_path(command, args)
+    }
+
+    /// A worker job on the file `args.inputPath` names (project-relative).
+    fn worker_raw_path(&self, command: &str, mut args: Value) -> R {
+        args["rootKind"] = json!("project");
+        let mut receipt = self.ctx.op(
+            "nativeJobs.start",
+            json!({ "bindingRef": self.binding, "resourceId": self.resource, "workerId": "docs-excel",
+                    "operationId": rp_applet_guest::uuid_v4(), "payload": { "command": command, "args": args } }),
+        )?;
+        while receipt["state"] == "running" {
+            receipt = self.ctx.op("nativeJobs.status", json!({ "bindingRef": self.binding, "jobId": receipt["jobId"], "waitMs": 1000 }))?;
+        }
+        if receipt["state"] != "succeeded" {
+            return Err(MethodError::new(receipt["error"]["message"].as_str().unwrap_or("sheet operation did not succeed")));
+        }
+        Ok(receipt.get("result").cloned().unwrap_or(Value::Null))
+    }
+
+    /// A worker command that needs the overlay of `journal` (`None` = no
+    /// unsaved edits); on `needJournal` the journal is loaded and retried.
+    fn worker(&self, command: &str, args: Value, journal: Option<&Journal>) -> R {
+        let version = journal.map(Journal::version_text).unwrap_or_default();
+        let mut with_version = args.clone();
+        with_version["journalVersion"] = json!(version);
+        let reply = self.worker_raw(command, with_version.clone())?;
+        if reply["needJournal"] != true {
+            return Ok(reply);
+        }
+        let edits = match journal {
+            Some(journal) => self.journal_edits(journal)?,
+            None => Vec::new(),
+        };
+        let body = json!({ "version": version, "rowCount": journal.map(|j| j.row_count).unwrap_or(0),
+                           "colCount": journal.map(|j| j.col_count).unwrap_or(0), "edits": edits });
+        self.worker_raw("docs_csv_load_journal", json!({ "journal": body }))?;
+        let reply = self.worker_raw(command, with_version)?;
+        if reply["needJournal"] == true {
+            return Err(MethodError::new("The sheet's unsaved edits could not be loaded."));
+        }
+        Ok(reply)
+    }
+
+    // ── Journal (Applet KV, per device) ─────────────────────────────────
+
+    fn key(&self) -> String {
+        format!("csvj:{}", self.rel)
+    }
+
+    fn block_key(&self, block: u64) -> String {
+        format!("csvj:{}:{block}", self.rel)
+    }
+
+    fn kv_get(&self, key: &str) -> Result<Option<String>, MethodError> {
+        let value = self.ctx.op("storage.get", json!({ "key": key }))?;
+        Ok(value.as_str().map(str::to_owned))
+    }
+
+    fn kv_set(&self, key: &str, value: &Value) -> Result<(), MethodError> {
+        self.ctx.op("storage.set", json!({ "key": key, "value": value.to_string() }))?;
+        Ok(())
+    }
+
+    fn kv_delete(&self, key: &str) -> Result<(), MethodError> {
+        self.ctx.op("storage.delete", json!({ "key": key }))?;
+        Ok(())
+    }
+
+    /// A value larger than one KV entry (1 MB per `storage.set`): parts of at
+    /// most 900 KB under `<key>#<n>`, then a header `{parts}` under `key`.
+    fn kv_set_big(&self, key: &str, text: &str) -> Result<(), MethodError> {
+        const PART: usize = 900_000;
+        let old = self.kv_get(key)?.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["parts"].as_u64()).unwrap_or(0);
+        let mut parts = 0u64;
+        let mut start = 0;
+        while start < text.len() {
+            let mut end = (start + PART).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.ctx.op("storage.set", json!({ "key": format!("{key}#{parts}"), "value": &text[start..end] }))?;
+            parts += 1;
+            start = end;
+        }
+        self.kv_set(key, &json!({ "parts": parts }))?;
+        for stale in parts..old {
+            self.kv_delete(&format!("{key}#{stale}"))?;
+        }
+        Ok(())
+    }
+
+    fn kv_get_big(&self, key: &str) -> Result<Option<String>, MethodError> {
+        let Some(header) = self.kv_get(key)? else { return Ok(None) };
+        let Some(parts) = serde_json::from_str::<Value>(&header).ok().and_then(|v| v["parts"].as_u64()) else { return Ok(None) };
+        let mut text = String::new();
+        for n in 0..parts {
+            text.push_str(&self.kv_get(&format!("{key}#{n}"))?.ok_or_else(|| coded("layout_invalid: Unsaved formatting is incomplete."))?);
+        }
+        Ok(Some(text))
+    }
+
+    fn kv_delete_big(&self, key: &str) -> Result<(), MethodError> {
+        let parts = self.kv_get(key)?.and_then(|t| serde_json::from_str::<Value>(&t).ok()).and_then(|v| v["parts"].as_u64()).unwrap_or(0);
+        for n in 0..parts {
+            self.kv_delete(&format!("{key}#{n}"))?;
+        }
+        self.kv_delete(key)
+    }
+
+    /// The journal, or `Err(corrupt)` text when the header does not parse.
+    fn journal(&self) -> Result<Result<Option<Journal>, String>, MethodError> {
+        Ok(match self.kv_get(&self.key())? {
+            None => Ok(None),
+            Some(text) => Journal::parse(&text).map(Some).ok_or(text),
+        })
+    }
+
+    fn block(&self, block: u64) -> Result<Map<String, Value>, MethodError> {
+        Ok(self
+            .kv_get(&self.block_key(block))?
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| value.get("cells").and_then(Value::as_object).cloned())
+            .unwrap_or_default())
+    }
+
+    /// `[[row, col, value]]` of every journal cell.
+    fn journal_edits(&self, journal: &Journal) -> Result<Vec<Value>, MethodError> {
+        let mut edits = Vec::new();
+        for block in &journal.blocks {
+            for (key, value) in self.block(*block)? {
+                let mut parts = key.split(':');
+                let (Some(row), Some(col)) = (parts.next().and_then(|r| r.parse::<u64>().ok()), parts.next().and_then(|c| c.parse::<u64>().ok())) else { continue };
+                edits.push(json!([row, col, value.as_str().unwrap_or_default()]));
+            }
+        }
+        Ok(edits)
+    }
+
+    fn clear_journal(&self, journal: &Journal) -> Result<(), MethodError> {
+        for block in &journal.blocks {
+            self.kv_delete(&self.block_key(*block))?;
+        }
+        self.kv_delete(&self.key())
+    }
+
+    /// Keep an unreadable journal aside (reported, never applied).
+    fn set_aside(&self, raw: &str) -> Result<(), MethodError> {
+        self.kv_set(&format!("csvj-corrupt:{}:{}", self.rel, now_ms()), &json!(raw))?;
+        self.kv_delete(&self.key())
+    }
+
+    /// The journal the file can use now: reconciled against the file's
+    /// current stamp. `Pending` = held for the user's decision.
+    fn usable_journal(&self, stamp: &str) -> Result<JournalState, MethodError> {
+        let journal = match self.journal()? {
+            Ok(None) => return Ok(JournalState::None),
+            Ok(Some(journal)) => journal,
+            Err(raw) => {
+                self.set_aside(&raw)?;
+                return Ok(JournalState::Corrupt);
+            }
+        };
+        if journal.base == stamp {
+            return Ok(JournalState::Ready(journal));
+        }
+        // The file changed after the edits: a finished save whose clear was
+        // interrupted, or an outside change.
+        let check = self.worker("docs_csv_check_journal", json!({}), Some(&journal))?;
+        if check["matches"] == true {
+            self.clear_journal(&journal)?;
+            return Ok(JournalState::None);
+        }
+        Ok(JournalState::Pending(journal))
+    }
+
+    // ── Commands ────────────────────────────────────────────────────────
+
+    fn sheet_row(&self, rows: u64, cols: u64) -> Value {
+        let now = now_ms();
+        json!({ "id": SHEET_ID, "name": self.title, "sortOrder": 0, "colCount": cols, "rowCount": rows, "createdAt": now, "updatedAt": now })
+    }
+
+    /// Rows `from..from+count`; while a journal is held for the user, the
+    /// file alone is shown.
+    fn window(&self, from: u64, count: u64) -> R {
+        let stamp = self.stamp()?;
+        let journal = match self.usable_journal(&stamp)? {
+            JournalState::Ready(journal) => Some(journal),
+            _ => None,
+        };
+        let reply = self.worker("docs_csv_rows", json!({ "from": from, "count": count }), journal.as_ref())?;
+        let rows = reply["rowCount"].as_u64().unwrap_or(0).max(MIN_ROWS);
+        let cols = reply["colCount"].as_u64().unwrap_or(0).max(MIN_COLS);
+        Ok(json!({ "from": from, "rows": reply["rows"], "rowCount": rows, "colCount": cols, "readOnly": reply["readOnly"] }))
+    }
+
+    fn grid(&self) -> R {
+        let layout = self.layout()?.map(|(layout, _)| layout);
+        self.grid_with(layout.as_ref())
+    }
+
+    /// The first window with the layout's styles and widths (read once).
+    fn grid_with(&self, layout: Option<&Value>) -> R {
+        let window = self.window(0, FIRST_WINDOW as u64)?;
+        let empty = empty_layout();
+        let layout = layout.unwrap_or(&empty);
+        let cols = window["colCount"].as_u64().unwrap_or(0) as usize;
+        // `GridData.colWidths`: one entry per column, `null` = default width.
+        let widths = layout["colWidths"].as_object().cloned().unwrap_or_default();
+        let span = widths.keys().filter_map(|k| k.parse::<usize>().ok()).map(|c| c + 1).max().unwrap_or(0).max(cols);
+        let col_widths: Vec<Value> = (0..span).map(|c| widths.get(&c.to_string()).cloned().unwrap_or(Value::Null)).collect();
+        // Styles outside the current grid (the CSV lost rows or columns, e.g.
+        // changed on another device: `csvSha256` differs) are not shown but
+        // stay in the file; nothing is dropped.
+        let rows = window["rowCount"].as_u64().unwrap_or(0);
+        let cols_now = window["colCount"].as_u64().unwrap_or(0);
+        let styles: Map<String, Value> = layout["cellStyles"].as_object().cloned().unwrap_or_default().into_iter()
+            .filter(|(key, _)| {
+                let mut parts = key.split(':').map(|p| p.parse::<u64>().ok());
+                matches!((parts.next().flatten(), parts.next().flatten()), (Some(c), Some(r)) if c < cols_now && r < rows)
+            })
+            .collect();
+        Ok(json!({ "rows": window["rows"], "colWidths": col_widths, "colCount": window["colCount"], "rowCount": window["rowCount"], "cellStyles": styles }))
+    }
+
+    // ── Layout (formatting) ─────────────────────────────────────────────
+
+    fn layout_rel(&self) -> String {
+        format!("{}.layout.json", self.rel)
+    }
+
+    fn layout_key(&self) -> String {
+        format!("csvl:{}", self.rel)
+    }
+
+    /// The file's layout: unsaved layout edits (KV, per device) first, then
+    /// the JSON file, then an old SQLite layout imported read-only. `None` =
+    /// formatting is off for this file.
+    fn layout(&self) -> Result<Option<(Value, LayoutSource)>, MethodError> {
+        if let Some(text) = self.kv_get_big(&self.layout_key())? {
+            if let Ok(pending) = serde_json::from_str::<Value>(&text) {
+                let source = match pending["base"].as_str() {
+                    Some("sqlite") => LayoutSource::Sqlite,
+                    Some("new") | None => LayoutSource::New,
+                    Some(sha) => LayoutSource::Json(sha.to_owned()),
+                };
+                return Ok(Some((pending["layout"].clone(), source)));
+            }
+        }
+        let json_rel = self.layout_rel();
+        if self.root.exists(&json_rel)? {
+            let text = self.root.read_text(&json_rel)?;
+            let layout: Value = serde_json::from_str(&text).map_err(|_| coded("layout_invalid: The sheet's layout file could not be read."))?;
+            return Ok(Some((layout, LayoutSource::Json(sha256_hex(&text)))));
+        }
+        let sqlite_rel = crate::csv::companion(&self.rel);
+        if self.root.exists(&sqlite_rel)? {
+            let mut args = json!({});
+            args["inputPath"] = json!(format!("{}.layout.sqlite", self.input));
+            args["rootKind"] = json!("project");
+            let layout = self.worker_raw_path("docs_csv_layout_import", args)?;
+            return Ok(Some((layout, LayoutSource::Sqlite)));
+        }
+        Ok(None)
+    }
+
+    /// Keep a layout edit (KV first, as cell edits are journaled); the flush
+    /// writes the file.
+    fn set_layout(&self, layout: &Value, source: &LayoutSource) -> Result<(), MethodError> {
+        let base = match source {
+            LayoutSource::Json(sha) => sha.clone(),
+            LayoutSource::Sqlite => "sqlite".into(),
+            LayoutSource::New => "new".into(),
+        };
+        self.kv_set_big(&self.layout_key(), &json!({ "base": base, "layout": layout, "updatedAt": now_ms() }).to_string())
+    }
+
+    fn edit_layout(&self, change: impl FnOnce(&mut Value) -> Result<Value, MethodError>) -> R {
+        let (mut layout, source) = self.layout()?.ok_or_else(|| coded("formatting_off: Turn on formatting for this sheet first."))?;
+        let result = change(&mut layout)?;
+        self.set_layout(&layout, &source)?;
+        Ok(result)
+    }
+
+    /// "Turn on formatting": create the layout file (from an old SQLite
+    /// layout when there is one; the old file is never changed or deleted).
+    fn turn_on_formatting(&self) -> R {
+        match self.layout()? {
+            Some((_, LayoutSource::Json(_))) => {}
+            Some((layout, source)) => {
+                self.set_layout(&layout, &source)?;
+                self.save_layout(self.current_csv_sha()?.as_deref())?;
+            }
+            None => {
+                self.set_layout(&empty_layout(), &LayoutSource::New)?;
+                self.save_layout(self.current_csv_sha()?.as_deref())?;
+            }
+        }
+        Ok(capabilities(true))
+    }
+
+    /// Write unsaved layout edits with Core's atomic write (a `.tmpXXXXXX`
+    /// temporary file, fsync, rename), compare-and-swap on the text last
+    /// read. `csv_sha256`: the CSV the layout is saved against. Skipped when
+    /// the bytes equal the file (no churn for sync).
+    fn save_layout(&self, csv_sha256: Option<&str>) -> Result<bool, MethodError> {
+        let Some(text) = self.kv_get_big(&self.layout_key())? else { return Ok(false) };
+        let pending: Value = serde_json::from_str(&text).map_err(|_| coded("layout_invalid: Unsaved formatting could not be read."))?;
+        let content = layout_bytes(&pending["layout"], csv_sha256.or_else(|| pending["layout"]["csvSha256"].as_str()))?;
+        if content.len() > MAX_LAYOUT_BYTES {
+            return Err(coded("layout_too_large: This sheet has too much formatting to save (about 3.9 MB). Your formatting is kept on this device; remove some formatting to save it."));
+        }
+        let rel = self.layout_rel();
+        let base = pending["base"].as_str().unwrap_or("new").to_owned();
+        if base == sha256_hex(&content) {
+            self.kv_delete_big(&self.layout_key())?;
+            return Ok(false);
+        }
+        let written = match base.as_str() {
+            "new" | "sqlite" => self.root.call("writeText", &rel, json!({ "content": content, "overwrite": false })),
+            sha => self.root.call("writeText", &rel, json!({ "content": content, "overwrite": true, "expectedSha256": sha })),
+        };
+        if written.is_err() {
+            return Err(coded("layout_changed_on_disk: This sheet's formatting changed on disk. Reload the file to see the latest version."));
+        }
+        self.kv_delete_big(&self.layout_key())?;
+        Ok(true)
+    }
+
+    /// SHA-256 of the CSV as it is on disk (the worker's index).
+    fn current_csv_sha(&self) -> Result<Option<String>, MethodError> {
+        Ok(self.worker("docs_csv_rows", json!({ "from": 0, "count": 1, "wantSha": true }), None).ok().and_then(|r| r["sha256"].as_str().map(str::to_owned)))
+    }
+
+    /// A conflict copy of the layout next to the sheet
+    /// (`<name> (conflict).csv.layout.json`, `(conflict 2)`, …), root-relative.
+    fn layout_conflict(&self) -> Result<Option<String>, MethodError> {
+        let (dir, file) = match self.rel.rfind('/') {
+            Some(i) => (&self.rel[..i], &self.rel[i + 1..]),
+            None => ("", self.rel.as_str()),
+        };
+        let stem = &file[..file.len() - 4];
+        let prefix = format!("{stem} (conflict");
+        let found = self.root.list_entries(dir, json!({}))?.into_iter().filter(|(_, is_dir)| !is_dir).map(|(name, _)| name).find(|name| {
+            name.ends_with(").csv.layout.json")
+                && name.starts_with(&prefix)
+                && name[prefix.len()..name.len() - ").csv.layout.json".len()].chars().all(|c| c == ' ' || c.is_ascii_digit())
+        });
+        Ok(found.map(|name| if dir.is_empty() { name } else { format!("{dir}/{name}") }))
+    }
+
+    fn set_styles(&self, args: &Value) -> R {
+        self.edit_layout(|layout| {
+            let styles = layout["cellStyles"].as_object_mut().ok_or_else(|| MethodError::new("layout cellStyles missing"))?;
+            for edit in args["edits"].as_array().into_iter().flatten() {
+                let key = format!("{}:{}", u64_arg(edit, "col")?, u64_arg(edit, "row")?);
+                if style_is_empty(&edit["style"]) {
+                    styles.remove(&key);
+                } else {
+                    styles.insert(key, edit["style"].clone());
+                }
+            }
+            Ok(Value::Null)
+        })
+    }
+
+    fn set_col_width(&self, args: &Value) -> R {
+        let col = u64_arg(args, "col")?;
+        let width = args.get("width").and_then(Value::as_i64).ok_or_else(|| MethodError::invalid("invalid width"))?;
+        self.edit_layout(|layout| {
+            if !layout["colWidths"].is_object() {
+                layout["colWidths"] = json!({});
+            }
+            layout["colWidths"][col.to_string()] = json!(width);
+            Ok(Value::Null)
+        })
+    }
+
+    fn views(&self) -> R {
+        Ok(self.layout()?.map(|(layout, _)| ui_views(&layout)).unwrap_or_else(|| json!([])))
+    }
+
+    /// `store.rs` `save_view`: update by id, or append with the next sort order.
+    fn save_view(&self, args: &Value) -> R {
+        let name = args["name"].as_str().ok_or_else(|| MethodError::invalid("invalid name"))?.to_owned();
+        let config = args["configJson"].as_str().unwrap_or("{}").to_owned();
+        let id = args["id"].as_str().map(str::to_owned).unwrap_or_else(rp_applet_guest::uuid_v4);
+        self.edit_layout(|layout| {
+            if !layout["views"].is_array() {
+                layout["views"] = json!([]);
+            }
+            let views = layout["views"].as_array_mut().expect("array above");
+            let now = now_ms();
+            if let Some(view) = views.iter_mut().find(|v| v["id"] == id.as_str()) {
+                view["name"] = json!(name);
+                view["configJson"] = json!(config);
+                view["updatedAt"] = json!(now);
+                return Ok(view.clone());
+            }
+            let order = views.iter().filter_map(|v| v["sortOrder"].as_i64()).max().unwrap_or(-1) + 1;
+            let view = json!({ "id": id, "sheetId": SHEET_ID, "name": name, "configJson": config, "sortOrder": order, "createdAt": now, "updatedAt": now });
+            views.push(view.clone());
+            Ok(view)
+        })
+    }
+
+    fn delete_view(&self, args: &Value) -> R {
+        let id = args["viewId"].as_str().ok_or_else(|| MethodError::invalid("invalid viewId"))?.to_owned();
+        self.edit_layout(|layout| {
+            if let Some(views) = layout["views"].as_array_mut() {
+                views.retain(|v| v["id"] != id.as_str());
+            }
+            Ok(Value::Null)
+        })
+    }
+
+    fn init(&self) -> R {
+        let layout = self.layout()?.map(|(layout, _)| layout);
+        let grid = self.grid_with(layout.as_ref())?;
+        let now = now_ms();
+        let rows = grid["rowCount"].as_u64().unwrap_or(0);
+        let cols = grid["colCount"].as_u64().unwrap_or(0);
+        self.kv_set(&format!("csvseen:{}", self.rel), &json!(self.stamp()?))?;
+        Ok(json!({
+            "meta": { "title": self.title, "schemaVersion": 1, "createdAt": now, "updatedAt": now },
+            "sheets": [self.sheet_row(rows, cols)],
+            "firstSheetId": SHEET_ID,
+            "grid": grid,
+            "views": layout.as_ref().map(ui_views).unwrap_or_else(|| json!([])),
+            "formatting": layout.is_some(),
+        }))
+    }
+
+    /// Journal first, then the worker's overlay. `edits`: `(row, col, value)`.
+    fn edit(&self, edits: &[(u64, u64, String)], grow: (u64, u64)) -> R {
+        let stamp = self.stamp()?;
+        let previous = match self.usable_journal(&stamp)? {
+            JournalState::Ready(journal) => Some(journal),
+            JournalState::None | JournalState::Corrupt => None,
+            JournalState::Pending(_) => return Err(coded("csv_recovery_pending: Unsaved edits from before are waiting: apply or discard them first.")),
+        };
+        let mut journal = previous.clone().unwrap_or(Journal { base: stamp, ..Default::default() });
+        journal.version += 1;
+        journal.updated_at = now_ms();
+        journal.row_count = journal.row_count.max(grow.0);
+        journal.col_count = journal.col_count.max(grow.1);
+        let mut by_block: std::collections::BTreeMap<u64, Vec<&(u64, u64, String)>> = Default::default();
+        for edit in edits {
+            by_block.entry(edit.0 / BLOCK_ROWS as u64).or_default().push(edit);
+        }
+        for (block, cells) in by_block {
+            let mut stored = self.block(block)?;
+            for (row, col, value) in cells {
+                stored.insert(format!("{row}:{col}"), json!(value));
+            }
+            self.kv_set(&self.block_key(block), &json!({ "cells": stored }))?;
+            if !journal.blocks.contains(&block) {
+                journal.blocks.push(block);
+            }
+        }
+        self.kv_set(&self.key(), &journal.to_json())?;
+        let wire: Vec<Value> = edits.iter().map(|(r, c, v)| json!([r, c, v])).collect();
+        let base_version = previous.as_ref().map(Journal::version_text).unwrap_or_default();
+        let reply = self.worker_raw(
+            "docs_csv_set",
+            json!({ "journalVersion": base_version, "baseVersion": base_version, "version": journal.version_text(), "edits": wire, "rowCount": grow.0, "colCount": grow.1 }),
+        )?;
+        if reply["needJournal"] == true {
+            // The worker restarted or holds another file stamp: give it the
+            // whole journal (which already holds these edits).
+            self.worker("docs_csv_rows", json!({ "from": 0, "count": 1 }), Some(&journal))?;
+        }
+        Ok(Value::Null)
+    }
+
+    /// Write the patched file, then clear the journal.
+    fn save(&self) -> R {
+        let stamp = self.stamp()?;
+        let journal = match self.usable_journal(&stamp)? {
+            JournalState::Ready(journal) => journal,
+            JournalState::Pending(_) => return Err(coded(CHANGED_ON_DISK)),
+            JournalState::None | JournalState::Corrupt => return Ok(json!({ "result": null, "csvChanged": false })),
+        };
+        // The saved file's hash only when a layout will record it.
+        let want_sha = self.kv_get_big(&self.layout_key())?.is_some();
+        let first = self.worker("docs_csv_save_chunk", json!({ "offset": 0, "wantSha": want_sha }), Some(&journal))?;
+        let mut csv_sha = first["sha256"].as_str().map(str::to_owned);
+        if first["done"] == true {
+            // A file that fits one chunk: Core's root writeText (a `.tmpXXXXXX`
+            // temporary file in the same folder, fsync, rename).
+            if self.stamp()? != stamp {
+                return Err(coded(CHANGED_ON_DISK));
+            }
+            self.root.call("writeText", &self.rel, json!({ "content": first["text"].as_str().unwrap_or_default(), "overwrite": true }))?;
+        } else {
+            // A larger file: Core's streamed write in chunks of 3 MB or less.
+            let begun = self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?;
+            let session = begun["sessionId"].as_str().ok_or_else(|| MethodError::new("save could not start"))?.to_owned();
+            let streamed = (|| -> Result<(), MethodError> {
+                let mut chunk = first.clone();
+                loop {
+                    let text = chunk["text"].as_str().unwrap_or_default();
+                    if !text.is_empty() {
+                        self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": text, "bindingRef": self.binding }))?;
+                    }
+                    if chunk["done"] == true {
+                        csv_sha = chunk["sha256"].as_str().map(str::to_owned);
+                        break;
+                    }
+                    let offset = chunk["next"].as_u64().unwrap_or(0);
+                    chunk = self.worker("docs_csv_save_chunk", json!({ "offset": offset, "wantSha": want_sha }), Some(&journal))?;
+                }
+                // The file must still be the one the edits were made on.
+                if self.stamp()? != stamp {
+                    return Err(coded(CHANGED_ON_DISK));
+                }
+                self.ctx.op("localFs.commitWrite", json!({ "sessionId": session, "bindingRef": self.binding }))?;
+                Ok(())
+            })();
+            if let Err(error) = streamed {
+                let _ = self.ctx.op("localFs.abortWrite", json!({ "sessionId": session, "bindingRef": self.binding }));
+                return Err(error);
+            }
+        }
+        // Committed: the file holds the edits. A crash before this clear is
+        // reconciled on the next open (`usable_journal`).
+        self.clear_journal(&journal)?;
+        self.kv_set(&format!("csvseen:{}", self.rel), &json!(self.stamp()?))?;
+        Ok(json!({ "result": null, "csvChanged": true, "csvSha256": csv_sha }))
+    }
+
+    /// The 3 s poll of the copied page: an outside change makes open views
+    /// reload (`spreadsheet.changed`).
+    fn watch(&self) -> R {
+        let stamp = self.stamp()?;
+        let seen_key = format!("csvseen:{}", self.rel);
+        if self.kv_get(&seen_key)?.and_then(|text| serde_json::from_str::<String>(&text).ok()).as_deref() != Some(stamp.as_str()) {
+            self.kv_set(&seen_key, &json!(stamp))?;
+            self.ctx.op(
+                "eventEmit",
+                json!({ "name": "spreadsheet.changed", "payload": { "resourceId": self.resource, "sheetId": SHEET_ID, "changeType": "csv_external_change" }, "bindingRef": self.binding }),
+            )?;
+        }
+        Ok(json!({ "mode": "poll" }))
+    }
+
+    /// `{pending: {cells, since}?, corrupt: bool}` for the host's banner.
+    fn status(&self) -> R {
+        let corrupt = self.ctx.op("storage.list", json!({ "prefix": format!("csvj-corrupt:{}:", self.rel) }))?
+            .as_array().map(|keys| !keys.is_empty()).unwrap_or(false);
+        let stamp = self.stamp()?;
+        let layout_conflict = self.layout_conflict()?;
+        let mut status = match self.usable_journal(&stamp)? {
+            JournalState::Pending(journal) => json!({ "pending": { "cells": self.journal_edits(&journal)?.len(), "since": journal.updated_at }, "corrupt": corrupt }),
+            // Unsaved edits that still match the file: from an earlier session
+            // unless this view made them (the page decides, sheet-methods.ts).
+            JournalState::Ready(journal) => json!({ "unsaved": { "cells": self.journal_edits(&journal)?.len(), "since": journal.updated_at }, "corrupt": corrupt }),
+            JournalState::Corrupt => json!({ "corrupt": true }),
+            JournalState::None => json!({ "corrupt": corrupt }),
+        };
+        if let Some(copy) = layout_conflict {
+            status["layoutConflict"] = json!(copy.rsplit('/').next().unwrap_or(&copy));
+        }
+        Ok(status)
+    }
+
+    /// The user's decision (sheet-strings.ts dialogs):
+    /// - `restore`: unsaved edits from an earlier session are saved now;
+    /// - `discard`: they are dropped;
+    /// - `apply`: edits held after an outside change are applied by row and
+    ///   column to the current file, then saved ("Reload and restore");
+    /// - `keep_aside`: the held edits are kept under a `kept` key, never
+    ///   applied or deleted, and editing continues on the current file;
+    /// - `dismiss_corrupt`: unreadable journals stay kept, no longer reported.
+    fn recover(&self, decision: &str) -> R {
+        if decision == "dismiss_corrupt" {
+            let keys = self.ctx.op("storage.list", json!({ "prefix": format!("csvj-corrupt:{}:", self.rel) }))?;
+            for key in keys.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(raw) = self.kv_get(key)? {
+                    self.ctx.op("storage.set", json!({ "key": key.replacen("csvj-corrupt:", "csvj-corrupt-seen:", 1), "value": raw }))?;
+                }
+                self.kv_delete(key)?;
+            }
+            return Ok(Value::Null);
+        }
+        if decision == "use_layout_copy" || decision == "keep_layout" {
+            let Some(copy) = self.layout_conflict()? else { return Ok(Value::Null) };
+            if decision == "use_layout_copy" {
+                let text = self.root.read_text(&copy)?;
+                let layout: Value = serde_json::from_str(&text).map_err(|_| coded("layout_invalid: The other version of the formatting could not be read."))?;
+                let source = match self.layout()? {
+                    Some((_, LayoutSource::Json(sha))) => LayoutSource::Json(sha),
+                    _ => LayoutSource::New,
+                };
+                self.set_layout(&layout, &source)?;
+                self.save_layout(self.current_csv_sha()?.as_deref())?;
+            }
+            // The user chose: the copy is removed (moved to the trash by Core's delete).
+            self.root.call("delete", &copy, json!({}))?;
+            return Ok(Value::Null);
+        }
+        let stamp = self.stamp()?;
+        match (decision, self.usable_journal(&stamp)?) {
+            ("restore", JournalState::Ready(_)) => {
+                self.save()?;
+            }
+            ("discard", JournalState::Ready(journal) | JournalState::Pending(journal)) => self.clear_journal(&journal)?,
+            ("apply", JournalState::Pending(mut journal)) => {
+                journal.base = stamp;
+                journal.version += 1;
+                self.kv_set(&self.key(), &journal.to_json())?;
+                self.save()?;
+            }
+            ("keep_aside", JournalState::Pending(journal)) => {
+                let edits = self.journal_edits(&journal)?;
+                self.kv_set(&format!("csvj-kept:{}:{}", self.rel, now_ms()), &json!({ "journal": journal.to_json(), "edits": edits }))?;
+                self.clear_journal(&journal)?;
+            }
+            ("restore" | "discard" | "apply" | "keep_aside", _) => {}
+            _ => return Err(MethodError::invalid("unknown recovery decision")),
+        }
+        Ok(Value::Null)
+    }
+
+    /// Import CSV text into this sheet: the file becomes the text.
+    fn import(&self, text: &str) -> R {
+        let stamp = self.stamp()?;
+        if let JournalState::Ready(journal) | JournalState::Pending(journal) = self.usable_journal(&stamp)? {
+            self.clear_journal(&journal)?;
+        }
+        let begun = self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?;
+        let session = begun["sessionId"].as_str().ok_or_else(|| MethodError::new("import could not start"))?.to_owned();
+        let written = (|| -> Result<(), MethodError> {
+            let mut start = 0;
+            while start < text.len() {
+                let mut end = (start + 3_000_000).min(text.len());
+                while !text.is_char_boundary(end) {
+                    end -= 1;
+                }
+                self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": &text[start..end], "bindingRef": self.binding }))?;
+                start = end;
+            }
+            self.ctx.op("localFs.commitWrite", json!({ "sessionId": session, "bindingRef": self.binding }))?;
+            Ok(())
+        })();
+        if let Err(error) = written {
+            let _ = self.ctx.op("localFs.abortWrite", json!({ "sessionId": session, "bindingRef": self.binding }));
+            return Err(error);
+        }
+        let window = self.window(0, 1)?;
+        Ok(json!({ "rowsImported": window["rowCount"], "colsCreated": window["colCount"] }))
+    }
+
+    fn export(&self) -> R {
+        let stamp = self.stamp()?;
+        let journal = match self.usable_journal(&stamp)? {
+            JournalState::Ready(journal) => Some(journal),
+            _ => None,
+        };
+        let reply = self.worker("docs_csv_export", json!({}), journal.as_ref())?;
+        Ok(json!({ "csv": reply["csv"] }))
+    }
+}
+
+enum JournalState {
+    None,
+    Ready(Journal),
+    Pending(Journal),
+    Corrupt,
+}
+
+fn now_ms() -> i64 {
+    rp_applet_guest::now_ms() as i64
+}
+
+fn u64_arg(args: &Value, key: &str) -> Result<u64, MethodError> {
+    args.get(key).and_then(Value::as_u64).ok_or_else(|| MethodError::invalid(format!("invalid {key}")))
+}
+
+fn cell_edits(command: &str, args: &Value) -> Result<Vec<(u64, u64, String)>, MethodError> {
+    let one = |edit: &Value, value: Option<&str>| -> Result<(u64, u64, String), MethodError> {
+        Ok((u64_arg(edit, "row")?, u64_arg(edit, "col")?, value.or_else(|| edit.get("value").and_then(Value::as_str)).unwrap_or_default().to_owned()))
+    };
+    match command {
+        "cmd_sheet_set_cell" => Ok(vec![one(args, None)?]),
+        "cmd_sheet_set_cells_batch" => args["edits"].as_array().into_iter().flatten().map(|e| one(e, None)).collect(),
+        "cmd_sheet_clear_cells" => args["cells"].as_array().into_iter().flatten().map(|e| one(e, Some(""))).collect(),
+        _ => Ok(Vec::new()),
+    }
+}
+
+pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
+    let command = text(&params, "command")?;
+    let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
+    let sheet = CsvSheet::new(ctx, &params)?;
+    let resource = sheet.resource.clone();
+    with_lock(ctx, &format!("docs-files:{resource}"), || {
+        let result = match command.as_str() {
+            "cmd_sheet_get_capabilities" => capabilities(sheet.layout()?.is_some()),
+            "cmd_sheet_bootstrap" | "cmd_sheet_watch_stop" => Value::Null,
+            "cmd_sheet_open" => {
+                let now = now_ms();
+                json!({ "title": sheet.title, "schemaVersion": 1, "createdAt": now, "updatedAt": now })
+            }
+            "cmd_sheet_init" => sheet.init()?,
+            "cmd_sheet_list_sheets" => {
+                let window = sheet.window(0, 1)?;
+                json!([sheet.sheet_row(window["rowCount"].as_u64().unwrap_or(0), window["colCount"].as_u64().unwrap_or(0))])
+            }
+            "cmd_sheet_get_grid" => sheet.grid()?,
+            "cmd_sheet_get_rows" => sheet.window(u64_arg(&args, "from")?, args["count"].as_u64().unwrap_or(FIRST_WINDOW as u64))?,
+            "cmd_sheet_get_views" => sheet.views()?,
+            "cmd_sheet_get_columns" => json!([]),
+            "cmd_sheet_set_cells_style_batch" => sheet.set_styles(&args)?,
+            "cmd_sheet_set_col_width" => sheet.set_col_width(&args)?,
+            "cmd_sheet_save_view" => sheet.save_view(&args)?,
+            "cmd_sheet_delete_view" => sheet.delete_view(&args)?,
+            "docs_csv_turn_on_formatting" => sheet.turn_on_formatting()?,
+            "cmd_sheet_set_cell" | "cmd_sheet_set_cells_batch" | "cmd_sheet_clear_cells" => {
+                let edits = cell_edits(&command, &args)?;
+                let rows = edits.iter().map(|e| e.0 + 1).max().unwrap_or(0);
+                let cols = edits.iter().map(|e| e.1 + 1).max().unwrap_or(0);
+                sheet.edit(&edits, (rows, cols))?
+            }
+            "cmd_sheet_resize_grid" => sheet.edit(&[], (u64_arg(&args, "rowCount")?, u64_arg(&args, "colCount")?))?,
+            "cmd_sheet_flush" => {
+                // Cells and layout are separate files, each written atomically.
+                let cells = sheet.save()?;
+                let csv_sha = match cells["csvSha256"].as_str() {
+                    Some(sha) => Some(sha.to_owned()),
+                    None if sheet.kv_get_big(&sheet.layout_key())?.is_some() => sheet.current_csv_sha()?,
+                    None => None,
+                };
+                let layout = sheet.save_layout(csv_sha.as_deref())?;
+                return Ok(json!({ "result": null, "csvChanged": cells["csvChanged"] == true || layout }));
+            }
+            "cmd_sheet_watch_start" => sheet.watch()?,
+            "cmd_sheet_import_csv" => {
+                let text = args["csvText"].as_str().ok_or_else(|| MethodError::invalid("csvText is required for a CSV file"))?.to_owned();
+                let result = sheet.import(&text)?;
+                return Ok(json!({ "result": result, "csvChanged": true }));
+            }
+            "cmd_sheet_export_csv" => sheet.export()?,
+            "docs_csv_status" => sheet.status()?,
+            "docs_csv_recover" => sheet.recover(args["decision"].as_str().unwrap_or_default())?,
+            other => {
+                let feature = other.trim_start_matches("cmd_sheet_").replace('_', " ");
+                return Err(coded(&format!("not_available: {feature} is not available for CSV sheets yet.")));
+            }
+        };
+        Ok(json!({ "result": result, "csvChanged": false }))
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rp_applet_guest::testing::set_op_handler;
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    #[derive(Default)]
+    struct World {
+        kv: HashMap<String, String>,
+        ops: Vec<String>,
+        /// Stamps `stat` answers in turn (the last repeats).
+        stamps: Vec<String>,
+        stat_calls: usize,
+        /// The worker's answer to `docs_csv_check_journal`.
+        matches: bool,
+        /// Worker overlay version, to answer `needJournal`.
+        worker_version: String,
+        appended: String,
+        project: String,
+        /// Docs-root files besides the CSV (layout files), by relative path.
+        files: HashMap<String, String>,
+        /// The patched CSV fits one save chunk.
+        small: bool,
+    }
+
+    fn ctx() -> Ctx {
+        Ctx { applet_id: "@rightplace/docs".into(), resource_id: Some("r1".into()) }
+    }
+
+    fn world(stamps: &[&str]) -> Rc<RefCell<World>> {
+        let world = Rc::new(RefCell::new(World { stamps: stamps.iter().map(|s| s.to_string()).collect(), project: "/p".into(), ..Default::default() }));
+        let w = world.clone();
+        set_op_handler(move |name, params| {
+            let mut w = w.borrow_mut();
+            let label = match name {
+                "nativeJobs.start" => format!("job:{}", params["payload"]["command"].as_str().unwrap_or("")),
+                other => other.to_owned(),
+            };
+            w.ops.push(label);
+            let path = params["path"].as_str().unwrap_or("").to_owned();
+            let path = path.as_str();
+            match name {
+                "lock.acquire" => Ok(json!({ "lockRef": "L" })),
+                "lock.release" | "eventEmit" | "localFs.abortWrite" => Ok(json!(null)),
+                "session.bindCurrent" => Ok(json!({ "bindingRef": "B" })),
+                "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "g" })),
+                "resources.get" => Ok(json!({ "id": "r1", "projectId": "p1" })),
+                "core.invoke" => Ok(json!({ "id": "p1", "folderPath": w.project })),
+                "localFs.resourceRoot.stat" => {
+                    let i = w.stat_calls.min(w.stamps.len() - 1);
+                    w.stat_calls += 1;
+                    let (size, mtime) = w.stamps[i].split_once(':').unwrap();
+                    Ok(json!({ "size": size.parse::<u64>().unwrap(), "modifiedAt": mtime.parse::<u64>().unwrap() }))
+                }
+                "storage.get" => Ok(w.kv.get(params["key"].as_str().unwrap()).map(|v| json!(v)).unwrap_or(Value::Null)),
+                "storage.set" => {
+                    assert!(params["value"].as_str().unwrap().len() <= 1_000_000, "storage.set holds at most 1 MB");
+                    w.kv.insert(params["key"].as_str().unwrap().into(), params["value"].as_str().unwrap().into());
+                    Ok(json!(null))
+                }
+                "storage.delete" => {
+                    w.kv.remove(params["key"].as_str().unwrap());
+                    Ok(json!(null))
+                }
+                "storage.list" => {
+                    let prefix = params["prefix"].as_str().unwrap();
+                    Ok(json!(w.kv.keys().filter(|k| k.starts_with(prefix)).cloned().collect::<Vec<_>>()))
+                }
+                "localFs.resourceRoot.exists" => Ok(json!(path == "Budget.csv" || w.files.contains_key(path))),
+                "localFs.resourceRoot.readText" => Ok(json!(w.files.get(path).cloned().unwrap_or_else(|| "a,b\n".into()))),
+                "localFs.resourceRoot.writeText" => {
+                    let content = params["content"].as_str().unwrap().to_owned();
+                    let current = w.files.get(path).cloned();
+                    match (params["expectedSha256"].as_str(), &current, params["overwrite"] == true) {
+                        (Some(sha), Some(text), _) if sha256_hex(text) != sha => return Err(("conflict".into(), "sha mismatch".into())),
+                        (None, Some(_), false) => return Err(("exists".into(), "file exists".into())),
+                        _ => {}
+                    }
+                    w.files.insert(path.to_owned(), content);
+                    Ok(json!(null))
+                }
+                "localFs.resourceRoot.listEntries" => {
+                    let mut names: Vec<Value> = w.files.keys().filter(|k| !k.contains('/')).map(|k| json!({ "name": k, "type": "file" })).collect();
+                    names.push(json!({ "name": "Budget.csv", "type": "file" }));
+                    Ok(json!(names))
+                }
+                "localFs.resourceRoot.delete" => {
+                    w.files.remove(path);
+                    Ok(json!(null))
+                }
+                "localFs.beginWrite" => Ok(json!({ "sessionId": "S" })),
+                "localFs.appendText" => {
+                    let text = params["content"].as_str().unwrap().to_owned();
+                    w.appended.push_str(&text);
+                    Ok(json!(null))
+                }
+                "localFs.commitWrite" => Ok(json!(null)),
+                "nativeJobs.start" => {
+                    let command = params["payload"]["command"].as_str().unwrap();
+                    let args = &params["payload"]["args"];
+                    assert_eq!(args["rootKind"], "project");
+                    assert!(args["inputPath"].as_str().unwrap().starts_with("rightplace/docs/r1/Budget.csv"));
+                    let wanted = args["journalVersion"].as_str().unwrap_or("").to_owned();
+                    let result = match command {
+                        "docs_csv_load_journal" => {
+                            w.worker_version = args["journal"]["version"].as_str().unwrap().into();
+                            json!({ "ok": true })
+                        }
+                        "docs_csv_set" if args["baseVersion"].as_str() != Some(w.worker_version.as_str()) => json!({ "needJournal": true }),
+                        "docs_csv_set" => {
+                            w.worker_version = args["version"].as_str().unwrap().into();
+                            json!({ "ok": true })
+                        }
+                        "docs_csv_layout_import" => {
+                            assert_eq!(args["inputPath"], "rightplace/docs/r1/Budget.csv.layout.sqlite");
+                            json!({ "version": 1, "colWidths": { "1": 140 }, "rowHeights": {}, "cellStyles": { "0:2": { "bold": true } }, "views": [], "columns": [] })
+                        }
+                        _ if wanted != w.worker_version => json!({ "needJournal": true }),
+                        "docs_csv_rows" => json!({ "rowCount": 3, "colCount": 2, "rows": [], "readOnly": false, "sha256": "shaNow" }),
+                        "docs_csv_check_journal" => json!({ "matches": w.matches }),
+                        "docs_csv_save_chunk" if args["offset"] == 0 && w.small => json!({ "text": "a,b\n1,2\n", "next": 8, "done": true, "sha256": "shaSmall" }),
+                        "docs_csv_save_chunk" if args["offset"] == 0 => json!({ "text": "a,b\n", "next": 4, "done": false }),
+                        "docs_csv_save_chunk" => json!({ "text": "1,2\n", "next": 8, "done": true, "sha256": "shaBig" }),
+                        other => panic!("unexpected worker command {other}"),
+                    };
+                    Ok(json!({ "state": "succeeded", "result": result }))
+                }
+                other => Err(("unsupported".into(), other.to_owned())),
+            }
+        });
+        world
+    }
+
+    fn call(command: &str, args: Value) -> R {
+        run_sheet_command(&ctx(), json!({ "path": "/p/rightplace/docs/r1/Budget.csv", "basePath": "/p/rightplace/docs/r1", "command": command, "args": args }))
+    }
+
+    #[test]
+    fn an_edit_is_journaled_before_the_worker_and_survives_a_worker_restart() {
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 1, "row": 2, "value": "x" })).unwrap();
+        {
+            let w = w.borrow();
+            let header = Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap();
+            assert_eq!((header.base.as_str(), header.version, header.blocks.clone()), ("10:1", 1, vec![0]));
+            assert!(w.kv["csvj:Budget.csv:0"].contains("\"2:1\":\"x\""));
+            let set = w.ops.iter().position(|o| o == "job:docs_csv_set").unwrap();
+            let journal = w.ops.iter().rposition(|o| o == "storage.set").unwrap();
+            assert!(journal < set, "journal written before the worker: {:?}", w.ops);
+        }
+        // The worker lost its overlay: the next edit sends the whole journal.
+        w.borrow_mut().worker_version = String::new();
+        call("cmd_sheet_set_cells_batch", json!({ "edits": [{ "col": 0, "row": 250, "value": "y" }] })).unwrap();
+        let w = w.borrow();
+        assert!(w.ops.iter().any(|o| o == "job:docs_csv_load_journal"));
+        assert_eq!(w.worker_version, "2");
+        assert_eq!(Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap().blocks, vec![0, 2]);
+    }
+
+    #[test]
+    fn save_streams_commits_then_clears_the_journal() {
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "1" })).unwrap();
+        w.borrow_mut().ops.clear();
+        // Before the stream, before the commit (unchanged), after the commit.
+        w.borrow_mut().stamps = vec!["10:1".into(), "10:1".into(), "8:2".into()];
+        w.borrow_mut().stat_calls = 0;
+        let reply = call("cmd_sheet_flush", json!({})).unwrap();
+        assert_eq!(reply["csvChanged"], true);
+        let w = w.borrow();
+        assert_eq!(w.appended, "a,b\n1,2\n");
+        let order: Vec<&str> = w.ops.iter().map(String::as_str).filter(|o| ["localFs.beginWrite", "localFs.appendText", "localFs.commitWrite", "storage.delete"].contains(o)).collect();
+        assert_eq!(order, ["localFs.beginWrite", "localFs.appendText", "localFs.appendText", "localFs.commitWrite", "storage.delete", "storage.delete"]);
+        assert!(!w.kv.contains_key("csvj:Budget.csv"));
+    }
+
+    #[test]
+    fn an_outside_change_during_a_save_aborts_and_keeps_the_journal() {
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "1" })).unwrap();
+        // Stat 1: before the stream (unchanged); stat 2: before the commit (changed).
+        w.borrow_mut().stamps = vec!["10:1".into(), "11:9".into()];
+        w.borrow_mut().stat_calls = 0;
+        let error = call("cmd_sheet_flush", json!({})).unwrap_err();
+        assert!(error.message.starts_with("csv_changed_on_disk"));
+        let w = w.borrow();
+        assert!(w.ops.iter().any(|o| o == "localFs.abortWrite"));
+        assert!(!w.ops.iter().any(|o| o == "localFs.commitWrite"));
+        assert!(w.kv.contains_key("csvj:Budget.csv"), "the journal is kept");
+    }
+
+    #[test]
+    fn a_journal_from_before_a_finished_save_is_cleared_and_a_real_conflict_is_held() {
+        // Crash after the rename, before the clear: the file already holds the edits.
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "1" })).unwrap();
+        w.borrow_mut().stamps = vec!["8:2".into()];
+        w.borrow_mut().matches = true;
+        call("cmd_sheet_get_rows", json!({ "from": 0 })).unwrap();
+        assert!(!w.borrow().kv.contains_key("csvj:Budget.csv"));
+
+        // An outside change: held for the user, edits refused until decided.
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "1" })).unwrap();
+        w.borrow_mut().stamps = vec!["8:2".into()];
+        let status = call("docs_csv_status", json!({})).unwrap();
+        assert_eq!(status["result"]["pending"]["cells"], 1);
+        assert!(call("cmd_sheet_set_cell", json!({ "col": 0, "row": 0, "value": "z" })).unwrap_err().message.starts_with("csv_recovery_pending"));
+        call("docs_csv_recover", json!({ "decision": "apply" })).unwrap();
+        // Applied to the current file and saved: the journal is gone.
+        assert!(w.borrow().ops.iter().any(|o| o == "localFs.commitWrite"));
+        assert!(!w.borrow().kv.contains_key("csvj:Budget.csv"));
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 0, "value": "z" })).unwrap();
+    }
+
+    #[test]
+    fn earlier_unsaved_edits_are_reported_and_restore_saves_them() {
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "1" })).unwrap();
+        assert_eq!(call("docs_csv_status", json!({})).unwrap()["result"]["unsaved"]["cells"], 1);
+        call("docs_csv_recover", json!({ "decision": "restore" })).unwrap();
+        assert!(w.borrow().ops.iter().any(|o| o == "localFs.commitWrite"));
+        assert!(!w.borrow().kv.contains_key("csvj:Budget.csv"));
+        assert!(call("docs_csv_status", json!({})).unwrap()["result"]["unsaved"].is_null());
+    }
+
+    #[test]
+    fn keep_editing_sets_held_edits_aside_without_losing_them() {
+        let w = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "mine" })).unwrap();
+        w.borrow_mut().stamps = vec!["8:2".into()];
+        call("docs_csv_recover", json!({ "decision": "keep_aside" })).unwrap();
+        let w = w.borrow();
+        assert!(!w.kv.contains_key("csvj:Budget.csv"));
+        assert!(w.kv.iter().any(|(k, v)| k.starts_with("csvj-kept:Budget.csv:") && v.contains("mine")));
+        assert!(!w.ops.iter().any(|o| o == "localFs.commitWrite"));
+    }
+
+    #[test]
+    fn a_corrupt_journal_is_set_aside_and_reported() {
+        let w = world(&["10:1"]);
+        w.borrow_mut().kv.insert("csvj:Budget.csv".into(), "not json".into());
+        call("cmd_sheet_get_rows", json!({ "from": 0 })).unwrap();
+        let status = call("docs_csv_status", json!({})).unwrap();
+        assert_eq!(status["result"]["corrupt"], true);
+        assert!(!w.borrow().kv.contains_key("csvj:Budget.csv"));
+        assert!(w.borrow().kv.iter().any(|(k, v)| k.starts_with("csvj-corrupt:Budget.csv:") && v.contains("not json")));
+        call("docs_csv_recover", json!({ "decision": "dismiss_corrupt" })).unwrap();
+        assert_eq!(call("docs_csv_status", json!({})).unwrap()["result"]["corrupt"], false);
+        assert!(w.borrow().kv.iter().any(|(k, v)| k.starts_with("csvj-corrupt-seen:Budget.csv:") && v.contains("not json")), "kept, not deleted");
+    }
+
+    #[test]
+    fn outside_the_project_and_unavailable_features_are_refused() {
+        let w = world(&["10:1"]);
+        w.borrow_mut().project = "/other".into();
+        assert!(call("cmd_sheet_get_rows", json!({ "from": 0 })).unwrap_err().message.starts_with("outside_project"));
+        w.borrow_mut().project = "/p".into();
+        assert!(call("cmd_sheet_undo", json!({})).unwrap_err().message.starts_with("not_available: undo"));
+        assert_eq!(call("cmd_sheet_get_capabilities", json!({})).unwrap()["result"]["cellStyles"], false);
+    }
+
+    #[test]
+    fn formatting_is_off_until_turned_on_then_styles_save_and_reopen() {
+        let w = world(&["10:1"]);
+        assert_eq!(call("cmd_sheet_get_capabilities", json!({})).unwrap()["result"]["cellStyles"], false);
+        assert!(call("cmd_sheet_set_cells_style_batch", json!({ "edits": [{ "col": 0, "row": 0, "style": { "bold": true } }] }))
+            .unwrap_err().message.starts_with("formatting_off"));
+        call("docs_csv_turn_on_formatting", json!({})).unwrap();
+        assert!(w.borrow().files.contains_key("Budget.csv.layout.json"));
+        assert_eq!(call("cmd_sheet_get_capabilities", json!({})).unwrap()["result"]["cellStyles"], true);
+        call("cmd_sheet_set_cells_style_batch", json!({ "edits": [{ "col": 1, "row": 3, "style": { "bold": true, "bgColor": "#ffeeaa" } }] })).unwrap();
+        call("cmd_sheet_set_col_width", json!({ "col": 2, "width": 180 })).unwrap();
+        let view = call("cmd_sheet_save_view", json!({ "name": "Mine", "configJson": "{}" })).unwrap()["result"].clone();
+        assert_eq!(call("cmd_sheet_flush", json!({})).unwrap()["csvChanged"], true);
+        assert!(!w.borrow().kv.contains_key("csvl:Budget.csv"), "unsaved layout cleared after the write");
+        let saved: Value = serde_json::from_str(&w.borrow().files["Budget.csv.layout.json"]).unwrap();
+        assert_eq!(saved["cellStyles"]["1:3"]["bgColor"], "#ffeeaa");
+        assert_eq!(saved["colWidths"]["2"], 180);
+        let init = call("cmd_sheet_init", json!({})).unwrap()["result"].clone();
+        assert_eq!(init["grid"]["cellStyles"]["1:3"]["bold"], true);
+        assert_eq!(init["grid"]["colWidths"][2], 180);
+        assert!(init["grid"]["colWidths"][0].is_null());
+        assert_eq!(init["views"][0]["id"], view["id"]);
+        assert_eq!(init["formatting"], true);
+        call("cmd_sheet_set_cells_style_batch", json!({ "edits": [{ "col": 1, "row": 3, "style": {} }] })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        let saved: Value = serde_json::from_str(&w.borrow().files["Budget.csv.layout.json"]).unwrap();
+        assert!(saved["cellStyles"].get("1:3").is_none(), "an empty style removes the entry (store.rs)");
+        call("cmd_sheet_set_cell", json!({ "col": 1, "row": 3, "value": "x" })).unwrap();
+        assert!(!w.borrow().kv.contains_key("csvl:Budget.csv"), "cell edits do not touch the layout");
+    }
+
+    #[test]
+    fn an_old_sqlite_layout_shows_formatting_on_and_is_imported_without_changing_it() {
+        let w = world(&["10:1"]);
+        w.borrow_mut().files.insert("Budget.csv.layout.sqlite".into(), "binary".into());
+        let init = call("cmd_sheet_init", json!({})).unwrap()["result"].clone();
+        assert_eq!(init["formatting"], true);
+        assert_eq!(init["grid"]["cellStyles"]["0:2"]["bold"], true);
+        assert_eq!(init["grid"]["colWidths"][1], 140);
+        assert!(!w.borrow().files.contains_key("Budget.csv.layout.json"), "opening writes nothing");
+        call("cmd_sheet_set_col_width", json!({ "col": 0, "width": 99 })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        let saved: Value = serde_json::from_str(&w.borrow().files["Budget.csv.layout.json"]).unwrap();
+        assert_eq!((saved["colWidths"]["0"].clone(), saved["colWidths"]["1"].clone()), (json!(99), json!(140)));
+        assert_eq!(w.borrow().files["Budget.csv.layout.sqlite"], "binary", "the old file is untouched");
+    }
+
+    #[test]
+    fn a_small_csv_is_written_with_root_write_text_not_the_streamed_write() {
+        let w = world(&["10:1"]);
+        w.borrow_mut().small = true;
+        call("cmd_sheet_set_cell", json!({ "col": 0, "row": 1, "value": "1" })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        let w = w.borrow();
+        assert_eq!(w.files["Budget.csv"], "a,b\n1,2\n");
+        assert!(!w.ops.iter().any(|o| o == "localFs.beginWrite"), "no streamed temp file (it would end in .csv)");
+    }
+
+    #[test]
+    fn layout_bytes_are_deterministic_and_an_unchanged_layout_is_not_rewritten() {
+        let a = json!({ "views": [{ "id": "b", "sortOrder": 1, "name": "B", "createdAt": 5, "updatedAt": 9 }, { "id": "a", "sortOrder": 0, "name": "A" }],
+                        "cellStyles": { "1:0": { "italic": true, "bold": true } }, "colWidths": { "2": 80 } });
+        let b = json!({ "colWidths": { "2": 80 }, "cellStyles": { "1:0": { "bold": true, "italic": true } },
+                        "views": [{ "name": "A", "sortOrder": 0, "id": "a" }, { "updatedAt": 1, "name": "B", "id": "b", "sortOrder": 1 }] });
+        let text = layout_bytes(&a, Some("x")).unwrap();
+        assert_eq!(text, layout_bytes(&b, Some("x")).unwrap(), "same layout, same bytes");
+        assert!(!text.contains("updatedAt") && !text.contains("createdAt"), "no volatile fields");
+        assert!(text.find("\"a\"").unwrap() < text.find("\"b\"").unwrap(), "views by sortOrder");
+        assert!(!text.contains('\n'));
+
+        let w = world(&["10:1"]);
+        call("docs_csv_turn_on_formatting", json!({})).unwrap();
+        call("cmd_sheet_set_col_width", json!({ "col": 1, "width": 120 })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        let first = w.borrow().files["Budget.csv.layout.json"].clone();
+        assert!(first.contains("\"csvSha256\":\"shaNow\""), "the CSV the layout was saved against");
+        let writes = w.borrow().ops.iter().filter(|o| *o == "localFs.resourceRoot.writeText").count();
+        call("cmd_sheet_set_col_width", json!({ "col": 1, "width": 120 })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        assert_eq!(w.borrow().ops.iter().filter(|o| *o == "localFs.resourceRoot.writeText").count(), writes, "same bytes: no write");
+        assert_eq!(w.borrow().files["Budget.csv.layout.json"], first);
+    }
+
+    #[test]
+    fn styles_outside_the_current_grid_are_hidden_not_dropped() {
+        let w = world(&["10:1"]);
+        w.borrow_mut().files.insert("Budget.csv.layout.json".into(),
+            json!({ "version": 1, "csvSha256": "other-device", "cellStyles": { "0:0": { "bold": true }, "30:200": { "bold": true } } }).to_string());
+        let grid = call("cmd_sheet_get_grid", json!({})).unwrap()["result"].clone();
+        assert_eq!(grid["cellStyles"]["0:0"]["bold"], true);
+        assert!(grid["cellStyles"].get("30:200").is_none(), "outside 26 x 100: not shown");
+        call("cmd_sheet_set_col_width", json!({ "col": 0, "width": 50 })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        assert!(w.borrow().files["Budget.csv.layout.json"].contains("\"30:200\""), "kept in the file");
+    }
+
+    #[test]
+    fn a_layout_conflict_copy_is_reported_and_resolved_by_the_user() {
+        let w = world(&["10:1"]);
+        call("docs_csv_turn_on_formatting", json!({})).unwrap();
+        w.borrow_mut().files.insert("Budget (conflict).csv.layout.json".into(), json!({ "version": 1, "colWidths": { "0": 77 } }).to_string());
+        assert_eq!(call("docs_csv_status", json!({})).unwrap()["result"]["layoutConflict"], "Budget (conflict).csv.layout.json");
+        call("docs_csv_recover", json!({ "decision": "use_layout_copy" })).unwrap();
+        assert!(w.borrow().files["Budget.csv.layout.json"].contains("\"0\":77"));
+        assert!(!w.borrow().files.contains_key("Budget (conflict).csv.layout.json"));
+        w.borrow_mut().files.insert("Budget (conflict 2).csv.layout.json".into(), "{}".into());
+        call("docs_csv_recover", json!({ "decision": "keep_layout" })).unwrap();
+        assert!(!w.borrow().files.contains_key("Budget (conflict 2).csv.layout.json"));
+        assert!(w.borrow().files["Budget.csv.layout.json"].contains("\"0\":77"), "current kept");
+        assert!(call("docs_csv_status", json!({})).unwrap()["result"].get("layoutConflict").is_none());
+    }
+
+    #[test]
+    fn a_layout_over_the_cap_is_refused_and_kept_on_the_device() {
+        let w = world(&["10:1"]);
+        call("docs_csv_turn_on_formatting", json!({})).unwrap();
+        let edits: Vec<Value> = (0..60_000).map(|i| json!({ "col": i % 26, "row": i / 26, "style": { "bgColor": "#ffeeaa", "textColor": "#112233", "bold": true } })).collect();
+        call("cmd_sheet_set_cells_style_batch", json!({ "edits": edits })).unwrap();
+        assert!(call("cmd_sheet_flush", json!({})).unwrap_err().message.starts_with("layout_too_large"));
+        assert!(w.borrow().kv.contains_key("csvl:Budget.csv"), "kept, not lost");
+    }
+
+    #[test]
+    fn a_layout_changed_on_disk_is_not_overwritten() {
+        let w = world(&["10:1"]);
+        call("docs_csv_turn_on_formatting", json!({})).unwrap();
+        call("cmd_sheet_set_col_width", json!({ "col": 0, "width": 99 })).unwrap();
+        w.borrow_mut().files.insert("Budget.csv.layout.json".into(), "{\"version\":1,\"cellStyles\":{}}".into());
+        assert!(call("cmd_sheet_flush", json!({})).unwrap_err().message.starts_with("layout_changed_on_disk"));
+        assert!(w.borrow().kv.contains_key("csvl:Budget.csv"), "the unsaved layout is kept");
+    }
+}

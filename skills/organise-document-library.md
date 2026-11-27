@@ -1,0 +1,55 @@
+# Organise the Document Library
+
+Rename, move, copy, delete, and restructure documents. Always preview the
+intended change before applying.
+
+## Identifier conventions — fs tools take `path` + `basePath`, NOT `resourceId`
+
+- **`basePath`** = the docs resource's absolute root folder = `configJson.folderPath`
+  from `rprp resource get <resourceId>`.
+- **`path` / `oldPath` / `newPath` / `destDir`** = absolute paths rooted under
+  `basePath` (e.g. `${basePath}/archive/old-note.md`).
+- `sourcePaths` is an array of such absolute paths.
+
+(See `create-and-edit-documents` for the full convention.)
+
+## When to use this skill
+
+- "Rename / move / reorganise / restructure / delete" docs.
+- Bulk moves — e.g. "move all notes tagged 'archive' into archive/".
+- Creating a new folder hierarchy.
+
+## Steps
+
+1. **Resolve `basePath`** from `rprp resource get <resourceId>` → `configJson.folderPath`.
+
+2. **Map the current structure** with
+   `@rightplace/docs.listEntries({ path: basePath, basePath })` before changing anything.
+
+3. **Create missing folders** first:
+   `@rightplace/docs.createFolder({ path: "${basePath}/sub", basePath })`.
+
+4. **Apply the change:**
+   - Rename (same or different folder) →
+     `@rightplace/docs.rename({ oldPath, newPath, basePath })`. Both paths absolute.
+   - Move one or more files →
+     `@rightplace/docs.moveFiles({ sourcePaths: [...], destDir, basePath })`.
+   - Copy →
+     `@rightplace/docs.copyFiles({ sourcePaths: [...], destDir, basePath })`.
+   - Delete a file or folder →
+     `@rightplace/docs.delete({ path, basePath })`. **Irreversible** — see guardrails.
+
+5. **Confirm** the new state with `listEntries`.
+
+## Delete guardrails
+
+- **Only on an explicit user instruction** ("delete X", "remove the draft"). Never
+  delete to "tidy up" on your own initiative.
+- Echo the exact target path back to the user before calling `delete`.
+- Deleting a folder removes it and everything under it.
+
+## Notes
+
+- Paths are absolute (basePath + relative); never pass a bare relative path.
+- Do not rename or delete the resource root itself (`path: basePath`).
+- For bulk operations, surface a preview list and get confirmation first.

@@ -1,0 +1,8 @@
+{
+  "name": "@rightplace-internal/docs-development",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "rprp applet dev"
+  }
+}
