@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.7",
+  "version": "0.10.8",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -1039,6 +1039,13 @@
           },
           "content": {
             "type": "string"
+          },
+          "expectedSha256": {
+            "type": "string",
+            "pattern": "^[a-f0-9]{64}$"
+          },
+          "overwrite": {
+            "type": "boolean"
           }
         },
         "required": [
@@ -3383,12 +3390,40 @@
   ],
   "events": {
     "publishes": [
-      "docs.changed"
+      "docs.changed",
+      "@rightplace/docs.sheetChanged"
     ],
     "subscribes": []
   },
   "outboundUrl": [],
   "folderTemplate": "rightplace/docs/{slug}",
+  "sync": {
+    "files": {
+      "mode": "selective",
+      "workingFolder": {
+        "includeGlobs": [
+          "**/?*.md",
+          "**/?*.csv",
+          "**/?*.csv.layout.json",
+          "**/?*.rpcanvas/canvas.json",
+          "**/?*.rpcanvas/canvas (conflict*).json",
+          "**/?*.rpcanvas/assets/?*.png",
+          "**/?*.rpcanvas/assets/?*.jpg",
+          "**/?*.rpcanvas/assets/?*.jpeg",
+          "**/?*.rpcanvas/assets/?*.jfif",
+          "**/?*.rpcanvas/assets/?*.gif",
+          "**/?*.rpcanvas/assets/?*.webp",
+          "**/?*.rpcanvas/assets/?*.bmp",
+          "**/?*.rpcanvas/assets/?*.avif",
+          "**/?*.rpcanvas/assets/?*.svg"
+        ],
+        "pruneEmptyDirectories": [
+          "**/?*.rpcanvas/assets",
+          "**/?*.rpcanvas"
+        ]
+      }
+    }
+  },
   "addForm": {
     "fields": [
       {

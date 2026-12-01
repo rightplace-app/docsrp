@@ -8,6 +8,8 @@ import type { AppletCtx, AppletStateApi } from "@rightplace/applet-sdk/v2";
 import { useRefreshAppletDataOnToolCompleted } from "@rightplace/applet-sdk/v2";
 import { Button } from "@rightplace/ui";
 
+import { methodErrorText } from "../lib/method-error";
+import { DocsErrorDetails } from "../components/DocsErrorDetails";
 import DocsEditorPanel from "@shared/docs-editor/DocsEditorPanel";
 import { DOCS_APPLET_TEMPLATES, DOCS_ITEM_TEMPLATES, DOCS_PROMPT_SKILLS, DOCS_PROMPT_TOOLS } from "../prompt-templates";
 import { createDocsDataSource } from "@shared/docs-editor/adapter/index";
@@ -30,14 +32,6 @@ type InitResourceMethod = (params: {
   resourceId: string;
   folderPath: string;
 }) => Promise<unknown>;
-
-function getErrorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  if (error && typeof error === "object" && "message" in error) {
-    return String((error as { message: unknown }).message);
-  }
-  return String(error);
-}
 
 /** The merge dialog before the first open: shown instead of the editor while the join is held. */
 function DocsHeldFolder({
@@ -167,7 +161,7 @@ export default function DocsPage({ ctx, state }: Props) {
         const recover = ctx.methods?.["@rightplace/docs.recoverCsvOperation"];
         if (recover) {
           try { await recover({}); }
-          catch (error) { if (!cancelled) setResourceConflict(getErrorMessage(error)); }
+          catch (error) { if (!cancelled) setResourceConflict(methodErrorText(error)); }
         }
       })
       .then(() => {
@@ -183,7 +177,7 @@ export default function DocsPage({ ctx, state }: Props) {
           return;
         }
         setJoinPending(false);
-        setBootstrapError(getErrorMessage(error));
+        setBootstrapError(methodErrorText(error));
         setInitializationFailed(true);
       });
     return () => {
@@ -337,13 +331,14 @@ export default function DocsPage({ ctx, state }: Props) {
       <div className="page-resource-docs page-resource-docs--initializing h-full bg-background flex items-center justify-center">
         {initializationFailed ? (
           <div className="page-resource-docs__initialization-error flex flex-col items-center gap-3 px-6 text-center">
-            <p>Could not prepare this Docs applet: {bootstrapError}</p>
+            <p>Could not prepare this Docs applet.</p>
             <Button
               className="page-resource-docs__initialization-retry"
               onClick={() => setInitializationAttempt((attempt) => attempt + 1)}
             >
               Retry
             </Button>
+            {bootstrapError && <DocsErrorDetails text={bootstrapError} />}
           </div>
         ) : (
           <p className="page-resource-docs__initializing-label">Preparing Docs...</p>
@@ -361,9 +356,10 @@ export default function DocsPage({ ctx, state }: Props) {
       )}
       {bootstrapError && (
         <div className="comp-docs-bootstrap-error flex items-center gap-2 px-3 py-2 bg-destructive/10 border-b border-destructive/20 shrink-0">
-          <span className="opacity-90 flex-1 min-w-0 truncate">
-            Bootstrap error: {bootstrapError}
-          </span>
+          <div className="comp-docs-bootstrap-error__body flex-1 min-w-0">
+            <span>Could not prepare this Docs applet.</span>
+            <DocsErrorDetails text={bootstrapError} />
+          </div>
           <button
             className="comp-docs-bootstrap-error__dismiss opacity-70 hover:opacity-100 shrink-0 px-1"
             onClick={() => setBootstrapError(null)}

@@ -63,6 +63,16 @@ pub fn read_file(ctx: &Ctx, params: Value) -> R {
 }
 
 pub fn write_file(ctx: &Ctx, params: Value) -> R {
+    let expected = params.get("expectedSha256").and_then(Value::as_str);
+    let overwrite = params.get("overwrite").and_then(Value::as_bool).unwrap_or(true);
+    if expected.is_some() || !overwrite {
+        let rel = relative(&params, "path")?;
+        let content = text(&params, "content")?;
+        Root::open(ctx)?.call("writeText", &rel, json!({
+            "content": content, "overwrite": overwrite, "expectedSha256": expected,
+        }))?;
+        return Ok(Value::Null);
+    }
     if is_shared(ctx) {
         return invoke(ctx, "cmd_fs_write_file", pick(&params, &["path", "basePath", "content"]));
     }

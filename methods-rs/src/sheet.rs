@@ -234,8 +234,18 @@ impl<'a> CsvSheet<'a> {
 
     /// `size:modifiedAt` of the CSV, from Core's root `stat`.
     fn stamp(&self) -> Result<String, MethodError> {
-        let stat = self.root.call("stat", &self.rel, json!({}))?;
+        self.file_stamp(&self.rel)
+    }
+
+    fn file_stamp(&self, path: &str) -> Result<String, MethodError> {
+        let stat = self.root.call("stat", path, json!({}))?;
         Ok(format!("{}:{}", stat["size"].as_u64().unwrap_or(0), stat["modifiedAt"].as_u64().unwrap_or(0)))
+    }
+
+    fn watch_stamp(&self) -> Result<String, MethodError> {
+        let layout = self.layout_rel();
+        let layout_stamp = if self.root.exists(&layout)? { self.file_stamp(&layout)? } else { String::new() };
+        Ok(format!("{}|{layout_stamp}", self.stamp()?))
     }
 
     fn worker_raw(&self, command: &str, mut args: Value) -> R {
@@ -663,7 +673,7 @@ impl<'a> CsvSheet<'a> {
         let now = now_ms();
         let rows = grid["rowCount"].as_u64().unwrap_or(0);
         let cols = grid["colCount"].as_u64().unwrap_or(0);
-        self.kv_set(&format!("csvseen:{}", self.rel), &json!(self.stamp()?))?;
+        self.kv_set(&format!("csvseen:{}", self.rel), &json!(self.watch_stamp()?))?;
         Ok(json!({
             "meta": { "title": self.title, "schemaVersion": 1, "createdAt": now, "updatedAt": now },
             "sheets": [self.sheet_row(rows, cols)],
@@ -768,21 +778,19 @@ impl<'a> CsvSheet<'a> {
         // Committed: the file holds the edits. A crash before this clear is
         // reconciled on the next open (`usable_journal`).
         self.clear_journal(&journal)?;
-        self.kv_set(&format!("csvseen:{}", self.rel), &json!(self.stamp()?))?;
         Ok(json!({ "result": null, "csvChanged": true, "csvSha256": csv_sha }))
     }
 
-    /// The 3 s poll of the copied page: an outside change makes open views
-    /// reload (`spreadsheet.changed`).
+    /// Fallback for writes that have no Core content notification.
     fn watch(&self) -> R {
-        let stamp = self.stamp()?;
+        let stamp = self.watch_stamp()?;
         let seen_key = format!("csvseen:{}", self.rel);
         if self.kv_get(&seen_key)?.and_then(|text| serde_json::from_str::<String>(&text).ok()).as_deref() != Some(stamp.as_str()) {
-            self.kv_set(&seen_key, &json!(stamp))?;
             self.ctx.op(
                 "eventEmit",
-                json!({ "name": "spreadsheet.changed", "payload": { "resourceId": self.resource, "sheetId": SHEET_ID, "changeType": "csv_external_change" }, "bindingRef": self.binding }),
+                json!({ "name": "@rightplace/docs.sheetChanged", "payload": { "resourceId": self.resource, "path": self.rel }, "bindingRef": self.binding }),
             )?;
+            self.kv_set(&seen_key, &json!(stamp))?;
         }
         Ok(json!({ "mode": "poll" }))
     }

@@ -11,6 +11,7 @@
 // race-free implementation.
 
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
+import { methodErrorText } from "./lib/method-error.js";
 import { DEFAULT_INDEX_HTML } from "./lib/default-index-html.js";
 
 interface InitResourceHook {
@@ -75,13 +76,9 @@ export async function registerLifecycle(ctx: AppletCtx): Promise<void> {
       await seedIndexHtml(ctx);
     } catch (err) {
       console.error("[docs] mount-time bootstrap failed:", err);
-      const message =
-        err && typeof err === "object" && "message" in err
-          ? String((err as { message: unknown }).message)
-          : String(err);
       void ctx.sdk.events.emit("docs:bootstrap-error", {
         resourceId: ctx.resourceId,
-        message,
+        message: methodErrorText(err),
       });
     }
   }
