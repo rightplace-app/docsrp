@@ -34,6 +34,11 @@ intended change before applying.
      `@rightplace/docs.rename({ oldPath, newPath, basePath })`. Both paths absolute.
    - Move one or more files →
      `@rightplace/docs.moveFiles({ sourcePaths: [...], destDir, basePath })`.
+     To match the document tree's skip-on-conflict behavior, list the destination
+     and use the exact `rename` tool for each eligible source and its unchanged
+     basename. Skip existing names and leave any source whose destination was
+     claimed concurrently. If both a folder and one of its descendants were
+     selected, move the folder once.
    - Copy →
      `@rightplace/docs.copyFiles({ sourcePaths: [...], destDir, basePath })`.
    - Delete a file or folder →
