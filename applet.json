@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.12",
+  "version": "0.10.13",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -3431,14 +3431,6 @@
         "type": "rp-name-env",
         "key": "_meta",
         "label": ""
-      },
-      {
-        "id": "folderPath",
-        "type": "rp-folder-picker",
-        "key": "folderPath",
-        "label": "Folder (optional)",
-        "placeholder": "Leave empty for default location",
-        "nativeRootProfileId": "docs-root"
       }
     ]
   },
