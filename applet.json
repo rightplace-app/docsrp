@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.18",
+  "version": "0.10.19",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -797,6 +797,35 @@
         },
         "required": [
           "projectId"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.getLinkGraph",
+      "category": "docs",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read Markdown notes and their directed wiki links and embeds from the resource link index.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "folderPath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "projectId",
+          "folderPath"
         ],
         "additionalProperties": false
       },

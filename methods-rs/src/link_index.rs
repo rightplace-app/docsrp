@@ -264,6 +264,29 @@ pub fn list_notes(ctx: &Ctx, params: Value) -> R {
     Ok(Value::Array(notes.into_iter().map(|f| json!({ "rel": f.rel, "name": f.title, "folder": folder_of(&f.rel) })).collect()))
 }
 
+/// Read nodes and directed relationships from a single refreshed resource snapshot.
+pub fn get_link_graph(ctx: &Ctx, params: Value) -> R {
+    let root = absolute_root(params.get("folderPath").and_then(Value::as_str))?;
+    let files = project_locked(ctx, &params, || refresh(ctx, &root, CHUNK_BYTES))?;
+    let rels: Vec<&str> = files.iter().map(|file| file.rel.as_str()).collect();
+    let resolver = Resolver::new(&rels);
+    let nodes: Vec<Value> = files.iter().map(|file| json!({ "id": file.rel.replace('\\', "/"), "name": file.title })).collect();
+    let mut links = Vec::new();
+    for (source, file) in files.iter().enumerate() {
+        let mut counts = std::collections::BTreeMap::new();
+        for link in &file.links {
+            if let Some(target) = resolver.resolve(&link.target).first() {
+                let counts = counts.entry(target).or_insert((0usize, 0usize));
+                if link.embed { counts.1 += 1; } else { counts.0 += 1; }
+            }
+        }
+        for (target, (references, embeds)) in counts {
+            links.push(json!({ "from": nodes[source]["id"], "to": nodes[target]["id"], "references": references, "embeds": embeds }));
+        }
+    }
+    Ok(json!({ "nodes": nodes, "links": links }))
+}
+
 /// `getNoteLinks`: the links of one note and the links that point at it, from the index. `fileName`
 /// is the note's path under the Docs root. A link resolves like a chip does (exact path, unique name,
 /// shortest path); a link tied between notes counts for the first of them.
@@ -524,6 +547,19 @@ mod tests {
         let meta: Value = serde_json::from_str(&world.borrow().kv[META_KEY]).unwrap();
         let build = meta["build"].as_str().unwrap();
         assert!(keys.iter().all(|k| k == META_KEY || k.starts_with(&format!("{PREFIX}{build}:"))), "{keys:?}");
+    }
+
+    #[test]
+    fn graph_reads_one_index_and_preserves_direction_and_self_links() {
+        let world = sample();
+        let graph = get_link_graph(&ctx(), json!({ "projectId": "P1", "folderPath": "/d" })).unwrap();
+        assert_eq!(graph["nodes"].as_array().unwrap().len(), 3);
+        let links = graph["links"].as_array().unwrap();
+        for (from, to) in [("Plan.md", "Home.md"), ("Home.md", "Plan.md"), ("Plan.md", "Plan.md"), ("Notes/Idea.md", "Plan.md")] {
+            assert!(links.iter().any(|edge| edge["from"] == from && edge["to"] == to));
+        }
+        assert!(!links.iter().any(|edge| edge["to"] == "Logo"));
+        assert_eq!(world.borrow().reads.len(), 3);
     }
 
     #[test]
