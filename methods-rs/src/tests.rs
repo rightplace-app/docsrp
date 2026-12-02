@@ -148,3 +148,58 @@ fn parity_docx() -> String {
     let cases: Vec<Value> = serde_json::from_str(include_str!("../parity.json")).unwrap();
     cases.iter().find(|c| c["name"] == "docxExtractText").unwrap()["replies"][0]["ok"].as_str().unwrap().to_owned()
 }
+
+/// Excel reads go to `ctx.sdk.excel` with the lease and only the sheet
+/// arguments; an error keeps the engine's prefix.
+#[test]
+fn excel_reads_use_the_core_excel_engine() {
+    let seen = Rc::new(RefCell::new(Vec::<(String, Value)>::new()));
+    let log = seen.clone();
+    set_realm(rp_applet_guest::Realm::Shared);
+    set_op_handler(move |op, args| {
+        log.borrow_mut().push((op.to_owned(), args.clone()));
+        match op {
+            "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "G1" })),
+            "localFs.resourceRoot.leaseFile" => Ok(json!({ "leaseId": "L1" })),
+            "excel.getRange" if args["sheetIndex"] == 9 => Err(("failed".into(), "parse_error: sheet 9 out of range".into())),
+            "excel.getRange" => Ok(json!({ "ok": true, "rows": [[{ "v": "a", "t": "s" }]] })),
+            other => panic!("unexpected operation {other}"),
+        }
+    });
+    let params = json!({ "inputPath": "/p/docs/Book.xlsx", "basePath": "/p/docs", "resourceId": "R1", "sheetIndex": 0, "startRow": 0, "endRow": 10 });
+    let rows = read::excel(&ctx(), "cmd_excel_get_range", params.clone()).unwrap();
+    assert_eq!(rows["rows"][0][0]["v"], "a");
+    let calls = seen.borrow().clone();
+    assert_eq!(calls[1], ("localFs.resourceRoot.leaseFile".to_owned(), json!({ "rootGrantId": "G1", "path": "Book.xlsx", "access": "read" })));
+    assert_eq!(calls[2], ("excel.getRange".to_owned(), json!({ "leaseId": "L1", "sheetIndex": 0, "startRow": 0, "endRow": 10 })));
+    let mut bad = params;
+    bad["sheetIndex"] = json!(9);
+    assert_eq!(read::excel(&ctx(), "cmd_excel_get_range", bad).unwrap_err().message, "parse_error: sheet 9 out of range");
+}
+
+/// A Core without `ctx.sdk.excel` answers `unsupported`; Docs then runs the
+/// same read on its own `docs-excel` worker, as before.
+#[test]
+fn excel_reads_fall_back_to_the_docs_worker_on_an_older_core() {
+    let seen = Rc::new(RefCell::new(Vec::<String>::new()));
+    let log = seen.clone();
+    set_realm(rp_applet_guest::Realm::Shared);
+    set_op_handler(move |op, args| {
+        log.borrow_mut().push(op.to_owned());
+        match op {
+            "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "G1" })),
+            "localFs.resourceRoot.leaseFile" => Ok(json!({ "leaseId": "L1" })),
+            "excel.workbookInfo" => Err(("unsupported".into(), "operation excel.workbookInfo is not available to portable methods".into())),
+            "session.bindCurrent" => Ok(json!({ "bindingRef": "B1" })),
+            "nativeJobs.start" => {
+                assert_eq!(args["workerId"], "docs-excel");
+                assert_eq!(args["payload"]["command"], "cmd_excel_workbook_info");
+                Ok(json!({ "state": "succeeded", "jobId": "J1", "result": { "ok": true, "format": "xlsx", "sheets": [] } }))
+            }
+            other => panic!("unexpected operation {other}"),
+        }
+    });
+    let info = read::excel(&ctx(), "cmd_excel_workbook_info", json!({ "inputPath": "/p/docs/Book.xlsx", "basePath": "/p/docs" })).unwrap();
+    assert_eq!(info["format"], "xlsx");
+    assert!(seen.borrow().contains(&"nativeJobs.start".to_owned()));
+}

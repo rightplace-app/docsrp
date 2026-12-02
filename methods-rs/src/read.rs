@@ -1,8 +1,8 @@
 //! `excel/native-read.ts`, `search-index.ts`, `knowledge-provider.ts` and
 //! `docs-preview.ts` over the `docs-root` resource root.
 //!
-//! Differences forced by the root: Excel files reach `docs-excel` through a
-//! root lease that Core stages (desktop-design.md §21.12); the search
+//! Differences forced by the root: Excel files reach Core's Excel engine
+//! (`ctx.sdk.excel`) through a root lease that Core stages; the search
 //! fingerprint names the configured folder, not its real path; every
 //! projection reads the selected Resource's root, so the legacy RAG
 //! projection no longer falls back to `rightplace/docs/<sourceSlug>`.
@@ -27,11 +27,52 @@ pub fn excel(ctx: &Ctx, command: &str, params: Value) -> R {
     if !EXCEL_COMMANDS.contains(&command) {
         return Err(MethodError::new(format!("parse_error: unsupported workbook operation {command}")));
     }
-    worker(ctx, command, params)
+    run_excel(ctx, command, params)
+}
+
+/// The `ctx.sdk.excel` op row for each former `docs-excel` command.
+fn excel_op(command: &str) -> &'static str {
+    match command {
+        "cmd_excel_workbook_info" => "excel.workbookInfo",
+        "cmd_excel_sheet_meta" => "excel.sheetMeta",
+        _ => "excel.getRange",
+    }
+}
+
+/// Run one Excel read on a lease of `inputPath` through Core's Excel engine
+/// (`ctx.sdk.excel`, native-engine-move plan section 2). The same engine code
+/// the `docs-excel` worker ran; Core stages a private copy of the leased file
+/// as it did for the worker.
+fn run_excel(ctx: &Ctx, command: &str, params: Value) -> R {
+    let rel = params
+        .get("inputPath")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .and_then(|input| params.get("basePath").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|base| (base.to_owned(), input.to_owned())))
+        .ok_or_else(|| MethodError::new("parse_error: inputPath and basePath are required"))
+        .and_then(|(base, input)| crate::root::root_relative(&base, &input).map_err(|e| prefixed(&e.message)))?;
+    let root = Root::open(ctx)?;
+    let lease = root.call("leaseFile", &rel, json!({ "access": "read" })).map_err(|e| prefixed(&e.message))?;
+    let lease_id = lease["leaseId"].as_str().ok_or_else(|| MethodError::new("parse_error: workbook lease is unavailable"))?.to_owned();
+    let mut request = json!({ "leaseId": lease_id });
+    for key in ["sheetIndex", "startRow", "endRow"] {
+        if let Some(value) = params.get(key) {
+            request[key] = value.clone();
+        }
+    }
+    match ctx.op(excel_op(command), request) {
+        Ok(value) => Ok(value),
+        // A Core released before `ctx.sdk.excel`: the same engine code in the
+        // Applet's own `docs-excel` worker.
+        Err(error) if error.code == "unsupported" => worker(ctx, command, params),
+        Err(error) => Err(prefixed(&error.message)),
+    }
 }
 
 /// Run one command of the `docs-excel` read-only `sheet-engine` worker on a
 /// leased snapshot of `inputPath` (Excel reads and Docs CSV sheets).
+/// Kept for a Core without `ctx.sdk.excel`: `run_excel` falls back to it when
+/// Core answers `unsupported` for the `excel.*` op row.
 pub fn worker(ctx: &Ctx, command: &str, mut params: Value) -> R {
     let rel = params
         .get("inputPath")
