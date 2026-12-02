@@ -4,15 +4,16 @@ Create new markdown docs or update existing ones. Write with
 `@rightplace/docs.writeFile`, read with `@rightplace/docs.readFile`. Always read
 before overwriting an existing doc.
 
-## Identifier conventions — the docs fs tools take `path` + `basePath`, NOT `resourceId`
+## Resolve the resource and absolute paths
 
-- **`basePath`** = the docs resource's absolute root folder = `configJson.folderPath`
-  from `rprp resource get <resourceId>`. Resolve it once at the start.
-- **`path`** = the absolute target path, i.e. `basePath` joined with the relative
-  file path (e.g. `${basePath}/meeting-notes.md`). Both fields are absolute.
-
-(Only `searchDocs` and `linkAudit` take `resourceId` directly — see their skills.
-Graph ops use `projectId` + `folderPath`; publish uses `projectId`.)
+- Read `configJson.folderPath` and `projectId` with `rprp resource get <resourceId>`. An absolute
+  `folderPath` is the **`basePath`**. Resolve a relative `folderPath` against `project.folderPath`
+  from `rprp project get <projectId>` to obtain the absolute `basePath`.
+- Join any document path with `basePath` to obtain the absolute **`path`** (e.g.
+  `${basePath}/meeting-notes.md`).
+- Supply `--resource <resourceId>` on `rprp call` and include `path` and `basePath` in the method
+  arguments. For `searchDocs` and `linkAudit`, see their resource-index skills. Graph and publish
+  operations use `projectId`.
 
 ## When to use this skill
 
@@ -22,8 +23,8 @@ Graph ops use `projectId` + `folderPath`; publish uses `projectId`.)
 
 ## Steps
 
-1. **Resolve the resource root.** Run `rprp resource get <resourceId>` and read
-   `configJson.folderPath` → that is your `basePath` for every call below.
+1. **Resolve the resource root** using the steps above. Reuse that absolute `basePath` for every
+   call below.
 
 2. **Determine the target path.** If the user gave a path, use
    `${basePath}/<given>`. Otherwise browse with

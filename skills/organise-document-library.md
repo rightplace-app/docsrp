@@ -3,15 +3,14 @@
 Rename, move, copy, delete, and restructure documents. Always preview the
 intended change before applying.
 
-## Identifier conventions — fs tools take `path` + `basePath`, NOT `resourceId`
+## Resource and path arguments
 
-- **`basePath`** = the docs resource's absolute root folder = `configJson.folderPath`
-  from `rprp resource get <resourceId>`.
-- **`path` / `oldPath` / `newPath` / `destDir`** = absolute paths rooted under
-  `basePath` (e.g. `${basePath}/archive/old-note.md`).
-- `sourcePaths` is an array of such absolute paths.
-
-(See `create-and-edit-documents` for the full convention.)
+- **`basePath`** is the Docs resource's absolute root. Read `configJson.folderPath` and `projectId`
+  with `rprp resource get <resourceId>`. If `folderPath` is relative, join it to `project.folderPath`
+  from `rprp project get <projectId>`.
+- **`path` / `oldPath` / `newPath` / `destDir`** are absolute paths rooted under
+  `basePath` (e.g. `${basePath}/archive/old-note.md`). `sourcePaths` is an array of these paths.
+- Pass `--resource <resourceId>` to `rprp call` with the listed arguments in `--args`.
 
 ## When to use this skill
 
@@ -21,7 +20,7 @@ intended change before applying.
 
 ## Steps
 
-1. **Resolve `basePath`** from `rprp resource get <resourceId>` → `configJson.folderPath`.
+1. **Resolve the absolute `basePath`** using the resource and project paths above.
 
 2. **Map the current structure** with
    `@rightplace/docs.listEntries({ path: basePath, basePath })` before changing anything.
