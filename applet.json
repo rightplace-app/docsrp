@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.21",
+  "version": "0.10.22",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -3435,6 +3435,8 @@
           "**/?*.markdown",
           "**/?*.html",
           "**/?*.htm",
+          "**/?*.css",
+          "**/?*.js",
           "**/?*.pdf",
           "**/?*.dbml",
           "**/?*.csv",
