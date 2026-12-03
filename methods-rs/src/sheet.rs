@@ -11,8 +11,8 @@
 //!   mirrored to the worker's overlay. The CSV is not touched.
 //! - Save (`cmd_sheet_flush`, the adapter's 1.5 s flush): Core's streamed
 //!   write (sibling temporary file, fsync, rename) of the patched file the
-//!   worker produces in 3 MB chunks; edited rows are re-encoded, every other
-//!   row keeps its bytes. Then the journal is cleared.
+//!   worker produces in packets, split to fit the file stream. Edited rows
+//!   are re-encoded, and every other row keeps its bytes.
 //! - Recovery: a journal whose base stamp no longer matches the file is
 //!   cleared when every journal cell already equals the file (a save that
 //!   renamed before the clear), otherwise held until the user applies or
@@ -31,12 +31,18 @@ use crate::lock::with_lock;
 use crate::root::{bind, root_relative, text, Root, R};
 use crate::shared::invoke;
 
+#[path = "sheet_structure.rs"]
+mod structure;
+use structure::StructuralEdit;
+
 /// The single sheet of a CSV file.
 const SHEET_ID: &str = "csv";
 /// Rows per journal block key (a KV value holds at most 1 MB).
 const BLOCK_ROWS: usize = 100;
 /// The first window an open returns.
 const FIRST_WINDOW: usize = 200;
+/// Core's byte limit for a single file-stream append.
+const MAX_STREAM_APPEND_BYTES: usize = 1024 * 1024;
 /// The smallest grid shown, as the original Spreadsheet's new sheet
 /// (`_sheets` defaults `col_count 26`, `row_count 100`, store.rs).
 const MIN_ROWS: u64 = 100;
@@ -227,6 +233,7 @@ struct Journal {
     history: Option<HistoryCursor>,
     save_sha: Option<String>,
     layout_revision: Option<String>,
+    structure: Option<StructuralEdit>,
 }
 
 impl Journal {
@@ -252,15 +259,19 @@ impl Journal {
                 Some(revision) => Some(revision.as_str()?.to_owned()),
                 None => None,
             },
+            structure: match value.get("structure").filter(|entry| !entry.is_null()) {
+                Some(entry) => Some(serde_json::from_value(entry.clone()).ok()?),
+                None => None,
+            },
         })
     }
 
     fn to_json(&self) -> Value {
-        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "blockRevisions": self.block_revisions, "updatedAt": self.updated_at, "history": self.history, "saveSha": self.save_sha, "layoutRevision": self.layout_revision })
+        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "blockRevisions": self.block_revisions, "updatedAt": self.updated_at, "history": self.history, "saveSha": self.save_sha, "layoutRevision": self.layout_revision, "structure": self.structure })
     }
 
     fn has_cell_edits(&self) -> bool {
-        !self.blocks.is_empty() || self.row_count > 0 || self.col_count > 0
+        !self.blocks.is_empty() || self.row_count > 0 || self.col_count > 0 || self.structure.is_some()
     }
 
     fn version_text(&self) -> String {
@@ -511,6 +522,7 @@ impl<'a> CsvSheet<'a> {
         pending_layout.row_count = 0;
         pending_layout.col_count = 0;
         pending_layout.save_sha = None;
+        pending_layout.structure = None;
         self.kv_set(&self.key(), &pending_layout.to_json())?;
         self.remove_cell_blocks(&journal);
         Ok(JournalState::Ready(pending_layout))
@@ -573,6 +585,16 @@ impl<'a> CsvSheet<'a> {
                 return Ok(JournalState::Corrupt);
             }
         };
+        if let Some(edited_structure) = &journal.structure {
+            let actual = self.file_sha()?;
+            if journal.save_sha.as_deref() == Some(actual.as_str()) {
+                return self.finish_cells(stamp, journal, true);
+            }
+            if edited_structure.base_sha() != actual {
+                return Ok(JournalState::Pending(journal));
+            }
+            return Ok(JournalState::Ready(journal));
+        }
         if journal.base == stamp {
             return Ok(JournalState::Ready(journal));
         }
@@ -604,7 +626,7 @@ impl<'a> CsvSheet<'a> {
     fn window(&self, from: u64, count: u64) -> R {
         let stamp = self.stamp()?;
         let journal = match self.usable_journal(&stamp)? {
-            JournalState::Ready(journal) => Some(journal),
+            JournalState::Ready(journal) if journal.structure.is_none() => Some(journal),
             _ => None,
         };
         let reply = self.worker("docs_csv_rows", json!({ "from": from, "count": count }), journal.as_ref())?;
@@ -671,7 +693,15 @@ impl<'a> CsvSheet<'a> {
     /// the JSON file, then an old SQLite layout imported read-only. `None` =
     /// formatting is off for this file.
     fn layout(&self) -> Result<Option<(Value, LayoutSource)>, MethodError> {
-        if let Some((_, text)) = self.pending_layout()? {
+        let structural = self.journal()?.ok().flatten().is_some_and(|journal| journal.structure.is_some());
+        if structural {
+            self.usable_journal(&self.stamp()?)?;
+        }
+        let pending_layout = match self.journal()?.ok().flatten() {
+            Some(journal) if journal.structure.is_some() => None,
+            _ => self.pending_layout()?,
+        };
+        if let Some((_, text)) = pending_layout {
             let pending: Value = serde_json::from_str(&text)
                 .map_err(|_| coded("layout_invalid: Unsaved formatting could not be read."))?;
             if !pending["layout"].is_object() {
@@ -731,7 +761,8 @@ impl<'a> CsvSheet<'a> {
 
     fn set_layout(&self, layout: &Value, source: &LayoutSource) -> Result<(), MethodError> {
         let journal = match self.journal()? {
-            Ok(Some(journal)) => journal,
+            Ok(Some(journal)) if journal.structure.is_none() => journal,
+            Ok(Some(_)) => return Err(coded("csv_recovery_pending: Finish the pending row or column change first.")),
             Ok(None) => Journal { base: self.stamp()?, ..Default::default() },
             Err(_) => return Err(coded("csv_journal_incomplete: The saved edit journal is incomplete.")),
         };
@@ -934,7 +965,8 @@ impl<'a> CsvSheet<'a> {
     fn journal_for_edit(&self) -> Result<Option<Journal>, MethodError> {
         let stamp = self.stamp()?;
         match self.usable_journal(&stamp)? {
-            JournalState::Ready(journal) => Ok(Some(journal)),
+            JournalState::Ready(journal) if journal.structure.is_none() => Ok(Some(journal)),
+            JournalState::Ready(_) => Err(coded("csv_recovery_pending: Finish the pending row or column change first.")),
             JournalState::None | JournalState::Corrupt => Ok(None),
             JournalState::Pending(_) => Err(coded("csv_recovery_pending: Unsaved edits from before are waiting: apply or discard them first.")),
         }
@@ -1120,18 +1152,48 @@ impl<'a> CsvSheet<'a> {
         Ok(Value::Null)
     }
 
+    fn append_csv_text(&self, session: &str, text: &str) -> Result<(), MethodError> {
+        let mut start = 0;
+        while start < text.len() {
+            let mut end = start.saturating_add(MAX_STREAM_APPEND_BYTES).min(text.len());
+            while !text.is_char_boundary(end) {
+                end -= 1;
+            }
+            self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": &text[start..end], "bindingRef": self.binding }))?;
+            start = end;
+        }
+        Ok(())
+    }
+
     /// Write the patched file, then clear the journal.
     fn save(&self) -> R {
         let stamp = self.stamp()?;
-        let mut journal = match self.usable_journal(&stamp)? {
+        let journal = match self.usable_journal(&stamp)? {
             JournalState::Ready(journal) if journal.has_cell_edits() => journal,
             JournalState::Pending(_) => return Err(coded(CHANGED_ON_DISK)),
             _ => return Ok(json!({ "result": null, "csvChanged": false })),
         };
         // The saved file's hash only when a layout will record it.
-        let want_history_sha = journal.history.as_ref().is_some_and(|history| !history.is_empty());
-        let want_sha = want_history_sha || self.pending_layout()?.is_some();
-        let first = self.worker("docs_csv_save_chunk", json!({ "offset": 0, "wantSha": want_sha }), Some(&journal))?;
+        let structure = journal.structure.clone();
+        if structure.is_some() {
+            self.check_layout_before_structure()?;
+        }
+        let want_commit_sha = structure.is_some() || journal.history.as_ref().is_some_and(|history| !history.is_empty());
+        let want_sha = want_commit_sha || self.pending_layout()?.is_some();
+        let chunk_at = |offset| match &structure {
+            Some(edit) => self.structural_chunk(edit, offset),
+            None => self.worker("docs_csv_save_chunk", json!({ "offset": offset, "wantSha": want_sha }), Some(&journal)),
+        };
+        let first = chunk_at(0)?;
+        let write_receipt = |sha: Option<&str>| -> Result<(), MethodError> {
+            if want_commit_sha {
+                let sha = sha.ok_or_else(|| coded("The saved CSV fingerprint could not be read."))?;
+                let mut receipt = journal.clone();
+                receipt.save_sha = Some(sha.to_owned());
+                self.kv_set(&self.key(), &receipt.to_json())?;
+            }
+            Ok(())
+        };
         let mut csv_sha = first["sha256"].as_str().map(str::to_owned);
         if first["done"] == true {
             // A file that fits one chunk: Core's root writeText (a `.tmpXXXXXX`
@@ -1139,37 +1201,44 @@ impl<'a> CsvSheet<'a> {
             if self.stamp()? != stamp {
                 return Err(coded(CHANGED_ON_DISK));
             }
-            if want_history_sha {
-                journal.save_sha = csv_sha.clone();
-                self.kv_set(&self.key(), &journal.to_json())?;
+            write_receipt(csv_sha.as_deref())?;
+            if let Some(edit) = &structure {
+                self.check_layout_before_structure()?;
+                self.write_structural_inline(edit.base_sha(), &first["text"])?;
+            } else {
+                self.root.call("writeText", &self.rel, json!({ "content": first["text"].as_str().unwrap_or_default(), "overwrite": true }))?;
             }
-            self.root.call("writeText", &self.rel, json!({ "content": first["text"].as_str().unwrap_or_default(), "overwrite": true }))?;
         } else {
-            // A larger file: Core's streamed write in chunks of 3 MB or less.
-            let begun = self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?;
+            // A larger file: split each worker reply to fit Core's write stream.
+            let begun = if structure.is_some() {
+                self.begin_structural_write()?
+            } else {
+                self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?
+            };
             let session = begun["sessionId"].as_str().ok_or_else(|| MethodError::new("save could not start"))?.to_owned();
             let streamed = (|| -> Result<(), MethodError> {
                 let mut chunk = first.clone();
                 loop {
                     let text = chunk["text"].as_str().unwrap_or_default();
-                    if !text.is_empty() {
-                        self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": text, "bindingRef": self.binding }))?;
-                    }
+                    self.append_csv_text(&session, text)?;
                     if chunk["done"] == true {
                         csv_sha = chunk["sha256"].as_str().map(str::to_owned);
                         break;
                     }
                     let offset = chunk["next"].as_u64().unwrap_or(0);
-                    chunk = self.worker("docs_csv_save_chunk", json!({ "offset": offset, "wantSha": want_sha }), Some(&journal))?;
+                    chunk = chunk_at(offset)?;
                 }
                 // The file must still be the one the edits were made on.
                 if self.stamp()? != stamp {
                     return Err(coded(CHANGED_ON_DISK));
                 }
-                if want_history_sha {
-                    journal.save_sha = csv_sha.clone();
-                    self.kv_set(&self.key(), &journal.to_json())?;
+                if let Some(edit) = &structure {
+                    self.check_layout_before_structure()?;
+                    if self.file_sha()? != edit.base_sha() {
+                        return Err(coded(CHANGED_ON_DISK));
+                    }
                 }
+                write_receipt(csv_sha.as_deref())?;
                 self.ctx.op("localFs.commitWrite", json!({ "sessionId": session, "bindingRef": self.binding }))?;
                 Ok(())
             })();
@@ -1224,10 +1293,10 @@ impl<'a> CsvSheet<'a> {
         let stamp = self.stamp()?;
         let layout_conflict = self.layout_conflict()?;
         let mut status = match self.usable_journal(&stamp)? {
-            JournalState::Pending(journal) => json!({ "pending": { "cells": self.journal_edits(&journal)?.len(), "since": journal.updated_at }, "corrupt": corrupt }),
+            JournalState::Pending(journal) => json!({ "pending": { "cells": self.journal_edits(&journal)?.len(), "since": journal.updated_at, "structure": journal.structure.is_some() }, "corrupt": corrupt }),
             // Unsaved edits that still match the file: from an earlier session
             // unless this view made them (the page decides, sheet-methods.ts).
-            JournalState::Ready(journal) => json!({ "unsaved": { "cells": self.journal_edits(&journal)?.len(), "since": journal.updated_at }, "corrupt": corrupt }),
+            JournalState::Ready(journal) => json!({ "unsaved": { "cells": self.journal_edits(&journal)?.len(), "since": journal.updated_at, "structure": journal.structure.is_some() }, "corrupt": corrupt }),
             JournalState::Corrupt => json!({ "corrupt": true }),
             JournalState::None => json!({ "corrupt": corrupt }),
         };
@@ -1278,6 +1347,12 @@ impl<'a> CsvSheet<'a> {
                 self.flush()?;
             }
             ("discard", JournalState::Ready(journal) | JournalState::Pending(journal)) => self.clear_journal(&journal)?,
+            ("apply", JournalState::Pending(journal)) if journal.structure.is_some() => {
+                return Err(coded(CHANGED_ON_DISK));
+            }
+            ("keep_aside", JournalState::Pending(journal)) if journal.structure.is_some() => {
+                return self.archive_structure(&journal);
+            }
             ("apply", JournalState::Pending(mut journal)) => {
                 journal.base = stamp;
                 journal.history = None;
@@ -1303,21 +1378,14 @@ impl<'a> CsvSheet<'a> {
     fn import(&self, text: &str) -> R {
         let stamp = self.stamp()?;
         let journal = match self.usable_journal(&stamp)? {
-            JournalState::Ready(journal) | JournalState::Pending(journal) => Some(journal),
+            JournalState::Ready(journal) | JournalState::Pending(journal) if journal.structure.is_none() => Some(journal),
+            JournalState::Ready(_) | JournalState::Pending(_) => return Err(coded("csv_recovery_pending: Finish the pending row or column change first.")),
             _ => None,
         };
         let begun = self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?;
         let session = begun["sessionId"].as_str().ok_or_else(|| MethodError::new("import could not start"))?.to_owned();
         let written = (|| -> Result<(), MethodError> {
-            let mut start = 0;
-            while start < text.len() {
-                let mut end = (start + 3_000_000).min(text.len());
-                while !text.is_char_boundary(end) {
-                    end -= 1;
-                }
-                self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": &text[start..end], "bindingRef": self.binding }))?;
-                start = end;
-            }
+            self.append_csv_text(&session, text)?;
             self.ctx.op("localFs.commitWrite", json!({ "sessionId": session, "bindingRef": self.binding }))?;
             Ok(())
         })();
@@ -1411,6 +1479,9 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
                 };
                 sheet.publish_edits(previous.as_ref(), journal, &[], (u64_arg(&args, "rowCount")?, u64_arg(&args, "colCount")?))?
             }
+            "cmd_sheet_insert_rows" | "cmd_sheet_delete_rows" | "cmd_sheet_insert_cols" | "cmd_sheet_delete_cols" => {
+                return sheet.change_structure(&command, &args);
+            }
             "cmd_sheet_undo" | "cmd_sheet_redo" => sheet.move_history(command == "cmd_sheet_redo")?,
             "cmd_sheet_flush" => return sheet.flush(),
             "cmd_sheet_watch_start" => sheet.watch()?,
@@ -1462,6 +1533,137 @@ mod tests {
         /// The patched CSV fits one save chunk.
         small: bool,
         failed_set: Option<String>,
+        structure_result: Option<String>,
+        fail_before_csv_write: bool,
+        fail_after_csv_write: bool,
+        csv_write_attempts: usize,
+        fail_append: bool,
+        structural_stream: bool,
+    }
+
+    fn set_structure_fixture(world: &Rc<RefCell<World>>) -> String {
+        let layout = json!({
+            "version": 1,
+            "colWidths": { "0": 80, "1": 120 },
+            "rowHeights": { "1": 31, "2": 45 },
+            "cellStyles": { "0:1": { "bold": true }, "1:2": { "italic": true } },
+            "views": [{ "id": "v1", "sortOrder": 0, "configJson": r#"{"v":1,"sorts":[{"col":0,"dir":"asc"},{"col":1,"dir":"desc"}],"frozenRows":2,"future":true}"# }],
+            "columns": [{ "id": "first", "colIndex": 0 }, { "id": "second", "colIndex": 1 }],
+        }).to_string();
+        let mut world = world.borrow_mut();
+        world.files.insert("Budget.csv".into(), "a,b\r\n1,2\r\n3,4\r\n".into());
+        world.files.insert("Budget.csv.layout.json".into(), layout.clone());
+        world.structure_result = Some("b\r\n2\r\n4\r\n".into());
+        layout
+    }
+
+    #[test]
+    fn csv_stream_writes_respect_the_core_limit_without_splitting_utf8() {
+        let world = world(&["14:1"]);
+        let text = format!("{}界{}\n", "a".repeat(MAX_STREAM_APPEND_BYTES - 1), "b".repeat(MAX_STREAM_APPEND_BYTES));
+        call("cmd_sheet_import_csv", json!({ "csvText": text })).unwrap();
+        let world = world.borrow();
+        assert_eq!(world.appended, text);
+        assert_eq!(world.ops.iter().filter(|op| op.as_str() == "localFs.appendText").count(), 3);
+    }
+
+    #[test]
+    fn large_structural_restore_streams_one_commit_from_the_existing_receipt() {
+        let world = world(&["14:1"]);
+        set_structure_fixture(&world);
+        let result = "test,column\r\n".repeat(300_000);
+        {
+            let world = &mut *world.borrow_mut();
+            world.structure_result = Some(result.clone());
+            world.fail_append = true;
+        }
+        assert!(call("cmd_sheet_insert_rows", json!({ "atRow": 1, "count": 1 })).is_err());
+        {
+            let world = &mut *world.borrow_mut();
+            assert_eq!(world.files["Budget.csv"], "a,b\r\n1,2\r\n3,4\r\n");
+            assert!(world.kv.contains_key("csvj:Budget.csv"));
+            assert!(world.ops.iter().any(|op| op == "localFs.abortWrite"));
+            world.fail_append = false;
+        }
+        call("docs_csv_recover", json!({ "decision": "restore" })).unwrap();
+        let world = &*world.borrow();
+        assert_eq!(world.files["Budget.csv"], result);
+        assert!(!world.kv.contains_key("csvj:Budget.csv"));
+        assert_eq!(world.csv_write_attempts, 1);
+    }
+
+    #[test]
+    fn structural_delete_shifts_layout_columns_and_clears_positional_history() {
+        let world = world(&["14:1"]);
+        set_structure_fixture(&world);
+        world.borrow_mut().kv.insert("csvh:Budget.csv".into(),
+            json!({ "base": "14:1", "history": { "undo": ["old"], "redo": [] } }).to_string());
+        let result = call("cmd_sheet_delete_cols", json!({ "fromCol": 0, "count": 1 })).unwrap();
+        assert_eq!(result["csvChanged"], true);
+        let world = world.borrow();
+        assert_eq!(world.files["Budget.csv"], "b\r\n2\r\n4\r\n");
+        let layout: Value = serde_json::from_str(&world.files["Budget.csv.layout.json"]).unwrap();
+        assert_eq!(layout["colWidths"], json!({ "0": 120 }));
+        assert_eq!(layout["rowHeights"], json!({ "1": 31, "2": 45 }));
+        assert_eq!(layout["cellStyles"], json!({ "0:2": { "italic": true } }));
+        assert_eq!(layout["columns"], json!([{ "id": "second", "colIndex": 0 }]));
+        let config: Value = serde_json::from_str(layout["views"][0]["configJson"].as_str().unwrap()).unwrap();
+        assert_eq!(config["sorts"], json!([{ "col": 0, "dir": "desc" }]));
+        assert_eq!(config["future"], true);
+        assert_eq!(layout["csvSha256"], sha256_hex(&world.files["Budget.csv"]));
+        assert!(!world.kv.contains_key("csvj:Budget.csv"));
+        let history: Value = serde_json::from_str(&world.kv["csvh:Budget.csv"]).unwrap();
+        assert_eq!(history["history"]["undo"], json!([]));
+    }
+
+    #[test]
+    fn committed_csv_recovers_shifted_formatting_without_repeating_the_structure() {
+        let world = world(&["14:1"]);
+        let original_layout = set_structure_fixture(&world);
+        {
+            let world = &mut *world.borrow_mut();
+            world.structure_result = Some("a,b\r\n\"\"\r\n1,2\r\n3,4\r\n".into());
+            world.fail_after_csv_write = true;
+        }
+        assert!(call("cmd_sheet_insert_rows", json!({ "atRow": 1, "count": 1 })).is_err());
+        {
+            let world = &*world.borrow();
+            assert_eq!(world.files["Budget.csv"], "a,b\r\n\"\"\r\n1,2\r\n3,4\r\n");
+            assert_eq!(world.files["Budget.csv.layout.json"], original_layout);
+            assert!(Journal::parse(&world.kv["csvj:Budget.csv"]).unwrap().structure.is_some());
+        }
+        world.borrow_mut().fail_after_csv_write = false;
+        let status = call("docs_csv_status", json!({})).unwrap();
+        assert!(status["result"]["unsaved"].is_object());
+        call("docs_csv_recover", json!({ "decision": "restore" })).unwrap();
+        let world = &*world.borrow();
+        let layout: Value = serde_json::from_str(&world.files["Budget.csv.layout.json"]).unwrap();
+        assert_eq!(layout["rowHeights"], json!({ "2": 31, "3": 45 }));
+        assert_eq!(layout["cellStyles"], json!({ "0:2": { "bold": true }, "1:3": { "italic": true } }));
+        assert!(!world.kv.contains_key("csvj:Budget.csv"));
+        assert_eq!(world.csv_write_attempts, 1);
+    }
+
+    #[test]
+    fn an_outside_csv_change_keeps_the_staged_structure_from_applying() {
+        let world = world(&["14:1"]);
+        let original_layout = set_structure_fixture(&world);
+        world.borrow_mut().fail_before_csv_write = true;
+        assert!(call("cmd_sheet_delete_cols", json!({ "fromCol": 0, "count": 1 })).is_err());
+        {
+            let world = &mut *world.borrow_mut();
+            world.fail_before_csv_write = false;
+            world.files.insert("Budget.csv".into(), "outside,change\r\n".into());
+        }
+        let status = call("docs_csv_status", json!({})).unwrap();
+        assert_eq!(status["result"]["pending"]["structure"], true);
+        assert!(call("docs_csv_recover", json!({ "decision": "apply" })).is_err());
+        call("docs_csv_recover", json!({ "decision": "keep_aside" })).unwrap();
+        let world = &*world.borrow();
+        assert_eq!(world.files["Budget.csv"], "outside,change\r\n");
+        assert_eq!(world.files["Budget.csv.layout.json"], original_layout);
+        assert!(!world.kv.contains_key("csvj:Budget.csv"));
+        assert!(world.kv.keys().any(|key| key.starts_with("csvj-kept:Budget.csv:")));
     }
 
     fn ctx() -> Ctx {
@@ -1522,12 +1724,21 @@ mod tests {
                 "localFs.resourceRoot.writeText" => {
                     let content = params["content"].as_str().unwrap().to_owned();
                     let current = w.files.get(path).cloned();
+                    if path == "Budget.csv" {
+                        w.csv_write_attempts += 1;
+                        if w.fail_before_csv_write {
+                            return Err(("failed".into(), "stopped before CSV replacement".into(), None));
+                        }
+                    }
                     match (params["expectedSha256"].as_str(), &current, params["overwrite"] == true) {
                         (Some(sha), Some(text), _) if sha256_hex(text) != sha => return Err(("conflict".into(), "sha mismatch".into(), None)),
                         (None, Some(_), false) => return Err(("exists".into(), "file exists".into(), None)),
                         _ => {}
                     }
                     w.files.insert(path.to_owned(), content);
+                    if path == "Budget.csv" && w.fail_after_csv_write {
+                        return Err(("failed".into(), "stopped after CSV replacement".into(), None));
+                    }
                     Ok(json!(null))
                 }
                 "localFs.resourceRoot.listEntries" => {
@@ -1539,13 +1750,33 @@ mod tests {
                     w.files.remove(path);
                     Ok(json!(null))
                 }
-                "localFs.beginWrite" => Ok(json!({ "sessionId": "S" })),
+                "localFs.resourceRoot.leaseFile" => {
+                    assert_eq!(path, "Budget.csv");
+                    assert_eq!(params["access"], "write");
+                    Ok(json!({ "leaseId": "lease" }))
+                }
+                "localFs.beginWrite" => {
+                    w.structural_stream = params["leaseId"] == "lease";
+                    w.appended.clear();
+                    Ok(json!({ "sessionId": "S" }))
+                }
                 "localFs.appendText" => {
                     let text = params["content"].as_str().unwrap().to_owned();
+                    assert!(text.len() <= MAX_STREAM_APPEND_BYTES, "Core bounds each file append to 1 MiB");
+                    if w.fail_append {
+                        return Err(("failed".into(), "interrupted append".into(), None));
+                    }
                     w.appended.push_str(&text);
                     Ok(json!(null))
                 }
-                "localFs.commitWrite" => Ok(json!(null)),
+                "localFs.commitWrite" => {
+                    if w.structural_stream {
+                        w.csv_write_attempts += 1;
+                        let content = w.appended.clone();
+                        w.files.insert("Budget.csv".into(), content);
+                    }
+                    Ok(json!(null))
+                }
                 "nativeJobs.start" => {
                     let command = params["payload"]["command"].as_str().unwrap();
                     let args = &params["payload"]["args"];
@@ -1573,6 +1804,15 @@ mod tests {
                             assert_eq!(args["inputPath"], "rightplace/docs/r1/Budget.csv.layout.sqlite");
                             json!({ "version": 1, "colWidths": { "1": 140 }, "rowHeights": {}, "cellStyles": { "0:2": { "bold": true } }, "views": [], "columns": [] })
                         }
+                        "docs_csv_structure_chunk" => {
+                            let text = w.structure_result.as_deref().expect("planned CSV rewrite");
+                            let input = &w.files["Budget.csv"];
+                            assert_eq!(args["baseSha"], sha256_hex(input));
+                            let offset = args["offset"].as_u64().unwrap() as usize;
+                            let end = (offset + 3_000_000).min(text.len());
+                            let sha = (end == text.len()).then(|| sha256_hex(text));
+                            json!({ "done": end == text.len(), "text": &text[offset..end], "next": end, "sha256": sha })
+                        }
                         _ if wanted != w.worker_version => json!({ "needJournal": true }),
                         "docs_csv_get_cells" => {
                             let values: Vec<_> = args["coordinates"].as_array().unwrap().iter().map(|item| {
@@ -1581,7 +1821,10 @@ mod tests {
                             }).collect();
                             json!({ "values": values })
                         }
-                        "docs_csv_rows" => json!({ "rowCount": 3, "colCount": 2, "rows": [], "readOnly": false, "sha256": w.disk_sha.as_deref().unwrap_or("shaNow") }),
+                        "docs_csv_rows" => {
+                            let sha = w.disk_sha.clone().or_else(|| w.files.get("Budget.csv").map(|s| sha256_hex(s)));
+                            json!({ "rowCount": 3, "colCount": 2, "rows": [], "readOnly": false, "sha256": sha.as_deref().unwrap_or("shaNow") })
+                        }
                         "docs_csv_check_journal" => json!({ "matches": w.matches }),
                         "docs_csv_save_chunk" if args["offset"] == 0 && w.small => json!({ "text": "a,b\n1,2\n", "next": 8, "done": true, "sha256": "shaSmall" }),
                         "docs_csv_save_chunk" if args["offset"] == 0 => json!({ "text": "a,b\n", "next": 4, "done": false }),
