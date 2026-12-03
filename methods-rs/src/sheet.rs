@@ -1421,6 +1421,16 @@ impl<'a> CsvSheet<'a> {
         Ok(json!({ "rowsImported": window["rowCount"], "colsCreated": window["colCount"] }))
     }
 
+    fn export_chunk(&self, args: &Value) -> R {
+        let offset = u64_arg(args, "offset")?;
+        let revision = args["revision"].as_str();
+        if offset > 0 && revision.is_none() {
+            return Err(MethodError::invalid("A CSV export revision is required."));
+        }
+        let journal = self.read_journal()?;
+        self.worker("docs_csv_export_chunk", json!({ "offset": offset, "revision": revision }), journal.as_ref())
+    }
+
     fn export(&self) -> R {
         let stamp = self.stamp()?;
         let journal = match self.usable_journal(&stamp)? {
@@ -1514,6 +1524,7 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
                 return Ok(json!({ "result": result, "csvChanged": true }));
             }
             "cmd_sheet_export_csv" => sheet.export()?,
+            "cmd_sheet_export_csv_chunk" => sheet.export_chunk(&args)?,
             "docs_csv_status" => sheet.status()?,
             "docs_csv_recover" => sheet.recover(args["decision"].as_str().unwrap_or_default())?,
             other => {
