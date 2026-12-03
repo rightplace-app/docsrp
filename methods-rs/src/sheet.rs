@@ -625,16 +625,34 @@ impl<'a> CsvSheet<'a> {
 
     /// Rows `from..from+count`; while a journal is held for the user, the
     /// file alone is shown.
-    fn window(&self, from: u64, count: u64) -> R {
+    fn read_journal(&self) -> Result<Option<Journal>, MethodError> {
         let stamp = self.stamp()?;
-        let journal = match self.usable_journal(&stamp)? {
-            JournalState::Ready(journal) if journal.structure.is_none() => Some(journal),
-            _ => None,
-        };
+        match self.usable_journal(&stamp)? {
+            JournalState::Ready(journal) if journal.structure.is_none() => Ok(Some(journal)),
+            _ => Ok(None),
+        }
+    }
+
+    fn window(&self, from: u64, count: u64) -> R {
+        let journal = self.read_journal()?;
         let reply = self.worker("docs_csv_rows", json!({ "from": from, "count": count }), journal.as_ref())?;
         let rows = reply["rowCount"].as_u64().unwrap_or(0).max(MIN_ROWS);
         let cols = reply["colCount"].as_u64().unwrap_or(0).max(MIN_COLS);
         Ok(json!({ "from": from, "rows": reply["rows"], "rowCount": rows, "colCount": cols, "readOnly": reply["readOnly"] }))
+    }
+
+    fn view_window(&self, args: &Value) -> R {
+        let from = u64_arg(args, "from")?;
+        let count = u64_arg(args, "count")?;
+        let view = args.get("view").filter(|view| view.is_object())
+            .ok_or_else(|| MethodError::invalid("CSV view rules are required."))?;
+        let journal = self.read_journal()?;
+        self.worker("docs_csv_view_rows", json!({
+            "from": from,
+            "count": count,
+            "view": view,
+            "orderOnly": args["orderOnly"] == true,
+        }), journal.as_ref())
     }
 
     fn grid(&self) -> R {
@@ -1461,6 +1479,7 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
             }
             "cmd_sheet_get_grid" => sheet.grid()?,
             "cmd_sheet_get_rows" => sheet.window(u64_arg(&args, "from")?, args["count"].as_u64().unwrap_or(FIRST_WINDOW as u64))?,
+            "cmd_sheet_get_view_rows" => sheet.view_window(&args)?,
             "cmd_sheet_get_views" => sheet.views()?,
             "cmd_sheet_get_columns" => sheet.layout()?.as_ref().map(|(layout, _)| columns::columns(layout)).unwrap_or_else(|| json!([])),
             "cmd_sheet_configure_column" => return sheet.change_column_configuration(&args),
