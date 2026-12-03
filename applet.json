@@ -3471,6 +3471,9 @@
         "pruneEmptyDirectories": [
           "**/?*.rpcanvas/assets",
           "**/?*.rpcanvas"
+        ],
+        "folderGlobs": [
+          "**"
         ]
       }
     }
