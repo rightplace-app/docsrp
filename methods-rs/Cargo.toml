@@ -11,8 +11,8 @@ description = "Rust methods of @rightplace/docs (profile portable-wasm-v1, deskt
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rp-applet-guest = { path = "../../../../../rightplace-project/apps/rightplace-core/src-tauri/crates/rp-applet-guest" }
-serde = { version = "1", features = ["derive"] }
+rp-applet-guest = { path = "../../../../../rightplace-project/apps/rightplace-core/src-tauri/crates/rp-applet-guest", features = ["getrandom-custom"] }
+serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 regex = { version = "1", default-features = false, features = ["std", "unicode-case", "unicode-perl"] }
@@ -21,8 +21,6 @@ quick-xml = "0.38"
 zip = { version = "2", default-features = false, features = ["deflate"] }
 base64 = "0.22"
 lopdf = { version = "0.43", default-features = false }
-# lopdf needs a getrandom 0.4 source on wasm32: `.cargo/config.toml`, `src/pdf/mod.rs`.
-getrandom = "0.4"
 flate2 = "1"
 png = "0.17"
 

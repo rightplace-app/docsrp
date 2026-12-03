@@ -2,34 +2,42 @@
 //! document folder. A receipt contains paths and fingerprints, never cells.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rp_applet_guest::{Ctx, MethodError};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
 use crate::csv::{companion, is_layout, json_companion};
 use crate::root::{relative, root_relative, text, Root, R};
 
-#[derive(Debug, Serialize, Deserialize, PartialEq, Copy, Clone)]
+#[derive(Debug, PartialEq, Copy, Clone)]
 pub enum Operation {
     Create,
     Copy,
     Move,
     Delete,
 }
+serde_unit_enum!(Operation { Create => "Create", Copy => "Copy", Move => "Move", Delete => "Delete" });
 
-#[derive(Serialize, Deserialize)]
 struct Receipt {
     operation: Operation,
     source: String,
     destination: Option<String>,
     csv_hash: String,
     // The original receipt stored the digest of the base64 for SQLite.
-    #[serde(default)]
+    // `#[serde(default)]` (`@default` below): also absent at the end of
+    // the sequence form.
     layout_hash: Option<String>,
-    #[serde(default)]
     json_layout_hash: Option<String>,
     initial_layout: Option<String>,
 }
+serde_struct!(Receipt {
+    operation: Operation => "operation",
+    source: String => "source",
+    destination: Option<String> => "destination",
+    csv_hash: String => "csv_hash",
+    layout_hash: Option<String> => "layout_hash" @default,
+    json_layout_hash: Option<String> => "json_layout_hash" @default,
+    initial_layout: Option<String> => "initial_layout",
+});
 
 #[derive(Clone, Copy)]
 enum Member {
@@ -563,5 +571,28 @@ mod tests {
         assert_eq!(state.borrow().files["Plan.csv.layout.sqlite"], legacy);
         assert_eq!(state.borrow().files["Plan.csv"], csv);
         assert!(state.borrow().receipt.is_none());
+    }
+}
+
+#[cfg(test)]
+mod serde_shape_tests {
+    use super::*;
+
+    /// The receipt shape the derive wrote, and older receipts it read
+    /// (`serde_shape.rs`).
+    #[test]
+    fn receipts_keep_their_shape() {
+        let text = r#"{"operation":"Copy","source":"a.csv","destination":"b.csv","csv_hash":"h","layout_hash":"l","json_layout_hash":null,"initial_layout":"{}"}"#;
+        let receipt: Receipt = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&receipt).unwrap(), text);
+        let old: Receipt = serde_json::from_str(r#"{"operation":"Delete","source":"a.csv","destination":null,"csv_hash":"h","initial_layout":null}"#).unwrap();
+        assert_eq!((old.operation, old.layout_hash, old.json_layout_hash), (Operation::Delete, None, None));
+        // `#[serde(default)]` also covers the end of the sequence form: the
+        // first missing element reported is `initial_layout`, index 6.
+        assert_eq!(
+            serde_json::from_str::<Receipt>(r#"["Move","a","b","h"]"#).err().map(|e| e.to_string()),
+            Some("invalid length 6, expected struct Receipt with 7 elements at line 1 column 20".into())
+        );
+        assert!(serde_json::from_str::<Receipt>(r#"{"operation":"move","source":"a","csv_hash":"h"}"#).is_err());
     }
 }

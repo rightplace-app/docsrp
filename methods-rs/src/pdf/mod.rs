@@ -451,14 +451,3 @@ pub fn images_to_pdf(ctx: &Ctx, params: Value) -> R {
     write_bytes(ctx, &output_path, &base_path, bytes)?;
     page_result(&output_path, pages)
 }
-
-/// lopdf's `getrandom` 0.4 dependency (PDF encryption salts) has no source of
-/// its own on `wasm32-unknown-unknown`; `.cargo/config.toml` selects this
-/// custom backend, fed by the runner's `random_fill` import.
-#[cfg(target_arch = "wasm32")]
-#[no_mangle]
-unsafe extern "Rust" fn __getrandom_v03_custom(dest: *mut u8, len: usize) -> Result<(), getrandom::Error> {
-    // SAFETY: getrandom passes a writable buffer of `len` bytes.
-    rp_applet_guest::random_fill(unsafe { std::slice::from_raw_parts_mut(dest, len) });
-    Ok(())
-}

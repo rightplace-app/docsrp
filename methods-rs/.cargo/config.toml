@@ -1,5 +1,6 @@
 # lopdf depends on getrandom 0.4 (PDF encryption), which has no default
-# source on wasm32-unknown-unknown. The module supplies one from the
-# runner's `random_fill` import (`src/pdf/mod.rs::__getrandom_v03_custom`).
+# source on wasm32-unknown-unknown. rp-applet-guest's `getrandom-custom`
+# feature supplies one from the runner's `random_fill` import; the crate set
+# builds with the same flag.
 [target.wasm32-unknown-unknown]
 rustflags = ["--cfg", 'getrandom_backend="custom"']

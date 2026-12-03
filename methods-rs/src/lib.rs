@@ -6,6 +6,8 @@
 //! (`shared.rs`). Search, knowledge, preview and Excel read through the root.
 //! The PDF methods (`pdf/`) ran shared and call their commands the same way.
 
+#[macro_use]
+mod serde_shape;
 mod csv;
 mod csv_files;
 mod docx;

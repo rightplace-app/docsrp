@@ -4,25 +4,30 @@ use super::{
 };
 use crate::root::R;
 use rp_applet_guest::MethodError;
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-#[derive(Clone, Copy, Deserialize, Serialize)]
-#[serde(rename_all = "snake_case")]
+#[derive(Clone, Copy)]
 enum Operation {
     InsertRows,
     DeleteRows,
     InsertCols,
     DeleteCols,
 }
+serde_unit_enum!(Operation {
+    InsertRows => "insert_rows",
+    DeleteRows => "delete_rows",
+    InsertCols => "insert_cols",
+    DeleteCols => "delete_cols",
+});
 
-#[derive(Clone, Deserialize, Serialize)]
+#[derive(Clone)]
 pub(super) struct StructuralEdit {
     op: Operation,
     at: u64,
     count: u64,
     base_sha: String,
 }
+serde_struct!(StructuralEdit { op: Operation => "op", at: u64 => "at", count: u64 => "count", base_sha: String => "base_sha" });
 
 impl StructuralEdit {
     pub(super) fn base_sha(&self) -> &str {
@@ -263,5 +268,21 @@ impl CsvSheet<'_> {
             "localFs.beginWrite",
             json!({ "leaseId": lease["leaseId"], "overwrite": true, "bindingRef": self.binding }),
         )?)
+    }
+}
+
+#[cfg(test)]
+mod serde_shape_tests {
+    use super::*;
+
+    /// The stored and worker-bound shape the derive wrote (`serde_shape.rs`).
+    #[test]
+    fn structural_edit_keeps_its_shape() {
+        let edit: StructuralEdit = serde_json::from_str(r#"{"base_sha":"s","count":2,"at":3,"op":"delete_cols","x":1}"#).unwrap();
+        assert_eq!(serde_json::to_string(&edit).unwrap(), r#"{"op":"delete_cols","at":3,"count":2,"base_sha":"s"}"#);
+        assert!(serde_json::from_str::<StructuralEdit>(r#"{"op":"DeleteCols","at":3,"count":2,"base_sha":"s"}"#).is_err());
+        assert!(serde_json::from_str::<StructuralEdit>(r#"{"op":"insert_rows","at":3,"count":2}"#).is_err());
+        let seq: StructuralEdit = serde_json::from_str(r#"["insert_rows",1,2,"s"]"#).unwrap();
+        assert_eq!(json!(seq), json!({ "op": "insert_rows", "at": 1, "count": 2, "base_sha": "s" }));
     }
 }

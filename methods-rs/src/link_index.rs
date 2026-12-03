@@ -19,7 +19,6 @@
 //! (`listNotes` now; links, graph and rename planning later) use this index.
 
 use rp_applet_guest::{Ctx, MethodError};
-use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
@@ -34,15 +33,16 @@ const META_KEY: &str = "docs.linkIndex.v1:meta";
 /// One KV value is at most 1 MB; chunks stay under this.
 const CHUNK_BYTES: usize = 900_000;
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IndexedLink {
     pub target: String,
     pub anchor: Option<String>,
     pub line: usize,
     pub embed: bool,
 }
+serde_struct!(IndexedLink { target: String => "target", anchor: Option<String> => "anchor", line: usize => "line", embed: bool => "embed" });
 
-#[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct IndexedFile {
     /// Path under the Docs root, `/` or `\` as the root renders it.
     pub rel: String,
@@ -53,18 +53,32 @@ pub struct IndexedFile {
     pub links: Vec<IndexedLink>,
     pub tags: Vec<String>,
 }
+serde_struct!(IndexedFile {
+    rel: String => "rel",
+    mtime: Option<u64> => "mtime",
+    size: Option<u64> => "size",
+    title: String => "title",
+    links: Vec<IndexedLink> => "links",
+    tags: Vec<String> => "tags",
+});
 
-#[derive(Serialize, Deserialize, Debug)]
+#[derive(Debug)]
 struct Meta {
     version: u32,
-    #[serde(rename = "builtAt")]
     built_at: u64,
-    #[serde(rename = "rootKey")]
     root_key: String,
     build: String,
     chunks: usize,
     files: usize,
 }
+serde_struct!(Meta {
+    version: u32 => "version",
+    built_at: u64 => "builtAt",
+    root_key: String => "rootKey",
+    build: String => "build",
+    chunks: usize => "chunks",
+    files: usize => "files",
+});
 
 fn kv_get(ctx: &Ctx, key: &str) -> Result<Option<String>, MethodError> {
     Ok(ctx.op("storage.get", json!({ "key": key }))?.as_str().map(str::to_owned))
@@ -602,5 +616,24 @@ mod tests {
         let rebuilt = rebuild_link_index(&ctx(), json!({ "projectId": "P1", "folderPath": "/d" })).unwrap();
         assert_eq!(rebuilt, json!({ "files": 3, "links": 5, "tags": 2 }));
         assert_eq!(world.borrow().reads.len(), 3, "a manual rebuild reads every file");
+    }
+}
+
+#[cfg(test)]
+mod serde_shape_tests {
+    use super::*;
+
+    /// The stored shape the derive wrote (`serde_shape.rs`).
+    #[test]
+    fn index_records_keep_their_shape() {
+        let text = r#"{"rel":"a/b.md","mtime":1,"size":null,"title":"b","links":[{"target":"c","anchor":null,"line":2,"embed":true}],"tags":["t"]}"#;
+        let file: IndexedFile = serde_json::from_str(text).unwrap();
+        assert_eq!(serde_json::to_string(&file).unwrap(), text);
+        let short: IndexedFile = serde_json::from_str(r#"{"tags":[],"links":[{"target":"c","line":2,"embed":false}],"title":"b","rel":"r"}"#).unwrap();
+        assert_eq!((short.mtime, short.size, short.links[0].anchor.clone()), (None, None, None));
+        let meta: Meta = serde_json::from_str(r#"{"version":1,"builtAt":5,"rootKey":"k","build":"b","chunks":2,"files":9}"#).unwrap();
+        assert_eq!(serde_json::to_string(&meta).unwrap(), r#"{"version":1,"builtAt":5,"rootKey":"k","build":"b","chunks":2,"files":9}"#);
+        assert!(serde_json::from_str::<Meta>(r#"{"version":1,"built_at":5,"rootKey":"k","build":"b","chunks":2,"files":9}"#).is_err());
+        assert!(serde_json::from_str::<IndexedLink>(r#"{"target":"a","line":1,"line":2,"embed":true}"#).is_err());
     }
 }

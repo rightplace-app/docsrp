@@ -179,11 +179,12 @@ struct CsvSheet<'a> {
     title: String,
 }
 
-#[derive(Clone, Default, Deserialize, Serialize)]
+#[derive(Clone, Default)]
 struct HistoryCursor {
     undo: Vec<String>,
     redo: Vec<String>,
 }
+serde_struct!(HistoryCursor { undo: Vec<String> => "undo", redo: Vec<String> => "redo" });
 
 impl HistoryCursor {
     fn is_empty(&self) -> bool {
@@ -195,28 +196,51 @@ impl HistoryCursor {
     }
 }
 
-#[derive(Deserialize, Serialize)]
 struct CellHistoryEntry {
     before: Vec<(u64, u64, String)>,
     after: Vec<(u64, u64, String)>,
 }
+serde_struct!(CellHistoryEntry { before: Vec<(u64, u64, String)> => "before", after: Vec<(u64, u64, String)> => "after" });
 
-#[derive(Deserialize, Serialize)]
 struct StyleChange {
     before: Option<Value>,
     after: Option<Value>,
 }
+serde_struct!(StyleChange { before: Option<Value> => "before", after: Option<Value> => "after" });
 
-#[derive(Deserialize, Serialize)]
 struct StyleHistoryEntry {
     styles: BTreeMap<String, StyleChange>,
 }
+serde_struct!(StyleHistoryEntry { styles: BTreeMap<String, StyleChange> => "styles" });
 
-#[derive(Deserialize, Serialize)]
-#[serde(untagged)]
+/// Untagged: written as its variant's own shape; read by trying `Cells`,
+/// then `Styles`, as the derive did.
 enum HistoryEntry {
     Cells(CellHistoryEntry),
     Styles(StyleHistoryEntry),
+}
+
+impl Serialize for HistoryEntry {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        match self {
+            HistoryEntry::Cells(entry) => entry.serialize(serializer),
+            HistoryEntry::Styles(entry) => entry.serialize(serializer),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HistoryEntry {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        // The derive buffers the input and tries each variant in order.
+        let buffer = crate::serde_shape::Buffer::deserialize(deserializer)?;
+        if let Ok(entry) = CellHistoryEntry::deserialize(&buffer) {
+            return Ok(HistoryEntry::Cells(entry));
+        }
+        if let Ok(entry) = StyleHistoryEntry::deserialize(&buffer) {
+            return Ok(HistoryEntry::Styles(entry));
+        }
+        Err(serde::de::Error::custom("data did not match any variant of untagged enum HistoryEntry"))
+    }
 }
 
 /// The journal header: base stamp of the file the edits apply to, version,
@@ -2416,5 +2440,30 @@ mod tests {
         w.borrow_mut().files.insert("Budget.csv.layout.json".into(), "{\"version\":1,\"cellStyles\":{}}".into());
         assert!(call("cmd_sheet_flush", json!({})).unwrap_err().message.starts_with("layout_changed_on_disk"));
         assert!(Journal::parse(&w.borrow().kv["csvj:Budget.csv"]).unwrap().layout_revision.is_some());
+    }
+}
+
+#[cfg(test)]
+mod serde_shape_tests {
+    use super::*;
+
+    /// History records keep the derive's shape; an entry is read as cells
+    /// first, then styles (`serde_shape.rs`).
+    #[test]
+    fn history_records_keep_their_shape() {
+        let cursor: HistoryCursor = serde_json::from_str(r#"{"redo":["b"],"undo":["a"]}"#).unwrap();
+        assert_eq!(serde_json::to_string(&cursor).unwrap(), r#"{"undo":["a"],"redo":["b"]}"#);
+        assert!(serde_json::from_str::<HistoryCursor>(r#"{"undo":[]}"#).is_err());
+        let cells = r#"{"before":[[1,2,"x"]],"after":[[1,2,"y"]]}"#;
+        let entry: HistoryEntry = serde_json::from_str(cells).unwrap();
+        assert!(matches!(entry, HistoryEntry::Cells(_)));
+        assert_eq!(serde_json::to_string(&entry).unwrap(), cells);
+        let styles = r#"{"styles":{"0:0":{"before":null,"after":{"bold":true}}}}"#;
+        let entry: HistoryEntry = serde_json::from_str(styles).unwrap();
+        assert!(matches!(entry, HistoryEntry::Styles(_)));
+        assert_eq!(serde_json::to_string(&entry).unwrap(), styles);
+        // A repeated field fails the cells shape, as with the derive.
+        let error = serde_json::from_str::<HistoryEntry>(r#"{"before":[],"before":[],"after":[]}"#).err().unwrap();
+        assert_eq!(error.to_string(), "data did not match any variant of untagged enum HistoryEntry");
     }
 }
