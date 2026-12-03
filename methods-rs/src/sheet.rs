@@ -19,10 +19,11 @@
 //!   discards it (`docs_csv_recover`). A journal that does not parse is kept
 //!   under a `corrupt` key and never applied.
 //!
-//! Styles, views, column types, undo, sort/filter and row/column insertion
-//! are off in this step (capabilities); their commands answer `not_available`.
+//! The layout companion holds formatting and views. Undo and redo use the
+//! raw cell values and publish their cursor with the edit journal.
 
 use rp_applet_guest::{Ctx, MethodError};
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 use std::collections::BTreeMap;
 
@@ -40,6 +41,8 @@ const FIRST_WINDOW: usize = 200;
 /// (`_sheets` defaults `col_count 26`, `row_count 100`, store.rs).
 const MIN_ROWS: u64 = 100;
 const MIN_COLS: u64 = 26;
+const HISTORY_LIMIT: usize = 200;
+const HISTORY_CELL_WINDOW: usize = 200;
 const CHANGED_ON_DISK: &str = "csv_changed_on_disk: This file changed on disk. Reload it to see the latest version.";
 
 fn coded(message: &str) -> MethodError {
@@ -50,7 +53,7 @@ fn coded(message: &str) -> MethodError {
 /// (styles, column widths, views) is on when the file has a layout
 /// (`<name>.csv.layout.json`, or an old `.csv.layout.sqlite` read-only).
 fn capabilities(formatting: bool) -> Value {
-    json!({ "formulas": true, "cellStyles": formatting, "undo": false, "redo": false, "views": formatting, "multiSheet": false, "formatting": formatting })
+    json!({ "formulas": true, "cellStyles": formatting, "undo": true, "redo": true, "views": formatting, "multiSheet": false, "formatting": formatting })
 }
 
 /// An empty layout: the original engine's layout tables as JSON, keyed like
@@ -162,6 +165,28 @@ struct CsvSheet<'a> {
     title: String,
 }
 
+#[derive(Clone, Default, Deserialize, Serialize)]
+struct HistoryCursor {
+    undo: Vec<String>,
+    redo: Vec<String>,
+}
+
+impl HistoryCursor {
+    fn is_empty(&self) -> bool {
+        self.undo.is_empty() && self.redo.is_empty()
+    }
+
+    fn contains(&self, id: &str) -> bool {
+        self.undo.iter().chain(&self.redo).any(|entry| entry == id)
+    }
+}
+
+#[derive(Deserialize, Serialize)]
+struct CellHistoryEntry {
+    before: Vec<(u64, u64, String)>,
+    after: Vec<(u64, u64, String)>,
+}
+
 /// The journal header: base stamp of the file the edits apply to, version,
 /// grown grid size and the block keys in use.
 #[derive(Default, Clone)]
@@ -175,6 +200,8 @@ struct Journal {
     /// header. Missing revisions refer to the original unversioned block keys.
     block_revisions: BTreeMap<u64, u64>,
     updated_at: i64,
+    history: Option<HistoryCursor>,
+    save_sha: Option<String>,
 }
 
 impl Journal {
@@ -191,11 +218,16 @@ impl Journal {
                 None => BTreeMap::new(),
             },
             updated_at: value["updatedAt"].as_i64().unwrap_or(0),
+            history: match value.get("history").filter(|history| !history.is_null()) {
+                Some(history) => Some(serde_json::from_value(history.clone()).ok()?),
+                None => None,
+            },
+            save_sha: value["saveSha"].as_str().map(str::to_owned),
         })
     }
 
     fn to_json(&self) -> Value {
-        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "blockRevisions": self.block_revisions, "updatedAt": self.updated_at })
+        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "blockRevisions": self.block_revisions, "updatedAt": self.updated_at, "history": self.history, "saveSha": self.save_sha })
     }
 
     fn version_text(&self) -> String {
@@ -426,6 +458,46 @@ impl<'a> CsvSheet<'a> {
         self.kv_delete(&self.key())
     }
 
+    fn history_key(&self) -> String {
+        format!("csvh:{}", self.rel)
+    }
+
+    fn history_entry_key(&self, id: &str) -> String {
+        format!("csvh-entry:{}:{id}", self.rel)
+    }
+
+    fn saved_history(&self, stamp: &str) -> Result<HistoryCursor, MethodError> {
+        let saved = self.kv_get(&self.history_key())?
+            .and_then(|text| serde_json::from_str::<Value>(&text).ok());
+        match saved {
+            Some(saved) if saved["base"] == stamp => Ok(
+                serde_json::from_value(saved["history"].clone()).unwrap_or_default()
+            ),
+            _ => Ok(HistoryCursor::default()),
+        }
+    }
+
+    fn history_cursor(&self, journal: &Journal) -> Result<HistoryCursor, MethodError> {
+        match &journal.history {
+            Some(history) => Ok(history.clone()),
+            None => self.saved_history(&journal.base),
+        }
+    }
+
+    fn finish_saved_history(&self, stamp: &str, journal: &Journal) -> Result<(), MethodError> {
+        let Some(cursor) = journal.history.as_ref() else { return Ok(()) };
+        let key = self.history_key();
+        let previous = self.kv_get(&key)?.and_then(|text| serde_json::from_str::<Value>(&text).ok())
+            .and_then(|value| serde_json::from_value::<HistoryCursor>(value["history"].clone()).ok());
+        self.kv_set(&key, &json!({ "base": stamp, "history": cursor }))?;
+        if let Some(previous) = previous {
+            for id in previous.undo.iter().chain(&previous.redo).filter(|id| !cursor.contains(id)) {
+                let _ = self.kv_delete_big(&self.history_entry_key(id));
+            }
+        }
+        Ok(())
+    }
+
     /// The journal the file can use now: reconciled against the file's
     /// current stamp. `Pending` = held for the user's decision.
     fn usable_journal(&self, stamp: &str) -> Result<JournalState, MethodError> {
@@ -444,6 +516,13 @@ impl<'a> CsvSheet<'a> {
         // interrupted, or an outside change.
         let check = self.worker("docs_csv_check_journal", json!({}), Some(&journal))?;
         if check["matches"] == true {
+            // A content hash distinguishes our interrupted save from an
+            // outside update that merely contains the same edited cells.
+            if let Some(expected) = journal.save_sha.as_deref() {
+                if self.current_csv_sha()?.as_deref() == Some(expected) {
+                    self.finish_saved_history(stamp, &journal)?;
+                }
+            }
             self.clear_journal(&journal)?;
             return Ok(JournalState::None);
         }
@@ -709,16 +788,111 @@ impl<'a> CsvSheet<'a> {
         }))
     }
 
-    /// Journal first, then the worker's overlay. `edits`: `(row, col, value)`.
-    fn edit(&self, edits: &[(u64, u64, String)], grow: (u64, u64)) -> R {
+    fn journal_for_edit(&self) -> Result<Option<Journal>, MethodError> {
         let stamp = self.stamp()?;
-        let previous = match self.usable_journal(&stamp)? {
-            JournalState::Ready(journal) => Some(journal),
-            JournalState::None | JournalState::Corrupt => None,
-            JournalState::Pending(_) => return Err(coded("csv_recovery_pending: Unsaved edits from before are waiting: apply or discard them first.")),
+        match self.usable_journal(&stamp)? {
+            JournalState::Ready(journal) => Ok(Some(journal)),
+            JournalState::None | JournalState::Corrupt => Ok(None),
+            JournalState::Pending(_) => Err(coded("csv_recovery_pending: Unsaved edits from before are waiting: apply or discard them first.")),
+        }
+    }
+
+    fn raw_cells(&self, edits: &[(u64, u64, String)], journal: Option<&Journal>) -> Result<Vec<String>, MethodError> {
+        let mut values = Vec::with_capacity(edits.len());
+        for group in edits.chunks(HISTORY_CELL_WINDOW) {
+            let coords: Vec<_> = group.iter().map(|(row, col, _)| [*row, *col]).collect();
+            let reply = self.worker("docs_csv_get_cells", json!({ "coordinates": coords }), journal)?;
+            let batch: Vec<String> = serde_json::from_value(reply["values"].clone())
+                .map_err(|_| coded("csv_history_read_failed: The current cell values could not be read."))?;
+            if batch.len() != group.len() {
+                return Err(coded("csv_history_read_failed: The current cell values could not be read."));
+            }
+            values.extend(batch);
+        }
+        Ok(values)
+    }
+
+    fn edit(&self, edits: &[(u64, u64, String)], grow: (u64, u64)) -> R {
+        let previous = self.journal_for_edit()?;
+        let mut journal = match &previous {
+            Some(journal) => journal.clone(),
+            None => Journal { base: self.stamp()?, ..Default::default() },
         };
-        let mut journal = previous.clone().unwrap_or(Journal { base: stamp, ..Default::default() });
+        let edits: Vec<_> = edits.iter().map(|(row, col, value)| ((*row, *col), value.clone()))
+            .collect::<BTreeMap<_, _>>().into_iter().map(|((row, col), value)| (row, col, value)).collect();
+        let before = self.raw_cells(&edits, previous.as_ref())?;
+        let changes: Vec<_> = edits.into_iter().zip(before)
+            .filter(|((_, _, after), before)| after != before).collect();
+        if changes.is_empty() {
+            return Ok(Value::Null);
+        }
+        let entry = CellHistoryEntry {
+            before: changes.iter().map(|((row, col, _), value)| (*row, *col, value.clone())).collect(),
+            after: changes.into_iter().map(|(edit, _)| edit).collect(),
+        };
+        let mut cursor = self.history_cursor(&journal)?;
+        let id = rp_applet_guest::uuid_v4();
+        let entry_json = serde_json::to_string(&entry).map_err(|err| MethodError::new(err.to_string()))?;
+        self.kv_set_big(&self.history_entry_key(&id), &entry_json)?;
+        let mut obsolete = std::mem::take(&mut cursor.redo);
+        cursor.undo.push(id.clone());
+        if cursor.undo.len() > HISTORY_LIMIT {
+            obsolete.push(cursor.undo.remove(0));
+        }
+        journal.history = Some(cursor);
+        let base = journal.base.clone();
+        if let Err(error) = self.publish_edits(previous.as_ref(), journal, &entry.after, grow) {
+            // The new journal might have been published before a worker or
+            // transport failure. Only delete the frame if the header can be
+            // read and does not reference it.
+            if let Ok(Ok(header)) = self.journal() {
+                let referenced = header.and_then(|journal| journal.history)
+                    .is_some_and(|history| history.contains(&id));
+                if !referenced {
+                    let _ = self.kv_delete_big(&self.history_entry_key(&id));
+                }
+            }
+            return Err(error);
+        }
+        let saved = self.saved_history(&base).unwrap_or_default();
+        for id in obsolete.iter().filter(|id| !saved.contains(id)) {
+            let _ = self.kv_delete_big(&self.history_entry_key(id));
+        }
+        Ok(Value::Null)
+    }
+
+    fn move_history(&self, redo: bool) -> R {
+        let previous = self.journal_for_edit()?;
+        let mut journal = match &previous {
+            Some(journal) => journal.clone(),
+            None => Journal { base: self.stamp()?, ..Default::default() },
+        };
+        let mut cursor = self.history_cursor(&journal)?;
+        let origin = if redo { &mut cursor.redo } else { &mut cursor.undo };
+        let Some(id) = origin.pop() else { return Ok(Value::Bool(false)) };
+        let entry: CellHistoryEntry = self.kv_get_big(&self.history_entry_key(&id))?
+            .and_then(|text| serde_json::from_str(&text).ok())
+            .ok_or_else(|| coded("csv_history_unavailable: The history entry could not be read."))?;
+        let (compare, apply) = if redo { (&entry.before, &entry.after) } else { (&entry.after, &entry.before) };
+        let actual = self.raw_cells(compare, previous.as_ref())?;
+        if actual.iter().zip(compare).any(|(value, (_, _, expected))| value != expected) {
+            return Err(coded(CHANGED_ON_DISK));
+        }
+        let target = if redo { &mut cursor.undo } else { &mut cursor.redo };
+        target.push(id);
+        journal.history = Some(cursor);
+        self.publish_edits(previous.as_ref(), journal, apply, (0, 0))?;
+        Ok(Value::Bool(true))
+    }
+
+    /// Publish the new journal and its history together, then refresh the
+    /// worker's derived overlay. `edits`: `(row, col, value)`.
+    fn publish_edits(&self, previous: Option<&Journal>, mut journal: Journal, edits: &[(u64, u64, String)], grow: (u64, u64)) -> R {
+        if self.stamp()? != journal.base {
+            return Err(coded(CHANGED_ON_DISK));
+        }
         journal.version += 1;
+        journal.save_sha = None;
         journal.updated_at = now_ms();
         journal.row_count = journal.row_count.max(grow.0);
         journal.col_count = journal.col_count.max(grow.1);
@@ -759,7 +933,7 @@ impl<'a> CsvSheet<'a> {
             let _ = self.kv_delete(&key);
         }
         let wire: Vec<Value> = edits.iter().map(|(r, c, v)| json!([r, c, v])).collect();
-        let base_version = previous.as_ref().map(Journal::version_text).unwrap_or_default();
+        let base_version = previous.map(Journal::version_text).unwrap_or_default();
         let reply = self.worker_raw(
             "docs_csv_set",
             json!({ "journalVersion": base_version, "baseVersion": base_version, "version": journal.version_text(), "edits": wire, "rowCount": grow.0, "colCount": grow.1 }),
@@ -775,13 +949,14 @@ impl<'a> CsvSheet<'a> {
     /// Write the patched file, then clear the journal.
     fn save(&self) -> R {
         let stamp = self.stamp()?;
-        let journal = match self.usable_journal(&stamp)? {
+        let mut journal = match self.usable_journal(&stamp)? {
             JournalState::Ready(journal) => journal,
             JournalState::Pending(_) => return Err(coded(CHANGED_ON_DISK)),
             JournalState::None | JournalState::Corrupt => return Ok(json!({ "result": null, "csvChanged": false })),
         };
         // The saved file's hash only when a layout will record it.
-        let want_sha = self.kv_get_big(&self.layout_key())?.is_some();
+        let want_history_sha = journal.history.as_ref().is_some_and(|history| !history.is_empty());
+        let want_sha = want_history_sha || self.kv_get_big(&self.layout_key())?.is_some();
         let first = self.worker("docs_csv_save_chunk", json!({ "offset": 0, "wantSha": want_sha }), Some(&journal))?;
         let mut csv_sha = first["sha256"].as_str().map(str::to_owned);
         if first["done"] == true {
@@ -789,6 +964,10 @@ impl<'a> CsvSheet<'a> {
             // temporary file in the same folder, fsync, rename).
             if self.stamp()? != stamp {
                 return Err(coded(CHANGED_ON_DISK));
+            }
+            if want_history_sha {
+                journal.save_sha = csv_sha.clone();
+                self.kv_set(&self.key(), &journal.to_json())?;
             }
             self.root.call("writeText", &self.rel, json!({ "content": first["text"].as_str().unwrap_or_default(), "overwrite": true }))?;
         } else {
@@ -813,6 +992,10 @@ impl<'a> CsvSheet<'a> {
                 if self.stamp()? != stamp {
                     return Err(coded(CHANGED_ON_DISK));
                 }
+                if want_history_sha {
+                    journal.save_sha = csv_sha.clone();
+                    self.kv_set(&self.key(), &journal.to_json())?;
+                }
                 self.ctx.op("localFs.commitWrite", json!({ "sessionId": session, "bindingRef": self.binding }))?;
                 Ok(())
             })();
@@ -823,6 +1006,9 @@ impl<'a> CsvSheet<'a> {
         }
         // Committed: the file holds the edits. A crash before this clear is
         // reconciled on the next open (`usable_journal`).
+        if journal.history.is_some() {
+            self.finish_saved_history(&self.stamp()?, &journal)?;
+        }
         self.clear_journal(&journal)?;
         Ok(json!({ "result": null, "csvChanged": true, "csvSha256": csv_sha }))
     }
@@ -912,6 +1098,8 @@ impl<'a> CsvSheet<'a> {
             ("discard", JournalState::Ready(journal) | JournalState::Pending(journal)) => self.clear_journal(&journal)?,
             ("apply", JournalState::Pending(mut journal)) => {
                 journal.base = stamp;
+                journal.history = None;
+                journal.save_sha = None;
                 journal.version += 1;
                 self.kv_set(&self.key(), &journal.to_json())?;
                 self.save()?;
@@ -1027,7 +1215,15 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
                 let cols = edits.iter().map(|e| e.1 + 1).max().unwrap_or(0);
                 sheet.edit(&edits, (rows, cols))?
             }
-            "cmd_sheet_resize_grid" => sheet.edit(&[], (u64_arg(&args, "rowCount")?, u64_arg(&args, "colCount")?))?,
+            "cmd_sheet_resize_grid" => {
+                let previous = sheet.journal_for_edit()?;
+                let journal = match &previous {
+                    Some(journal) => journal.clone(),
+                    None => Journal { base: sheet.stamp()?, ..Default::default() },
+                };
+                sheet.publish_edits(previous.as_ref(), journal, &[], (u64_arg(&args, "rowCount")?, u64_arg(&args, "colCount")?))?
+            }
+            "cmd_sheet_undo" | "cmd_sheet_redo" => sheet.move_history(command == "cmd_sheet_redo")?,
             "cmd_sheet_flush" => {
                 // Cells and layout are separate files, each written atomically.
                 let cells = sheet.save()?;
@@ -1076,8 +1272,11 @@ mod tests {
         stat_unavailable: bool,
         /// The worker's answer to `docs_csv_check_journal`.
         matches: bool,
+        disk_sha: Option<String>,
         /// Worker overlay version, to answer `needJournal`.
         worker_version: String,
+        worker_cells: BTreeMap<(u64, u64), String>,
+        disk_cells: BTreeMap<(u64, u64), String>,
         appended: String,
         project: String,
         /// Docs-root files besides the CSV (layout files), by relative path.
@@ -1178,11 +1377,18 @@ mod tests {
                     let result = match command {
                         "docs_csv_load_journal" => {
                             w.worker_version = args["journal"]["version"].as_str().unwrap().into();
+                            w.worker_cells.clear();
+                            for item in args["journal"]["edits"].as_array().unwrap() {
+                                w.worker_cells.insert((item[0].as_u64().unwrap(), item[1].as_u64().unwrap()), item[2].as_str().unwrap().into());
+                            }
                             json!({ "ok": true })
                         }
                         "docs_csv_set" if args["baseVersion"].as_str() != Some(w.worker_version.as_str()) => json!({ "needJournal": true }),
                         "docs_csv_set" => {
                             w.worker_version = args["version"].as_str().unwrap().into();
+                            for item in args["edits"].as_array().unwrap() {
+                                w.worker_cells.insert((item[0].as_u64().unwrap(), item[1].as_u64().unwrap()), item[2].as_str().unwrap().into());
+                            }
                             json!({ "ok": true })
                         }
                         "docs_csv_layout_import" => {
@@ -1190,7 +1396,14 @@ mod tests {
                             json!({ "version": 1, "colWidths": { "1": 140 }, "rowHeights": {}, "cellStyles": { "0:2": { "bold": true } }, "views": [], "columns": [] })
                         }
                         _ if wanted != w.worker_version => json!({ "needJournal": true }),
-                        "docs_csv_rows" => json!({ "rowCount": 3, "colCount": 2, "rows": [], "readOnly": false, "sha256": "shaNow" }),
+                        "docs_csv_get_cells" => {
+                            let values: Vec<_> = args["coordinates"].as_array().unwrap().iter().map(|item| {
+                                let key = (item[0].as_u64().unwrap(), item[1].as_u64().unwrap());
+                                w.worker_cells.get(&key).or_else(|| w.disk_cells.get(&key)).cloned().unwrap_or_default()
+                            }).collect();
+                            json!({ "values": values })
+                        }
+                        "docs_csv_rows" => json!({ "rowCount": 3, "colCount": 2, "rows": [], "readOnly": false, "sha256": w.disk_sha.as_deref().unwrap_or("shaNow") }),
                         "docs_csv_check_journal" => json!({ "matches": w.matches }),
                         "docs_csv_save_chunk" if args["offset"] == 0 && w.small => json!({ "text": "a,b\n1,2\n", "next": 8, "done": true, "sha256": "shaSmall" }),
                         "docs_csv_save_chunk" if args["offset"] == 0 => json!({ "text": "a,b\n", "next": 4, "done": false }),
@@ -1276,6 +1489,82 @@ mod tests {
         assert_eq!(header.block_revisions[&0], 2);
         assert!(!w.kv.contains_key("csvj:Budget.csv:0:v1"));
         assert!(w.kv["csvj:Budget.csv:0:v2"].contains("replacement"));
+    }
+
+    #[test]
+    fn undo_and_redo_cover_a_batch_before_and_after_save() {
+        let world = world(&["10:1"]);
+        let original = BTreeMap::from([((2, 1), "=A3+1".to_owned()), ((250, 0), "keep".to_owned())]);
+        world.borrow_mut().disk_cells = original.clone();
+        let changed = BTreeMap::from([((2, 1), "new".to_owned()), ((250, 0), "".to_owned())]);
+        let edits = json!({"edits": [
+            {"row": 2, "col": 1, "value": "new"},
+            {"row": 250, "col": 0, "value": ""},
+        ]});
+        call("cmd_sheet_set_cells_batch", edits).unwrap();
+        assert_eq!(world.borrow().worker_cells, changed);
+        assert_eq!(call("cmd_sheet_undo", json!({})).unwrap()["result"], true);
+        assert_eq!(world.borrow().worker_cells, original);
+        assert_eq!(call("cmd_sheet_redo", json!({})).unwrap()["result"], true);
+        assert_eq!(world.borrow().worker_cells, changed);
+
+        call("cmd_sheet_flush", json!({})).unwrap();
+        {
+            let mut w = world.borrow_mut();
+            assert!(!w.kv.contains_key("csvj:Budget.csv"));
+            assert!(w.kv.contains_key("csvh:Budget.csv"));
+            w.disk_cells = changed;
+            w.worker_version.clear();
+            w.worker_cells.clear();
+        }
+        assert_eq!(call("cmd_sheet_undo", json!({})).unwrap()["result"], true);
+        assert_eq!(world.borrow().worker_cells, original);
+        call("cmd_sheet_set_cell", json!({"row": 2, "col": 1, "value": "different"})).unwrap();
+        assert_eq!(call("cmd_sheet_redo", json!({})).unwrap()["result"], false);
+    }
+
+    #[test]
+    fn an_interrupted_save_recovers_the_history_of_its_committed_bytes() {
+        let world = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "row": 2, "col": 1, "value": "new" })).unwrap();
+        {
+            let mut w = world.borrow_mut();
+            w.stamps = vec!["10:1".into(), "10:1".into(), "8:2".into()];
+            w.stat_calls = 0;
+            w.failed_set = Some("csvh:Budget.csv".into());
+        }
+        assert_eq!(call("cmd_sheet_flush", json!({})).unwrap_err().message, "journal write failed");
+        {
+            let mut w = world.borrow_mut();
+            assert!(w.ops.iter().any(|o| o == "localFs.commitWrite"));
+            assert_eq!(Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap().save_sha.as_deref(), Some("shaBig"));
+            w.failed_set = None;
+            w.matches = true;
+            w.disk_sha = Some("shaBig".into());
+            w.disk_cells.insert((2, 1), "new".into());
+            w.worker_version.clear();
+            w.worker_cells.clear();
+        }
+        call("cmd_sheet_get_rows", json!({ "from": 0 })).unwrap();
+        assert!(!world.borrow().kv.contains_key("csvj:Budget.csv"));
+        assert_eq!(call("cmd_sheet_undo", json!({})).unwrap()["result"], true);
+        assert_eq!(world.borrow().worker_cells[&(2, 1)], "");
+    }
+
+    #[test]
+    fn outside_changes_prevent_undo_of_a_saved_edit() {
+        let world = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "row": 2, "col": 1, "value": "new" })).unwrap();
+        call("cmd_sheet_flush", json!({})).unwrap();
+        {
+            let mut w = world.borrow_mut();
+            w.stamps = vec!["12:2".into()];
+            w.disk_cells.insert((2, 1), "outside".into());
+            w.worker_version.clear();
+            w.worker_cells.clear();
+        }
+        assert_eq!(call("cmd_sheet_undo", json!({})).unwrap()["result"], false);
+        assert!(!world.borrow().kv.contains_key("csvj:Budget.csv"));
     }
 
     #[test]
@@ -1401,7 +1690,7 @@ mod tests {
         w.borrow_mut().project = "/other".into();
         assert!(call("cmd_sheet_get_rows", json!({ "from": 0 })).unwrap_err().message.starts_with("outside_project"));
         w.borrow_mut().project = "/p".into();
-        assert!(call("cmd_sheet_undo", json!({})).unwrap_err().message.starts_with("not_available: undo"));
+        assert_eq!(call("cmd_sheet_undo", json!({})).unwrap()["result"], false);
         assert_eq!(call("cmd_sheet_get_capabilities", json!({})).unwrap()["result"]["cellStyles"], false);
     }
 
