@@ -239,13 +239,18 @@ impl<'a> CsvSheet<'a> {
 
     fn file_stamp(&self, path: &str) -> Result<String, MethodError> {
         let stat = self.root.call("stat", path, json!({}))?;
-        Ok(format!("{}:{}", stat["size"].as_u64().unwrap_or(0), stat["modifiedAt"].as_u64().unwrap_or(0)))
+        Ok(Self::metadata_stamp(&stat))
     }
 
-    fn watch_stamp(&self) -> Result<String, MethodError> {
-        let layout = self.layout_rel();
-        let layout_stamp = if self.root.exists(&layout)? { self.file_stamp(&layout)? } else { String::new() };
-        Ok(format!("{}|{layout_stamp}", self.stamp()?))
+    fn metadata_stamp(stat: &Value) -> String {
+        format!("{}:{}", stat["size"].as_u64().unwrap_or(0), stat["modifiedAt"].as_u64().unwrap_or(0))
+    }
+
+    fn watch_stamp(&self) -> Result<Option<String>, MethodError> {
+        let Some(stat) = self.root.stat_if_present(&self.rel)? else { return Ok(None) };
+        let layout_stamp = self.root.stat_if_present(&self.layout_rel())?
+            .as_ref().map(Self::metadata_stamp).unwrap_or_default();
+        Ok(Some(format!("{}|{layout_stamp}", Self::metadata_stamp(&stat))))
     }
 
     fn worker_raw(&self, command: &str, mut args: Value) -> R {
@@ -673,7 +678,8 @@ impl<'a> CsvSheet<'a> {
         let now = now_ms();
         let rows = grid["rowCount"].as_u64().unwrap_or(0);
         let cols = grid["colCount"].as_u64().unwrap_or(0);
-        self.kv_set(&format!("csvseen:{}", self.rel), &json!(self.watch_stamp()?))?;
+        let stamp = self.watch_stamp()?.ok_or_else(|| MethodError::coded("resource_file_unavailable", "The CSV file is unavailable"))?;
+        self.kv_set(&format!("csvseen:{}", self.rel), &json!(stamp))?;
         Ok(json!({
             "meta": { "title": self.title, "schemaVersion": 1, "createdAt": now, "updatedAt": now },
             "sheets": [self.sheet_row(rows, cols)],
@@ -785,7 +791,15 @@ impl<'a> CsvSheet<'a> {
     fn watch(&self) -> R {
         let stamp = self.watch_stamp()?;
         let seen_key = format!("csvseen:{}", self.rel);
-        if self.kv_get(&seen_key)?.and_then(|text| serde_json::from_str::<String>(&text).ok()).as_deref() != Some(stamp.as_str()) {
+        let seen = self.kv_get(&seen_key)?;
+        let Some(stamp) = stamp else {
+            // Force a refresh when the file returns, even if its metadata is unchanged.
+            if seen.is_some() {
+                self.kv_delete(&seen_key)?;
+            }
+            return Ok(json!({ "mode": "poll", "fileMissing": true }));
+        };
+        if seen.and_then(|text| serde_json::from_str::<String>(&text).ok()).as_deref() != Some(stamp.as_str()) {
             self.ctx.op(
                 "eventEmit",
                 json!({ "name": "@rightplace/docs.sheetChanged", "payload": { "resourceId": self.resource, "path": self.rel }, "bindingRef": self.binding }),
@@ -1006,7 +1020,7 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use rp_applet_guest::testing::set_op_handler;
+    use rp_applet_guest::testing::set_op_handler_with_details;
     use std::cell::RefCell;
     use std::collections::HashMap;
     use std::rc::Rc;
@@ -1018,6 +1032,8 @@ mod tests {
         /// Stamps `stat` answers in turn (the last repeats).
         stamps: Vec<String>,
         stat_calls: usize,
+        csv_missing: bool,
+        stat_unavailable: bool,
         /// The worker's answer to `docs_csv_check_journal`.
         matches: bool,
         /// Worker overlay version, to answer `needJournal`.
@@ -1037,7 +1053,7 @@ mod tests {
     fn world(stamps: &[&str]) -> Rc<RefCell<World>> {
         let world = Rc::new(RefCell::new(World { stamps: stamps.iter().map(|s| s.to_string()).collect(), project: "/p".into(), ..Default::default() }));
         let w = world.clone();
-        set_op_handler(move |name, params| {
+        set_op_handler_with_details(move |name, params| {
             let mut w = w.borrow_mut();
             let label = match name {
                 "nativeJobs.start" => format!("job:{}", params["payload"]["command"].as_str().unwrap_or("")),
@@ -1054,6 +1070,12 @@ mod tests {
                 "resources.get" => Ok(json!({ "id": "r1", "projectId": "p1" })),
                 "core.invoke" => Ok(json!({ "id": "p1", "folderPath": w.project })),
                 "localFs.resourceRoot.stat" => {
+                    if w.stat_unavailable {
+                        return Err(("failed".into(), "metadata unavailable".into(), Some(json!({ "kind": "native-capability", "code": "permission_denied" }))));
+                    }
+                    if (path == "Budget.csv" && w.csv_missing) || (path != "Budget.csv" && !w.files.contains_key(path)) {
+                        return Err(("failed".into(), "resource root entry is unavailable".into(), Some(json!({ "kind": "native-capability", "code": "not_found" }))));
+                    }
                     let i = w.stat_calls.min(w.stamps.len() - 1);
                     w.stat_calls += 1;
                     let (size, mtime) = w.stamps[i].split_once(':').unwrap();
@@ -1079,8 +1101,8 @@ mod tests {
                     let content = params["content"].as_str().unwrap().to_owned();
                     let current = w.files.get(path).cloned();
                     match (params["expectedSha256"].as_str(), &current, params["overwrite"] == true) {
-                        (Some(sha), Some(text), _) if sha256_hex(text) != sha => return Err(("conflict".into(), "sha mismatch".into())),
-                        (None, Some(_), false) => return Err(("exists".into(), "file exists".into())),
+                        (Some(sha), Some(text), _) if sha256_hex(text) != sha => return Err(("conflict".into(), "sha mismatch".into(), None)),
+                        (None, Some(_), false) => return Err(("exists".into(), "file exists".into(), None)),
                         _ => {}
                     }
                     w.files.insert(path.to_owned(), content);
@@ -1132,7 +1154,7 @@ mod tests {
                     };
                     Ok(json!({ "state": "succeeded", "result": result }))
                 }
-                other => Err(("unsupported".into(), other.to_owned())),
+                other => Err(("unsupported".into(), other.to_owned(), None)),
             }
         });
         world
@@ -1162,6 +1184,30 @@ mod tests {
         assert!(w.ops.iter().any(|o| o == "job:docs_csv_load_journal"));
         assert_eq!(w.worker_version, "2");
         assert_eq!(Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap().blocks, vec![0, 2]);
+    }
+
+    #[test]
+    fn watch_retries_after_a_missing_file_without_dropping_its_edits() {
+        let w = world(&["10:1"]);
+        call("cmd_sheet_watch_start", json!({})).unwrap();
+        call("cmd_sheet_set_cell", json!({ "col": 1, "row": 2, "value": "pending" })).unwrap();
+        let journal = w.borrow().kv["csvj:Budget.csv"].clone();
+        w.borrow_mut().csv_missing = true;
+        for _ in 0..2 {
+            assert_eq!(call("cmd_sheet_watch_start", json!({})).unwrap()["result"],
+                       json!({ "mode": "poll", "fileMissing": true }));
+        }
+        assert_eq!(w.borrow().kv["csvj:Budget.csv"], journal);
+        assert!(!w.borrow().kv.contains_key("csvseen:Budget.csv"));
+
+        w.borrow_mut().ops.clear();
+        w.borrow_mut().csv_missing = false;
+        assert_eq!(call("cmd_sheet_watch_start", json!({})).unwrap()["result"], json!({ "mode": "poll" }));
+        assert!(w.borrow().ops.iter().any(|op| op == "eventEmit"));
+        assert_eq!(w.borrow().kv["csvj:Budget.csv"], journal);
+
+        w.borrow_mut().stat_unavailable = true;
+        assert_eq!(call("cmd_sheet_watch_start", json!({})).unwrap_err().message, "metadata unavailable");
     }
 
     #[test]

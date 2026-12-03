@@ -32,6 +32,15 @@ impl<'a> Root<'a> {
         Ok(self.ctx.op(&format!("localFs.resourceRoot.{operation}"), params)?)
     }
 
+    /// Root metadata, with an absent entry distinguished from a failed operation.
+    pub fn stat_if_present(&self, path: &str) -> Result<Option<Value>, MethodError> {
+        match self.ctx.op("localFs.resourceRoot.stat", json!({ "rootGrantId": self.grant, "path": path })) {
+            Ok(stat) => Ok(Some(stat)),
+            Err(error) if error.owner_code() == Some("not_found") => Ok(None),
+            Err(error) => Err(error.into()),
+        }
+    }
+
     /// `root.listEntries(path, options)`: `{name, isDir}` for files and directories.
     pub fn list_entries(&self, path: &str, options: Value) -> Result<Vec<(String, bool)>, MethodError> {
         let entries = self.call("listEntries", path, json!({ "options": options }))?;
