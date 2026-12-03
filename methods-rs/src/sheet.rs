@@ -34,6 +34,8 @@ use crate::shared::invoke;
 #[path = "sheet_structure.rs"]
 mod structure;
 use structure::StructuralEdit;
+#[path = "sheet_columns.rs"]
+mod columns;
 
 /// The single sheet of a CSV file.
 const SHEET_ID: &str = "csv";
@@ -958,6 +960,7 @@ impl<'a> CsvSheet<'a> {
             "firstSheetId": SHEET_ID,
             "grid": grid,
             "views": layout.as_ref().map(ui_views).unwrap_or_else(|| json!([])),
+            "columns": layout.as_ref().map(columns::columns).unwrap_or_else(|| json!([])),
             "formatting": layout.is_some(),
         }))
     }
@@ -1459,7 +1462,8 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
             "cmd_sheet_get_grid" => sheet.grid()?,
             "cmd_sheet_get_rows" => sheet.window(u64_arg(&args, "from")?, args["count"].as_u64().unwrap_or(FIRST_WINDOW as u64))?,
             "cmd_sheet_get_views" => sheet.views()?,
-            "cmd_sheet_get_columns" => json!([]),
+            "cmd_sheet_get_columns" => sheet.layout()?.as_ref().map(|(layout, _)| columns::columns(layout)).unwrap_or_else(|| json!([])),
+            "cmd_sheet_configure_column" => return sheet.change_column_configuration(&args),
             "cmd_sheet_set_cells_style_batch" => sheet.set_styles(&args)?,
             "cmd_sheet_set_col_width" => sheet.set_col_width(&args)?,
             "cmd_sheet_save_view" => sheet.save_view(&args)?,
@@ -1537,6 +1541,7 @@ mod tests {
         fail_before_csv_write: bool,
         fail_after_csv_write: bool,
         csv_write_attempts: usize,
+        conflict_next_layout: bool,
         fail_append: bool,
         structural_stream: bool,
     }
@@ -1723,6 +1728,10 @@ mod tests {
                 "localFs.resourceRoot.readText" => Ok(json!(w.files.get(path).cloned().unwrap_or_else(|| "a,b\n".into()))),
                 "localFs.resourceRoot.writeText" => {
                     let content = params["content"].as_str().unwrap().to_owned();
+                    if path == "Budget.csv.layout.json" && w.conflict_next_layout {
+                        w.conflict_next_layout = false;
+                        w.files.insert(path.into(), json!({ "version": 1, "colWidths": { "0": 173 } }).to_string());
+                    }
                     let current = w.files.get(path).cloned();
                     if path == "Budget.csv" {
                         w.csv_write_attempts += 1;
@@ -1841,6 +1850,68 @@ mod tests {
 
     fn call(command: &str, args: Value) -> R {
         run_sheet_command(&ctx(), json!({ "path": "/p/rightplace/docs/r1/Budget.csv", "basePath": "/p/rightplace/docs/r1", "command": command, "args": args }))
+    }
+
+    #[test]
+    fn configured_columns_persist_without_rewriting_csv_values() {
+        let w = world(&["23:1"]);
+        let source = "007,pending\r\n12,ready\r\n";
+        w.borrow_mut().files.insert("Budget.csv".into(), source.into());
+
+        let first = call("cmd_sheet_configure_column", json!({
+            "col": 1, "patch": {
+                "name": " Status ",
+                "type": "singleSelect",
+                "options": { "choices": [{ "id": "r", "label": "Ready" }] },
+            },
+        })).unwrap();
+        assert_eq!(first["csvChanged"], true);
+        assert_eq!(first["result"]["column"]["name"], "Status");
+        assert_eq!(first["result"]["column"]["options"]["choices"][0]["label"], "Ready");
+        let id = first["result"]["column"]["id"].clone();
+        let init = call("cmd_sheet_init", json!({})).unwrap();
+        assert_eq!(init["result"]["columns"], json!([first["result"]["column"]]));
+
+        let update = call("cmd_sheet_configure_column", json!({
+            "col": 1, "patch": { "type": "longText" },
+        })).unwrap();
+        assert_eq!(update["result"]["column"]["id"], id);
+        assert_eq!(update["result"]["column"]["options"], json!({}));
+        let same = call("cmd_sheet_configure_column", json!({
+            "col": 1, "patch": { "type": "longText" },
+        })).unwrap();
+        assert_eq!(same["csvChanged"], false);
+        call("cmd_sheet_configure_column", json!({ "col": 1, "patch": null })).unwrap();
+        assert_eq!(call("cmd_sheet_get_columns", json!({})).unwrap()["result"], json!([]));
+        let w = w.borrow();
+        assert_eq!(w.files["Budget.csv"], source);
+        assert_eq!(w.csv_write_attempts, 0);
+        assert!(!w.kv.contains_key("csvj:Budget.csv"));
+    }
+
+    #[test]
+    fn a_layout_conflict_does_not_acknowledge_a_retried_column_save() {
+        let w = world(&["23:1"]);
+        let source = "alpha,beta\r\n";
+        let original = empty_layout().to_string();
+        {
+            let mut world = w.borrow_mut();
+            world.files.insert("Budget.csv".into(), source.into());
+            world.files.insert("Budget.csv.layout.json".into(), original.clone());
+            world.conflict_next_layout = true;
+        }
+        let args = json!({ "col": 0, "patch": { "name": "Status", "type": "text" } });
+        assert!(call("cmd_sheet_configure_column", args.clone()).is_err());
+        let changed = w.borrow().files["Budget.csv.layout.json"].clone();
+        assert_ne!(changed, original);
+        assert!(call("cmd_sheet_configure_column", args.clone()).is_err());
+        {
+            let mut world = w.borrow_mut();
+            assert_eq!(world.files["Budget.csv.layout.json"], changed);
+            world.files.insert("Budget.csv.layout.json".into(), original);
+        }
+        assert_eq!(call("cmd_sheet_configure_column", args).unwrap()["csvChanged"], true);
+        assert_eq!(w.borrow().files["Budget.csv"], source);
     }
 
     #[test]
