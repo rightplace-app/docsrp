@@ -24,6 +24,7 @@
 
 use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Map, Value};
+use std::collections::BTreeMap;
 
 use crate::lock::with_lock;
 use crate::root::{bind, root_relative, text, Root, R};
@@ -170,6 +171,9 @@ struct Journal {
     row_count: u64,
     col_count: u64,
     blocks: Vec<u64>,
+    /// Each edited block is staged at its new revision before publishing the
+    /// header. Missing revisions refer to the original unversioned block keys.
+    block_revisions: BTreeMap<u64, u64>,
     updated_at: i64,
 }
 
@@ -182,12 +186,16 @@ impl Journal {
             row_count: value["rowCount"].as_u64().unwrap_or(0),
             col_count: value["colCount"].as_u64().unwrap_or(0),
             blocks: value["blocks"].as_array()?.iter().filter_map(Value::as_u64).collect(),
+            block_revisions: match value.get("blockRevisions") {
+                Some(revisions) => serde_json::from_value(revisions.clone()).ok()?,
+                None => BTreeMap::new(),
+            },
             updated_at: value["updatedAt"].as_i64().unwrap_or(0),
         })
     }
 
     fn to_json(&self) -> Value {
-        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "updatedAt": self.updated_at })
+        json!({ "base": self.base, "version": self.version, "rowCount": self.row_count, "colCount": self.col_count, "blocks": self.blocks, "blockRevisions": self.block_revisions, "updatedAt": self.updated_at })
     }
 
     fn version_text(&self) -> String {
@@ -305,8 +313,15 @@ impl<'a> CsvSheet<'a> {
         format!("csvj:{}", self.rel)
     }
 
-    fn block_key(&self, block: u64) -> String {
-        format!("csvj:{}:{block}", self.rel)
+    fn block_key(&self, block: u64, revision: Option<u64>) -> String {
+        match revision {
+            Some(revision) => format!("csvj:{}:{block}:v{revision}", self.rel),
+            None => format!("csvj:{}:{block}", self.rel),
+        }
+    }
+
+    fn journal_block_key(&self, journal: &Journal, block: u64) -> String {
+        self.block_key(block, journal.block_revisions.get(&block).copied())
     }
 
     fn kv_get(&self, key: &str) -> Result<Option<String>, MethodError> {
@@ -373,19 +388,21 @@ impl<'a> CsvSheet<'a> {
         })
     }
 
-    fn block(&self, block: u64) -> Result<Map<String, Value>, MethodError> {
-        Ok(self
-            .kv_get(&self.block_key(block))?
+    fn block(&self, journal: &Journal, block: u64) -> Result<Map<String, Value>, MethodError> {
+        if !journal.blocks.contains(&block) {
+            return Ok(Map::new());
+        }
+        self.kv_get(&self.journal_block_key(journal, block))?
             .and_then(|text| serde_json::from_str::<Value>(&text).ok())
             .and_then(|value| value.get("cells").and_then(Value::as_object).cloned())
-            .unwrap_or_default())
+            .ok_or_else(|| coded("csv_journal_incomplete: The saved edit journal is incomplete."))
     }
 
     /// `[[row, col, value]]` of every journal cell.
     fn journal_edits(&self, journal: &Journal) -> Result<Vec<Value>, MethodError> {
         let mut edits = Vec::new();
         for block in &journal.blocks {
-            for (key, value) in self.block(*block)? {
+            for (key, value) in self.block(journal, *block)? {
                 let mut parts = key.split(':');
                 let (Some(row), Some(col)) = (parts.next().and_then(|r| r.parse::<u64>().ok()), parts.next().and_then(|c| c.parse::<u64>().ok())) else { continue };
                 edits.push(json!([row, col, value.as_str().unwrap_or_default()]));
@@ -395,10 +412,12 @@ impl<'a> CsvSheet<'a> {
     }
 
     fn clear_journal(&self, journal: &Journal) -> Result<(), MethodError> {
+        // Stop publishing the journal before removing its immutable blocks.
+        self.kv_delete(&self.key())?;
         for block in &journal.blocks {
-            self.kv_delete(&self.block_key(*block))?;
+            let _ = self.kv_delete(&self.journal_block_key(journal, *block));
         }
-        self.kv_delete(&self.key())
+        Ok(())
     }
 
     /// Keep an unreadable journal aside (reported, never applied).
@@ -703,21 +722,42 @@ impl<'a> CsvSheet<'a> {
         journal.updated_at = now_ms();
         journal.row_count = journal.row_count.max(grow.0);
         journal.col_count = journal.col_count.max(grow.1);
-        let mut by_block: std::collections::BTreeMap<u64, Vec<&(u64, u64, String)>> = Default::default();
+        let mut by_block: BTreeMap<u64, Vec<&(u64, u64, String)>> = BTreeMap::new();
         for edit in edits {
             by_block.entry(edit.0 / BLOCK_ROWS as u64).or_default().push(edit);
         }
-        for (block, cells) in by_block {
-            let mut stored = self.block(block)?;
-            for (row, col, value) in cells {
-                stored.insert(format!("{row}:{col}"), json!(value));
+        let mut staged = Vec::new();
+        let mut replaced = Vec::new();
+        let stage_blocks = (|| -> Result<(), MethodError> {
+            for (block, cells) in by_block {
+                let mut stored = self.block(&journal, block)?;
+                for (row, col, value) in cells {
+                    stored.insert(format!("{row}:{col}"), json!(value));
+                }
+                if journal.blocks.contains(&block) {
+                    replaced.push(self.journal_block_key(&journal, block));
+                } else {
+                    journal.blocks.push(block);
+                }
+                let key = self.block_key(block, Some(journal.version));
+                staged.push(key.clone());
+                self.kv_set(&key, &json!({ "cells": stored }))?;
+                journal.block_revisions.insert(block, journal.version);
             }
-            self.kv_set(&self.block_key(block), &json!({ "cells": stored }))?;
-            if !journal.blocks.contains(&block) {
-                journal.blocks.push(block);
+            Ok(())
+        })();
+        if let Err(error) = stage_blocks {
+            for key in staged {
+                let _ = self.kv_delete(&key);
             }
+            return Err(error);
         }
+        // The header is the commit point. If its reply fails, keep both sets
+        // of blocks so whichever header was committed still has its data.
         self.kv_set(&self.key(), &journal.to_json())?;
+        for key in replaced {
+            let _ = self.kv_delete(&key);
+        }
         let wire: Vec<Value> = edits.iter().map(|(r, c, v)| json!([r, c, v])).collect();
         let base_version = previous.as_ref().map(Journal::version_text).unwrap_or_default();
         let reply = self.worker_raw(
@@ -1044,6 +1084,7 @@ mod tests {
         files: HashMap<String, String>,
         /// The patched CSV fits one save chunk.
         small: bool,
+        failed_set: Option<String>,
     }
 
     fn ctx() -> Ctx {
@@ -1084,7 +1125,11 @@ mod tests {
                 "storage.get" => Ok(w.kv.get(params["key"].as_str().unwrap()).map(|v| json!(v)).unwrap_or(Value::Null)),
                 "storage.set" => {
                     assert!(params["value"].as_str().unwrap().len() <= 1_000_000, "storage.set holds at most 1 MB");
-                    w.kv.insert(params["key"].as_str().unwrap().into(), params["value"].as_str().unwrap().into());
+                    let key = params["key"].as_str().unwrap();
+                    if w.failed_set.as_deref() == Some(key) {
+                        return Err(("failed".into(), "journal write failed".into(), None));
+                    }
+                    w.kv.insert(key.into(), params["value"].as_str().unwrap().into());
                     Ok(json!(null))
                 }
                 "storage.delete" => {
@@ -1172,7 +1217,7 @@ mod tests {
             let w = w.borrow();
             let header = Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap();
             assert_eq!((header.base.as_str(), header.version, header.blocks.clone()), ("10:1", 1, vec![0]));
-            assert!(w.kv["csvj:Budget.csv:0"].contains("\"2:1\":\"x\""));
+            assert!(w.kv["csvj:Budget.csv:0:v1"].contains("\"2:1\":\"x\""));
             let set = w.ops.iter().position(|o| o == "job:docs_csv_set").unwrap();
             let journal = w.ops.iter().rposition(|o| o == "storage.set").unwrap();
             assert!(journal < set, "journal written before the worker: {:?}", w.ops);
@@ -1184,6 +1229,53 @@ mod tests {
         assert!(w.ops.iter().any(|o| o == "job:docs_csv_load_journal"));
         assert_eq!(w.worker_version, "2");
         assert_eq!(Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap().blocks, vec![0, 2]);
+    }
+
+    #[test]
+    fn a_failed_batch_preserves_published_blocks_and_reads_legacy_journals() {
+        let world = world(&["10:1"]);
+        let original = {
+            let mut w = world.borrow_mut();
+            w.kv.insert("csvj:Budget.csv".into(), json!({ "base": "10:1", "version": 1, "blocks": [0] }).to_string());
+            w.kv.insert("csvj:Budget.csv:0".into(), json!({ "cells": { "2:1": "original" } }).to_string());
+            w.failed_set = Some("csvj:Budget.csv:2:v2".into());
+            w.kv.clone()
+        };
+        let edits = json!({ "edits": [
+            { "row": 2, "col": 1, "value": "replacement" },
+            { "row": 250, "col": 0, "value": "new" },
+        ]});
+        assert_eq!(call("cmd_sheet_set_cells_batch", edits.clone()).unwrap_err().message, "journal write failed");
+        assert_eq!(world.borrow().kv, original);
+        world.borrow_mut().failed_set = None;
+        call("cmd_sheet_set_cells_batch", edits).unwrap();
+        let w = world.borrow();
+        let header = Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap();
+        assert_eq!(header.block_revisions, BTreeMap::from([(0, 2), (2, 2)]));
+        assert!(!w.kv.contains_key("csvj:Budget.csv:0"));
+        assert_eq!(serde_json::from_str::<Value>(&w.kv["csvj:Budget.csv:0:v2"]).unwrap()["cells"]["2:1"], "replacement");
+    }
+
+    #[test]
+    fn a_failed_header_write_leaves_the_previous_edit_visible() {
+        let world = world(&["10:1"]);
+        call("cmd_sheet_set_cell", json!({ "row": 2, "col": 1, "value": "original" })).unwrap();
+        let original = world.borrow().kv["csvj:Budget.csv"].clone();
+        world.borrow_mut().failed_set = Some("csvj:Budget.csv".into());
+        let change = json!({ "row": 2, "col": 1, "value": "replacement" });
+        assert_eq!(call("cmd_sheet_set_cell", change.clone()).unwrap_err().message, "journal write failed");
+        {
+            let w = world.borrow();
+            assert_eq!(w.kv["csvj:Budget.csv"], original);
+            assert!(w.kv["csvj:Budget.csv:0:v1"].contains("original"), "published block is unchanged");
+        }
+        world.borrow_mut().failed_set = None;
+        call("cmd_sheet_set_cell", change).unwrap();
+        let w = world.borrow();
+        let header = Journal::parse(&w.kv["csvj:Budget.csv"]).unwrap();
+        assert_eq!(header.block_revisions[&0], 2);
+        assert!(!w.kv.contains_key("csvj:Budget.csv:0:v1"));
+        assert!(w.kv["csvj:Budget.csv:0:v2"].contains("replacement"));
     }
 
     #[test]
