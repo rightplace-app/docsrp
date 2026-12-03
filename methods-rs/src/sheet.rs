@@ -645,7 +645,7 @@ impl<'a> CsvSheet<'a> {
     // ── Layout (formatting) ─────────────────────────────────────────────
 
     fn layout_rel(&self) -> String {
-        format!("{}.layout.json", self.rel)
+        crate::csv::json_companion(&self.rel)
     }
 
     fn layout_key(&self) -> String {

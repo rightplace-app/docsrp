@@ -1,5 +1,5 @@
-//! The CSV owns every cell. The optional `<name>.csv.layout.sqlite` is the
-//! Spreadsheet engine's store for what a CSV cannot keep (`sheet.rs`).
+//! CSV layout companions store the formatting that cell data cannot represent.
+//! SQLite is the legacy format. New layouts are JSON.
 use base64::{engine::general_purpose::STANDARD, Engine};
 use rp_applet_guest::MethodError;
 use serde_json::json;
@@ -7,6 +7,8 @@ use serde_json::json;
 use crate::root::Root;
 
 pub fn companion(path: &str) -> String { format!("{path}.layout.sqlite") }
+
+pub fn json_companion(path: &str) -> String { format!("{path}.layout.json") }
 
 pub fn is_layout(data: &str) -> bool {
     // The SQLite signature and application id distinguish Docs layouts from other databases.
