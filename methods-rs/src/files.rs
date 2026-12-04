@@ -154,61 +154,11 @@ pub fn rename(ctx: &Ctx, params: Value) -> R {
     invoke(ctx, "cmd_fs_rename", pick(&params, &["oldPath", "newPath", "basePath"]))
 }
 
-/// The portable form of an imported entry (doc 94 N2), renamed without replacing: a taken name
-/// gets ` (2)`, ` (3)`, … as the sync Mirror numbers it. Returns the final path.
-fn rename_to_portable(ctx: &Ctx, path: &str, base: &str) -> Result<String, MethodError> {
-    let name = crate::file_name::last_component(path);
-    let portable = crate::file_name::portable_name(name);
-    if portable == name {
-        return Ok(path.to_owned());
-    }
-    let parent = &path[..path.len() - name.len()];
-    for n in 1..=1000u32 {
-        let candidate = if n == 1 { portable.clone() } else { crate::file_name::numbered_name(&portable, n) };
-        let target = format!("{parent}{candidate}");
-        match invoke(ctx, "cmd_fs_rename", json!({"oldPath": path, "newPath": target, "basePath": base})) {
-            Ok(_) => return Ok(target),
-            Err(error) if error.message.contains("already exists") => continue,
-            Err(error) => return Err(error),
-        }
-    }
-    Err(MethodError::new("No free portable name was found."))
-}
-
-/// Every created path (a string) renamed to its portable form.
-fn portable_results(ctx: &Ctx, base: &str, results: Value) -> R {
-    let Value::Array(results) = results else { return Ok(results) };
-    let mut out = Vec::with_capacity(results.len());
-    for result in results {
-        match result.as_str() {
-            Some(path) => out.push(json!(rename_to_portable(ctx, path, base)?)),
-            None => out.push(result),
-        }
-    }
-    Ok(Value::Array(out))
-}
-
-/// The portable target name for a CSV moved or copied with its layout (renaming it afterwards
-/// would leave the layout behind): the first free name by the Mirror's numbering.
-fn portable_csv_target(root: &Root, base: &str, dest: &str, name: &str) -> Result<String, MethodError> {
-    let portable = crate::file_name::portable_name(name);
-    for n in 1..=1000u32 {
-        let candidate = if n == 1 { portable.clone() } else { crate::file_name::numbered_name(&portable, n) };
-        let target = absolute(dest, &candidate);
-        if candidate == name || !root.exists(&root_relative(base, &target)?)? {
-            return Ok(target);
-        }
-    }
-    Err(MethodError::new("No free portable name was found."))
-}
-
 fn transfer_files(ctx: &Ctx, params: Value, op: Operation, command: &str) -> R {
     let keys = &["sourcePaths", "destDir", "basePath"];
-    let base = params["basePath"].as_str().unwrap_or_default().to_owned();
     let Some(paths) = params["sourcePaths"].as_array() else { return invoke(ctx, command, pick(&params, keys)); };
     if !paths.iter().any(|p| p.as_str().is_some_and(|s| s.to_ascii_lowercase().ends_with(".csv"))) {
-        let results = invoke(ctx, command, pick(&params, keys))?;
-        return portable_results(ctx, &base, results);
+        return invoke(ctx, command, pick(&params, keys));
     }
     let base = text(&params, "basePath")?;
     let dest = text(&params, "destDir")?;
@@ -216,16 +166,12 @@ fn transfer_files(ctx: &Ctx, params: Value, op: Operation, command: &str) -> R {
     for path in paths {
         let source = path.as_str().ok_or_else(|| MethodError::invalid("Expected file path"))?;
         let name = source.rsplit(['/', '\\']).next().unwrap_or("");
+        let target = absolute(&dest, name);
         let args = json!({"path":source,"basePath":base});
-        let inside = root_relative(&base, source).is_ok() && source.to_ascii_lowercase().ends_with(".csv");
-        let target = if inside { portable_csv_target(&Root::open(ctx)?, &base, &dest, name)? } else { absolute(&dest, name) };
         if root_relative(&base, source).is_ok() && transfer(ctx, &args, "path", Some(&target), op)? {
             created.push(json!(target));
-        } else {
-            let results = invoke(ctx, command, json!({"sourcePaths":[source],"destDir":dest,"basePath":base}))?;
-            if let Value::Array(results) = portable_results(ctx, &base, results)? {
-                created.extend(results);
-            }
+        } else if let Value::Array(results) = invoke(ctx, command, json!({"sourcePaths":[source],"destDir":dest,"basePath":base}))? {
+            created.extend(results);
         }
     }
     Ok(Value::Array(created))
@@ -319,56 +265,4 @@ fn init_resource_locked(ctx: &Ctx, params: &Value, resource_id: &str) -> R {
         create(".rightplacedoc", &marker)?;
     }
     Ok(json!(config.to_string()))
-}
-
-#[cfg(test)]
-mod portable_import_tests {
-    use rp_applet_guest::testing::{set_op_handler, set_realm};
-    use rp_applet_guest::{Ctx, Realm};
-    use serde_json::{json, Value};
-    use std::cell::RefCell;
-    use std::rc::Rc;
-
-    fn ctx() -> Ctx {
-        Ctx { applet_id: crate::root::APPLET_ID.to_owned(), resource_id: Some("R1".to_owned()) }
-    }
-
-    /// An imported foreign name ends in the Mirror's portable form; a taken one is numbered.
-    #[test]
-    fn copy_files_renames_imported_names_to_their_portable_form() {
-        set_realm(Realm::Shared);
-        let renames: Rc<RefCell<Vec<String>>> = Rc::default();
-        let seen = renames.clone();
-        set_op_handler(move |op, params| {
-            assert_eq!(op, "core.invoke");
-            match params["cmd"].as_str().unwrap() {
-                "cmd_fs_copy_files" => Ok(json!(["/d/Budget: 2026?.md", "/d/Plan.md"])),
-                "cmd_fs_rename" => {
-                    let to = params["args"]["newPath"].as_str().unwrap().to_owned();
-                    seen.borrow_mut().push(to.clone());
-                    if to == "/d/Budget_ 2026_.md" {
-                        Err(("internal".to_owned(), "Target already exists".to_owned()))
-                    } else {
-                        Ok(Value::Null)
-                    }
-                }
-                other => panic!("unexpected {other}"),
-            }
-        });
-        let out = crate::files::copy_files(&ctx(), json!({"sourcePaths": ["/x/Budget: 2026?.md", "/x/Plan.md"], "destDir": "/d", "basePath": "/d"})).unwrap();
-        assert_eq!(out, json!(["/d/Budget_ 2026_ (2).md", "/d/Plan.md"]));
-        assert_eq!(*renames.borrow(), vec!["/d/Budget_ 2026_.md", "/d/Budget_ 2026_ (2).md"]);
-    }
-
-    /// A rename failure other than a taken name is returned, not hidden.
-    #[test]
-    fn a_failed_portable_rename_is_reported() {
-        set_realm(Realm::Shared);
-        set_op_handler(|_, params| match params["cmd"].as_str().unwrap() {
-            "cmd_fs_copy_files" => Ok(json!(["/d/a:b.md"])),
-            _ => Err(("internal".to_owned(), "Cannot rename: denied".to_owned())),
-        });
-        let error = crate::files::copy_files(&ctx(), json!({"sourcePaths": ["/x/a:b.md"], "destDir": "/d", "basePath": "/d"})).unwrap_err();
-        assert!(error.message.contains("denied"), "{}", error.message);
-    }
 }

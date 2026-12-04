@@ -127,75 +127,6 @@ pub fn check_path(path: &str, is_folder: bool) -> Result<(), MethodError> {
     }
 }
 
-// ── Portable names (doc 94 section 3.3, rule N2) ─────────────────────────────
-// A name that enters Docs from outside is changed to the form the sync Mirror
-// would give it (`lib/file-name.ts::portableName`, same vectors).
-
-fn is_portable_refused(c: char) -> bool {
-    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c <= '\u{1F}'
-}
-
-fn is_portable_reserved(base: &str) -> bool {
-    let upper = base.trim_end_matches(' ').to_ascii_uppercase();
-    matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
-        || ["COM", "LPT"].iter().any(|prefix| {
-            upper.strip_prefix(prefix).is_some_and(|rest| matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
-        })
-}
-
-fn cut_to_bytes(text: &str, max: usize) -> &str {
-    if text.len() <= max {
-        return text;
-    }
-    let mut end = max;
-    while !text.is_char_boundary(end) {
-        end -= 1;
-    }
-    &text[..end]
-}
-
-fn split_extension(name: &str) -> (&str, &str) {
-    match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
-    }
-}
-
-fn fit_name(stem: &str, suffix: &str, extension: &str) -> String {
-    let fixed = suffix.len() + extension.len();
-    if fixed >= MAX_NAME_BYTES {
-        return cut_to_bytes(&format!("{stem}{suffix}{extension}"), MAX_NAME_BYTES).to_owned();
-    }
-    format!("{}{suffix}{extension}", cut_to_bytes(stem, MAX_NAME_BYTES - fixed))
-}
-
-/// The portable form of one path component (the Mirror's `portable_component`).
-pub fn portable_name(component: &str) -> String {
-    use unicode_normalization::UnicodeNormalization;
-    let composed: String = component.nfc().map(|c| if is_portable_refused(c) { '_' } else { c }).collect();
-    let mut name = composed.trim_end_matches([' ', '.']).to_owned();
-    if name.is_empty() {
-        return "_".to_owned();
-    }
-    let base_len = name.find('.').unwrap_or(name.len());
-    if is_portable_reserved(&name[..base_len]) {
-        name.insert(base_len, '_');
-    }
-    if name.len() > MAX_NAME_BYTES {
-        let (stem, extension) = split_extension(&name);
-        let fitted = fit_name(stem, "", extension);
-        let trimmed = fitted.trim_end_matches([' ', '.']);
-        name = if trimmed.is_empty() { "_".to_owned() } else { trimmed.to_owned() };
-    }
-    name
-}
-
-/// `name` with ` (n)` before its extension, kept within 255 bytes.
-pub fn numbered_name(name: &str, n: u32) -> String {
-    let (stem, extension) = split_extension(name);
-    fit_name(stem, &format!(" ({n})"), extension)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -260,18 +191,4 @@ mod tests {
         assert!(check_path("/docs/CON", true).is_err());
         assert_eq!(check_path("/docs/a#b.md", false).unwrap_err().message, "That file name can't be used: link_char (#).");
     }
-    /// The portable vectors the TypeScript rule and the Mirror share.
-    #[test]
-    fn the_portable_vectors_hold() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../../shared/docs-editor/lib/portable-name-vectors.json")).unwrap();
-        for case in vectors["cases"].as_array().unwrap() {
-            let (input, output) = (case[0].as_str().unwrap(), case[1].as_str().unwrap());
-            assert_eq!(portable_name(input), output, "{:?}", input.chars().take(20).collect::<String>());
-            assert_eq!(portable_name(output), output);
-        }
-        let long = numbered_name(&format!("{}.md", "x".repeat(252)), 2);
-        assert_eq!(long, format!("{} (2).md", "x".repeat(248)));
-        assert_eq!(numbered_name("Budget_ 2026_.md", 2), "Budget_ 2026_ (2).md");
-    }
-
 }
