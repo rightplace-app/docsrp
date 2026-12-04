@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.57",
+  "version": "0.10.58",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -791,6 +791,8 @@
           "projectId": {
             "type": "string"
           },
+          "linkSource": { "type": "string", "description": "Relative source note path. Enables up to 20 nearby link suggestions excluding this note." },
+          "query": { "type": "string", "description": "Search note names and paths when linkSource is supplied." },
           "folderPath": {
             "type": "string"
           }

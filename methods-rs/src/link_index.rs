@@ -274,7 +274,31 @@ pub fn list_notes(ctx: &Ctx, params: Value) -> R {
     let Some(root) = index_root(ctx, &params)? else { return Ok(json!([])) };
     let files = project_locked(ctx, &params, || refresh(ctx, &root, CHUNK_BYTES))?;
     let mut notes: Vec<&IndexedFile> = files.iter().collect();
-    notes.sort_by(|a, b| compare_unicode(&a.rel.to_lowercase(), &b.rel.to_lowercase()));
+    if let Some(source) = params.get("linkSource").and_then(Value::as_str) {
+        use unicode_normalization::UnicodeNormalization;
+        let fold = |value: &str| value.nfc().collect::<String>().to_lowercase().replace('\\', "/");
+        let source = fold(source);
+        let query = fold(params.get("query").and_then(Value::as_str).unwrap_or("").trim());
+        let parts = |path: &str| path.split('/').filter(|s| !s.is_empty()).map(str::to_owned).collect::<Vec<_>>();
+        let origin = parts(folder_of(&source));
+        notes.retain(|file| {
+            let path = fold(&file.rel);
+            path != source && (query.is_empty() || path.contains(&query))
+        });
+        notes.sort_by_cached_key(|file| {
+            let path = fold(&file.rel);
+            let folder = parts(folder_of(&path));
+            let shared = origin.iter().zip(&folder).take_while(|(a, b)| a == b).count();
+            let distance = origin.len() + folder.len() - 2 * shared;
+            let title = fold(&file.title);
+            let rank = if query.is_empty() || title == query { 0 } else if title.starts_with(&query) { 1 }
+                else if title.contains(&query) { 2 } else { 3 };
+            (rank, distance, path)
+        });
+        notes.truncate(20);
+    } else {
+        notes.sort_by(|a, b| compare_unicode(&a.rel.to_lowercase(), &b.rel.to_lowercase()));
+    }
     Ok(Value::Array(notes.into_iter().map(|f| json!({ "rel": f.rel, "name": f.title, "folder": folder_of(&f.rel) })).collect()))
 }
 
@@ -596,6 +620,22 @@ mod tests {
         let none = get_note_links(&ctx(), json!({ "projectId": "P1", "folderPath": "/d", "fileName": "Nope.md" })).unwrap();
         assert_eq!(none, json!({ "note": null, "outgoing": [], "backlinks": [] }));
         assert_eq!(world.borrow().reads.len(), 3);
+    }
+
+    #[test]
+    fn link_picker_searches_beyond_nearby_notes() {
+        let world = sample();
+        put(&world, "Notes/Local.md", "", 41);
+        for i in 0..24 { put(&world, &format!("Archive/Deep/{i}.md"), "", 50 + i); }
+        let search = |query: &str| list_notes(&ctx(), json!({
+            "projectId": "P1", "folderPath": "/d", "linkSource": "Notes/Idea.md", "query": query
+        })).unwrap();
+        let near = search("");
+        assert_eq!(near.as_array().unwrap().len(), 20);
+        assert_eq!(near[0]["rel"], "Notes/Local.md");
+        assert_eq!(near[1]["rel"], "Home.md");
+        assert_eq!(search("idea"), json!([]));
+        assert_eq!(search("DEEP/9")[0]["rel"], "Archive/Deep/9.md");
     }
 
     #[test]
