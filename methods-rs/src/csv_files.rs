@@ -14,8 +14,11 @@ pub enum Operation {
     Copy,
     Move,
     Delete,
+    Trash,
 }
-serde_unit_enum!(Operation { Create => "Create", Copy => "Copy", Move => "Move", Delete => "Delete" });
+serde_unit_enum!(Operation {
+    Create => "Create", Copy => "Copy", Move => "Move", Delete => "Delete", Trash => "Trash"
+});
 
 struct Receipt {
     operation: Operation,
@@ -192,7 +195,7 @@ fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
                 continue;
             }
         }
-        if !source_exists && entry.operation == Operation::Delete {
+        if !source_exists && matches!(entry.operation, Operation::Delete | Operation::Trash) {
             continue;
         }
         if !source_exists && entry.operation != Operation::Create {
@@ -202,7 +205,7 @@ fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
     }
 
     // The CSV is visible in the navigator. Publish layout members before it.
-    for (member, source, target, expected) in remaining {
+    for (index, (member, source, target, expected)) in remaining.into_iter().enumerate() {
         match entry.operation {
             Operation::Create => {
                 let target = target.ok_or_else(conflict)?;
@@ -221,6 +224,15 @@ fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
             }
             Operation::Delete => {
                 root.call("delete", &source, json!({}))?;
+            }
+            Operation::Trash => {
+                if let Err(error) = root.call("trash", &source, json!({})) {
+                    // An older Core rejects this operation before the first effect.
+                    if index == 0 && error.code.as_deref() == Some("unsupported") {
+                        let _ = ctx.op("storage.delete", storage(ctx));
+                    }
+                    return Err(error);
+                }
             }
             Operation::Move => {
                 root.call(
@@ -382,6 +394,8 @@ mod tests {
         reads: HashMap<String, usize>,
         temporary: HashMap<String, Vec<u8>>,
         fail_rename: bool,
+        trash: HashMap<String, Vec<u8>>,
+        refuse_trash: bool,
     }
 
     fn disk() -> Rc<RefCell<Disk>> {
@@ -452,6 +466,14 @@ mod tests {
                     assert!(state.files.remove(path).is_some());
                     Ok(Value::Null)
                 }
+                "localFs.resourceRoot.trash" => {
+                    if state.refuse_trash {
+                        return failure("unsupported");
+                    }
+                    let bytes = state.files.remove(path).unwrap();
+                    assert!(state.trash.insert(path.into(), bytes).is_none());
+                    Ok(Value::Null)
+                }
                 "localFs.resourceRoot.rename" => {
                     let target = p["to"].as_str().unwrap();
                     if state.fail_rename && path == "Budget.csv" {
@@ -501,6 +523,23 @@ mod tests {
         let params = json!({ "path": "/docs/copies/Budget.csv", "basePath": "/docs" });
         crate::files::delete(&ctx(), params).unwrap();
         assert_eq!(state.borrow().files.len(), 2);
+        assert!(state.borrow().receipt.is_none());
+    }
+
+    #[test]
+    fn navigator_trash_keeps_csv_and_layout_bytes_and_refuses_an_older_host() {
+        let state = disk();
+        let original = state.borrow().files.clone();
+        let params = json!({ "path": "/docs/Budget.csv", "basePath": "/docs" });
+        state.borrow_mut().refuse_trash = true;
+        assert!(crate::files::trash(&ctx(), params.clone()).is_err());
+        assert_eq!(state.borrow().files, original);
+        assert!(state.borrow().receipt.is_none());
+
+        state.borrow_mut().refuse_trash = false;
+        crate::files::trash(&ctx(), params).unwrap();
+        assert!(state.borrow().files.is_empty());
+        assert_eq!(state.borrow().trash, original);
         assert!(state.borrow().receipt.is_none());
     }
 

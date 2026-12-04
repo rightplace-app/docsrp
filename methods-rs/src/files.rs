@@ -185,6 +185,14 @@ pub fn delete(ctx: &Ctx, params: Value) -> R {
     invoke(ctx, "cmd_fs_delete", pick(&params, PATH_KEYS))
 }
 
+pub fn trash(ctx: &Ctx, params: Value) -> R {
+    if transfer(ctx, &params, "path", None, Operation::Trash)? {
+        return Ok(Value::Null);
+    }
+    let path = relative(&params, "path")?;
+    Root::open(ctx)?.call("trash", &path, json!({}))
+}
+
 pub fn rename(ctx: &Ctx, mut params: Value) -> R {
     crate::file_name::compose_last_component(&mut params, "newPath");
     // The new name follows the Docs file-name rule (the old name may predate it). A folder is not

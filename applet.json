@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.58",
+  "version": "0.10.59",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -1396,6 +1396,35 @@
       "permission": "docs:write",
       "defaultEnabled": true,
       "description": "Delete a file or folder, constrained to basePath.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path",
+          "basePath"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:destructive"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.trash",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Move a file or folder in this Docs library to the system Trash.",
       "handler": "backend",
       "paramsSchema": {
         "type": "object",
