@@ -46,6 +46,13 @@ before overwriting an existing doc.
 
 6. **Confirm** the final absolute path and a one-sentence summary of what was written.
 
+## Docs media
+
+Store every Docs-managed media file in the resource root's `media/` folder.
+Use the Docs Media library to import an image once and reuse it in Markdown or
+Canvas. Write document references relative to the Docs resource root, such as
+`media/diagram.png`, so the same file is used across editors and document folders.
+
 ## Notes
 
 - `createFile({ path, basePath })` creates an **empty** file (it has no `content`
