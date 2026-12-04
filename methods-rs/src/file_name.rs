@@ -23,7 +23,7 @@ impl Kind {
             return Kind::Folder;
         }
         let lower = name.to_lowercase();
-        if lower.ends_with(".md") {
+        if lower.ends_with(".md") || lower.ends_with(".markdown") {
             Kind::Markdown
         } else if lower.ends_with(".csv") {
             Kind::Sheet
@@ -70,8 +70,13 @@ fn is_link_breaking(c: char) -> bool {
 
 /// `name` is the full entry name with its extension.
 pub fn check(name: &str, kind: Kind) -> Option<Problem> {
-    let extension = kind.extension();
-    let stem = if !extension.is_empty() && name.to_lowercase().ends_with(extension) {
+    let lower = name.to_lowercase();
+    let extension = if kind == Kind::Markdown && lower.ends_with(".markdown") {
+        ".markdown"
+    } else {
+        kind.extension()
+    };
+    let stem = if !extension.is_empty() && lower.ends_with(extension) {
         // The extension is ASCII, so its byte length is also the byte length of the matched tail.
         &name[..name.len() - extension.len()]
     } else {
