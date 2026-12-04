@@ -5,7 +5,8 @@ use crate::root::{relative, Root, R};
 use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 
-pub fn create(ctx: &Ctx, input: Value) -> R {
+pub fn create(ctx: &Ctx, mut input: Value) -> R {
+    crate::file_name::compose_last_component(&mut input, "path");
     let path = relative(&input, "path")?;
     let name = path.rsplit('/').next().unwrap_or_default();
     let kind = input["kind"].as_str().unwrap_or_default();

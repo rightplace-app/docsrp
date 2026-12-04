@@ -6,6 +6,7 @@
 //! link_char and leading_dot apply only to the kinds with a hidden extension (markdown, sheet,
 //! canvas); the OS rules apply to every entry, folders included.
 use rp_applet_guest::MethodError;
+use serde_json::Value;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Kind {
@@ -118,6 +119,19 @@ pub fn last_component(path: &str) -> &str {
     path.rsplit(['/', '\\']).next().unwrap_or(path)
 }
 
+/// P2-B: a typed or requested name is composed (NFC) before the rule runs, so the sync Mirror does
+/// not rename it a second later. Only the last component, which the caller chose, is changed.
+pub fn compose_last_component(params: &mut Value, key: &str) {
+    use unicode_normalization::UnicodeNormalization;
+    let Some(path) = params.get(key).and_then(Value::as_str) else { return };
+    let name = last_component(path);
+    let composed: String = name.nfc().collect();
+    if composed != name {
+        let joined = format!("{}{composed}", &path[..path.len() - name.len()]);
+        params[key] = Value::String(joined);
+    }
+}
+
 /// Checks the last component of `path` and returns the refusal, if any.
 pub fn check_path(path: &str, is_folder: bool) -> Result<(), MethodError> {
     let name = last_component(path);
@@ -128,15 +142,16 @@ pub fn check_path(path: &str, is_folder: bool) -> Result<(), MethodError> {
 }
 
 // ── Portable names (doc 94 section 3.3, rule N2) ─────────────────────────────
-// A name that enters Docs from outside is changed to the form the sync Mirror
-// would give it (`lib/file-name.ts::portableName`, same vectors).
+// A name that enters Docs from outside gets the form the sync Mirror would give it
+// (`lib/file-name.ts::portableName`; normative cases: `lib/portable-names.json`, a copy of the
+// 0Sync table).
 
 fn is_portable_refused(c: char) -> bool {
-    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c <= '\u{1F}'
+    matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*') || c.is_control()
 }
 
 fn is_portable_reserved(base: &str) -> bool {
-    let upper = base.trim_end_matches(' ').to_ascii_uppercase();
+    let upper = base.to_ascii_uppercase();
     matches!(upper.as_str(), "CON" | "PRN" | "AUX" | "NUL")
         || ["COM", "LPT"].iter().any(|prefix| {
             upper.strip_prefix(prefix).is_some_and(|rest| matches!(rest, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
@@ -154,19 +169,27 @@ fn cut_to_bytes(text: &str, max: usize) -> &str {
     &text[..end]
 }
 
-fn split_extension(name: &str) -> (&str, &str) {
+/// The suffix kept when a name is cut or numbered (rule step 6).
+fn portable_suffix(name: &str) -> &str {
+    let lower = name.to_ascii_lowercase();
+    for suffix in [".csv.layout.json", ".csv", ".md"] {
+        if lower.ends_with(suffix) && name.len() > suffix.len() {
+            return &name[name.len() - suffix.len()..];
+        }
+    }
     match name.rfind('.') {
-        Some(dot) if dot > 0 => (&name[..dot], &name[dot..]),
-        _ => (name, ""),
+        Some(dot) if dot > 0 && name.len() - dot <= 64 => &name[dot..],
+        _ => "",
     }
 }
 
-fn fit_name(stem: &str, suffix: &str, extension: &str) -> String {
-    let fixed = suffix.len() + extension.len();
-    if fixed >= MAX_NAME_BYTES {
-        return cut_to_bytes(&format!("{stem}{suffix}{extension}"), MAX_NAME_BYTES).to_owned();
-    }
-    format!("{}{suffix}{extension}", cut_to_bytes(stem, MAX_NAME_BYTES - fixed))
+/// `stem + middle + suffix` within 255 bytes: the stem is cut, then loses trailing spaces and dots.
+fn fit_stem(name: &str, middle: &str) -> String {
+    let suffix = portable_suffix(name);
+    let stem = &name[..name.len() - suffix.len()];
+    let room = MAX_NAME_BYTES.saturating_sub(middle.len() + suffix.len());
+    let cut = cut_to_bytes(stem, room).trim_end_matches([' ', '.']);
+    format!("{}{middle}{suffix}", if cut.is_empty() { "_" } else { cut })
 }
 
 /// The portable form of one path component (the Mirror's `portable_component`).
@@ -177,23 +200,16 @@ pub fn portable_name(component: &str) -> String {
     if name.is_empty() {
         return "_".to_owned();
     }
-    let base_len = name.find('.').unwrap_or(name.len());
-    if is_portable_reserved(&name[..base_len]) {
-        name.insert(base_len, '_');
+    let base = name[..name.find('.').unwrap_or(name.len())].trim_end_matches(' ');
+    if is_portable_reserved(base) {
+        name.insert(base.len(), '_');
     }
-    if name.len() > MAX_NAME_BYTES {
-        let (stem, extension) = split_extension(&name);
-        let fitted = fit_name(stem, "", extension);
-        let trimmed = fitted.trim_end_matches([' ', '.']);
-        name = if trimmed.is_empty() { "_".to_owned() } else { trimmed.to_owned() };
-    }
-    name
+    if name.len() > MAX_NAME_BYTES { fit_stem(&name, "") } else { name }
 }
 
-/// `name` with ` (n)` before its extension, kept within 255 bytes.
+/// A taken portable `name` with ` (n)` between stem and suffix, within 255 bytes.
 pub fn numbered_name(name: &str, n: u32) -> String {
-    let (stem, extension) = split_extension(name);
-    fit_name(stem, &format!(" ({n})"), extension)
+    fit_stem(name, &format!(" ({n})"))
 }
 
 #[cfg(test)]
@@ -260,18 +276,25 @@ mod tests {
         assert!(check_path("/docs/CON", true).is_err());
         assert_eq!(check_path("/docs/a#b.md", false).unwrap_err().message, "That file name can't be used: link_char (#).");
     }
-    /// The portable vectors the TypeScript rule and the Mirror share.
+    /// The 0Sync table (a copy, `lib/portable-names.json`): the cases the Mirror and the TypeScript copy run.
     #[test]
-    fn the_portable_vectors_hold() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../../shared/docs-editor/lib/portable-name-vectors.json")).unwrap();
-        for case in vectors["cases"].as_array().unwrap() {
-            let (input, output) = (case[0].as_str().unwrap(), case[1].as_str().unwrap());
+    fn the_portable_table_holds() {
+        let copy = include_str!("../../../../shared/docs-editor/lib/portable-names.json");
+        let table: Value = serde_json::from_str(copy).unwrap();
+        for case in table["component_cases"].as_array().unwrap() {
+            let (input, output) = (case["in"].as_str().unwrap(), case["out"].as_str().unwrap());
             assert_eq!(portable_name(input), output, "{:?}", input.chars().take(20).collect::<String>());
             assert_eq!(portable_name(output), output);
         }
-        let long = numbered_name(&format!("{}.md", "x".repeat(252)), 2);
-        assert_eq!(long, format!("{} (2).md", "x".repeat(248)));
-        assert_eq!(numbered_name("Budget_ 2026_.md", 2), "Budget_ 2026_ (2).md");
+        for case in table["numbered_cases"].as_array().unwrap() {
+            let n = case["n"].as_u64().unwrap() as u32;
+            assert_eq!(numbered_name(case["name"].as_str().unwrap(), n), case["out"].as_str().unwrap());
+        }
+        // Drift: the sibling rightplace-project checkout's source must equal the copy.
+        let source: Value = serde_json::from_str(include_str!("../../../../shared/docs-editor/lib/portable-names.source.json")).unwrap();
+        let sibling = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../rightplace-project").join(source["path"].as_str().unwrap());
+        if let Ok(text) = std::fs::read_to_string(&sibling) {
+            assert_eq!(text, copy, "portable-names.json differs from {}", sibling.display());
+        }
     }
-
 }
