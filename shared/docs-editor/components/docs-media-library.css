@@ -1,0 +1,16 @@
+.comp-docs-media-library__list {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(100%, 9rem), 1fr));
+  align-content: start;
+  gap: 0.75rem;
+  scrollbar-gutter: stable;
+}
+
+.comp-docs-media-library__asset[aria-pressed="true"] {
+  border-color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 9%, transparent);
+}
+
+.comp-docs-media-library__thumbnail {
+  background: color-mix(in srgb, var(--foreground) 6%, var(--background));
+}

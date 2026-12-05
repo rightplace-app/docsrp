@@ -1,0 +1,6 @@
+{
+  "_about": "portable-names.json is a byte-identical copy of the normative table owned by the 0Sync Mirror. Do not edit the copy: change the source, then copy it again and update the commit. The vitest and cargo tests fail when the sibling checkout's source differs from the copy.",
+  "repository": "rightplace-project",
+  "path": "apps/0sync/crates/zerosync-files/tests/support/portable_names.json",
+  "commit": "6bf7ebf45"
+}

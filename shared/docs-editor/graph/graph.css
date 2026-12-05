@@ -1,0 +1,76 @@
+.comp-docs-graph-column {
+  position: relative;
+  display: flex;
+  flex: 0 1 auto;
+  flex-direction: column;
+  min-width: 0;
+  max-width: 70%;
+  background: var(--background);
+  border-left: 1px solid var(--border);
+  outline: none;
+}
+.comp-docs-editor:has(.comp-docs-graph-column--expanded) > .comp-docs-editor__workspace {
+  position: static;
+}
+.comp-docs-graph-column--expanded {
+  position: absolute;
+  inset: 0;
+  max-width: none;
+  z-index: 30;
+  border: 0;
+}
+.comp-docs-graph__expand, .comp-docs-graph__close {
+  width: 1.65rem;
+  height: 1.65rem;
+}
+
+.comp-docs-graph__popup {
+  position: absolute;
+  z-index: 5;
+  text-align: left;
+  white-space: normal;
+  max-width: calc(100% - 8px);
+  max-height: calc(100% - 8px);
+  overflow: auto;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid var(--border);
+  background: var(--background);
+  color: var(--foreground);
+  box-shadow: 0 5px 18px #0003;
+  font-size: 12px;
+  line-height: 18px;
+}
+.comp-docs-graph__menu { width: 214px; padding: 4px; }
+
+.comp-docs-graph__popup > strong {
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-size: 13px;
+  line-height: 20px;
+}
+.comp-docs-graph__excerpt {
+  display: -webkit-box;
+  -webkit-line-clamp: 4;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  max-height: 72px;
+  margin: 5px 0;
+}
+.comp-docs-graph__excerpt :is(p, ul, ol, li, code) {
+  margin: 0;
+  font-size: inherit;
+  line-height: inherit;
+  white-space: normal;
+}
+.comp-docs-graph__excerpt :is(ul, ol) { padding-left: 16px; list-style: disc; }
+.comp-docs-graph__menu button { display: flex; width: 100%; justify-content: flex-start; gap: 8px; }
+
+.comp-docs-graph__canvas, .comp-docs-graph__canvas canvas {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
+}

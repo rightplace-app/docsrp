@@ -1,0 +1,604 @@
+{
+ "_about": "Shared by vitest (lib/file-name.test.ts) and cargo test (methods-rs/src/file_name.rs). `name` is the full entry name with its extension; `kind` is markdown, sheet, canvas, other or folder. Checks run in this order: empty, dot_name, forbidden_char, link_char (markdown, sheet, canvas), leading_dot (same kinds), trailing_dot_or_space, reserved, too_long (255 UTF-8 bytes).",
+ "cases": [
+  {
+   "name": "Plan.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "Café.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "한글 노트.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "Budget 2026.csv",
+   "kind": "sheet",
+   "ok": true
+  },
+  {
+   "name": "Board.rpcanvas",
+   "kind": "canvas",
+   "ok": true
+  },
+  {
+   "name": "photo.png",
+   "kind": "other",
+   "ok": true
+  },
+  {
+   "name": "a#1.png",
+   "kind": "other",
+   "ok": true
+  },
+  {
+   "name": "Budget.csv.layout.json",
+   "kind": "other",
+   "ok": true
+  },
+  {
+   "name": "Notes",
+   "kind": "folder",
+   "ok": true
+  },
+  {
+   "name": ".git",
+   "kind": "folder",
+   "ok": true
+  },
+  {
+   "name": "Console.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "LPT10.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "COM0.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "My.Notes.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "PLAN.MD",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "a b.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "Notes [old]",
+   "kind": "folder",
+   "ok": true
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa.md",
+   "kind": "markdown",
+   "code": "too_long"
+  },
+  {
+   "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가.md",
+   "kind": "markdown",
+   "ok": true
+  },
+  {
+   "name": "가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가가.md",
+   "kind": "markdown",
+   "code": "too_long"
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "kind": "other",
+   "code": "too_long"
+  },
+  {
+   "name": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+   "kind": "other",
+   "ok": true
+  },
+  {
+   "name": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+   "kind": "folder",
+   "code": "too_long"
+  },
+  {
+   "name": "",
+   "kind": "markdown",
+   "code": "empty"
+  },
+  {
+   "name": "",
+   "kind": "sheet",
+   "code": "empty"
+  },
+  {
+   "name": "",
+   "kind": "canvas",
+   "code": "empty"
+  },
+  {
+   "name": "",
+   "kind": "other",
+   "code": "empty"
+  },
+  {
+   "name": "",
+   "kind": "folder",
+   "code": "empty"
+  },
+  {
+   "name": ".md",
+   "kind": "markdown",
+   "code": "empty"
+  },
+  {
+   "name": ".csv",
+   "kind": "sheet",
+   "code": "empty"
+  },
+  {
+   "name": ".rpcanvas",
+   "kind": "canvas",
+   "code": "empty"
+  },
+  {
+   "name": ".",
+   "kind": "folder",
+   "code": "dot_name"
+  },
+  {
+   "name": "..",
+   "kind": "other",
+   "code": "dot_name"
+  },
+  {
+   "name": "a/b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "/"
+  },
+  {
+   "name": "a/b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "/"
+  },
+  {
+   "name": "a/b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "/"
+  },
+  {
+   "name": "a\\b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "\\"
+  },
+  {
+   "name": "a\\b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "\\"
+  },
+  {
+   "name": "a\\b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "\\"
+  },
+  {
+   "name": "a:b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": ":"
+  },
+  {
+   "name": "a:b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": ":"
+  },
+  {
+   "name": "a:b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": ":"
+  },
+  {
+   "name": "a*b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "*"
+  },
+  {
+   "name": "a*b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "*"
+  },
+  {
+   "name": "a*b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "*"
+  },
+  {
+   "name": "a?b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "?"
+  },
+  {
+   "name": "a?b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "?"
+  },
+  {
+   "name": "a?b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "?"
+  },
+  {
+   "name": "a\"b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "\""
+  },
+  {
+   "name": "a\"b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "\""
+  },
+  {
+   "name": "a\"b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "\""
+  },
+  {
+   "name": "a<b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "<"
+  },
+  {
+   "name": "a<b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "<"
+  },
+  {
+   "name": "a<b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "<"
+  },
+  {
+   "name": "a>b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": ">"
+  },
+  {
+   "name": "a>b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": ">"
+  },
+  {
+   "name": "a>b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": ">"
+  },
+  {
+   "name": "a|b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "|"
+  },
+  {
+   "name": "a|b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "|"
+  },
+  {
+   "name": "a|b.png",
+   "kind": "other",
+   "code": "forbidden_char",
+   "char": "|"
+  },
+  {
+   "name": "a\u0007b.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "\u0007"
+  },
+  {
+   "name": "ab.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": ""
+  },
+  {
+   "name": "a\u0000b",
+   "kind": "folder",
+   "code": "forbidden_char",
+   "char": "\u0000"
+  },
+  {
+   "name": "a\nb.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": "\n"
+  },
+  {
+   "name": "a[b.md",
+   "kind": "markdown",
+   "code": "link_char",
+   "char": "["
+  },
+  {
+   "name": "a[b.csv",
+   "kind": "sheet",
+   "code": "link_char",
+   "char": "["
+  },
+  {
+   "name": "a[b.rpcanvas",
+   "kind": "canvas",
+   "code": "link_char",
+   "char": "["
+  },
+  {
+   "name": "a]b.md",
+   "kind": "markdown",
+   "code": "link_char",
+   "char": "]"
+  },
+  {
+   "name": "a]b.csv",
+   "kind": "sheet",
+   "code": "link_char",
+   "char": "]"
+  },
+  {
+   "name": "a]b.rpcanvas",
+   "kind": "canvas",
+   "code": "link_char",
+   "char": "]"
+  },
+  {
+   "name": "a#b.md",
+   "kind": "markdown",
+   "code": "link_char",
+   "char": "#"
+  },
+  {
+   "name": "a#b.csv",
+   "kind": "sheet",
+   "code": "link_char",
+   "char": "#"
+  },
+  {
+   "name": "a#b.rpcanvas",
+   "kind": "canvas",
+   "code": "link_char",
+   "char": "#"
+  },
+  {
+   "name": "a^b.md",
+   "kind": "markdown",
+   "code": "link_char",
+   "char": "^"
+  },
+  {
+   "name": "a^b.csv",
+   "kind": "sheet",
+   "code": "link_char",
+   "char": "^"
+  },
+  {
+   "name": "a^b.rpcanvas",
+   "kind": "canvas",
+   "code": "link_char",
+   "char": "^"
+  },
+  {
+   "name": "a#b:c.md",
+   "kind": "markdown",
+   "code": "forbidden_char",
+   "char": ":"
+  },
+  {
+   "name": ".hidden.md",
+   "kind": "markdown",
+   "code": "leading_dot"
+  },
+  {
+   "name": ".x.csv",
+   "kind": "sheet",
+   "code": "leading_dot"
+  },
+  {
+   "name": ".c.rpcanvas",
+   "kind": "canvas",
+   "code": "leading_dot"
+  },
+  {
+   "name": ".env",
+   "kind": "other",
+   "ok": true
+  },
+  {
+   "name": "a..md",
+   "kind": "markdown",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "a .md",
+   "kind": "markdown",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "a. .csv",
+   "kind": "sheet",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "Notes.",
+   "kind": "folder",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "Notes ",
+   "kind": "folder",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "photo.png ",
+   "kind": "other",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "x.",
+   "kind": "other",
+   "code": "trailing_dot_or_space"
+  },
+  {
+   "name": "CON.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "PRN.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "AUX.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "NUL.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "COM1.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "COM9.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "COM¹.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "COM².md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "COM³.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "LPT1.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "LPT9.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "LPT¹.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "LPT².md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "LPT³.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "con.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "Nul.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "com1.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "lpt³.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "con.notes.md",
+   "kind": "markdown",
+   "code": "reserved"
+  },
+  {
+   "name": "NUL",
+   "kind": "folder",
+   "code": "reserved"
+  },
+  {
+   "name": "aux.png",
+   "kind": "other",
+   "code": "reserved"
+  },
+  {
+   "name": "PRN.csv",
+   "kind": "sheet",
+   "code": "reserved"
+  }
+ ]
+}

@@ -1,0 +1,75 @@
+/* Resolve the em width at the unscaled column so the title and body stay aligned at every text size. */
+.comp-docs-editor .markdown-editor-content > :has(> .tiptap),
+.comp-docs-editor .comp-docs-inline-title {
+  width: 100%;
+  max-width: var(--rp-doc-line-width);
+  margin-inline: auto;
+}
+
+.comp-docs-editor .markdown-editor .tiptap {
+  font-size: var(--rp-doc-text-size);
+}
+
+.comp-docs-editor .comp-docs-inline-title__input {
+  font-size: calc(1.875 * var(--rp-doc-text-size));
+  line-height: 1.3;
+}
+
+.comp-docs-warning-source__affected,
+.comp-docs-markdown-warning {
+  background-color: color-mix(in srgb, var(--destructive) 16%, transparent);
+}
+
+.comp-docs-markdown-warning {
+  position: absolute;
+  box-sizing: border-box;
+  border-inline-start: 2px solid var(--destructive);
+  pointer-events: none;
+  z-index: 1;
+}
+
+.comp-docs-markdown-warning[data-source-only] {
+  border-block-start: 2px solid var(--destructive);
+}
+
+.comp-docs-markdown-warning__review,
+.comp-docs-markdown-warning__fallback {
+  color: var(--destructive);
+  background-color: var(--background);
+  border: 1px solid color-mix(in srgb, var(--destructive) 60%, transparent);
+  border-radius: 0.25rem;
+  padding-inline: 0.35rem;
+  font-size: 0.6875rem;
+  line-height: 1.5;
+}
+
+.comp-docs-markdown-warning__review {
+  position: absolute;
+  right: 0;
+  top: -0.65rem;
+  pointer-events: auto;
+}
+
+.comp-docs-markdown-warning__fallback {
+  margin-inline: 0.75rem;
+}
+
+.comp-docs-editor__workspace:has(.comp-docs-inline-title__input:focus) .markdown-editor-toolbar > * {
+  visibility: hidden;
+}
+
+.comp-docs-warning-source__excerpt {
+  font-size: 0.75rem;
+  line-height: 1.65;
+}
+
+.comp-docs-warning-source__line {
+  display: grid;
+  grid-template-columns: 2rem minmax(0, 1fr);
+  gap: 0.25rem;
+  padding: 0.125rem 0.375rem;
+}
+
+.comp-docs-warning-source__affected {
+  border-inline-start: 2px solid var(--destructive);
+}

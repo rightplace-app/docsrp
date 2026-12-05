@@ -1,0 +1,37 @@
+{
+  "compilerOptions": {
+    "target": "ES2022",
+    "module": "ESNext",
+    "moduleResolution": "bundler",
+    "strict": true,
+    "esModuleInterop": true,
+    "skipLibCheck": true,
+    "jsx": "react-jsx",
+    "lib": ["ES2022", "DOM"],
+    "types": ["node", "vitest/globals"],
+    "baseUrl": ".",
+    "paths": {
+      "react": ["./node_modules/@types/react"],
+      "react/*": ["./node_modules/@types/react/*"],
+      "react-dom": ["./node_modules/@types/react-dom"],
+      "react-dom/*": ["./node_modules/@types/react-dom/*"],
+      "@/lib/utils": ["../../rightplace-project/packages/smart-table/src/lib/utils.ts"],
+      "@rightplace/applet-host-compat/*": ["./node_modules/@rightplace/applet-host-compat/src/*"],
+      "@shared/*": ["./shared/*"],
+      "@/components/resource/NameEnvironmentRow": ["./node_modules/@rightplace/applet-host-compat/src/forms/NameEnvironmentRow"],
+      "@/stores/placeAtoms": ["./node_modules/@rightplace/applet-host-compat/src/compat/placeAtoms"],
+      "@/components/MonacoEditor": ["../../rightplace-project/apps/rightplace-core/src/components/MonacoEditor.tsx"],
+      "@/lib/resourcePaths": ["./node_modules/@rightplace/applet-host-compat/src/host/resourcePaths"],
+      "@/components/layout/PaneFooterPortal": ["./node_modules/@rightplace/applet-host-compat/src/host-stubs/PaneFooterPortal"],
+      "@/lib/pathUtils": ["./node_modules/@rightplace/applet-host-compat/src/host-stubs/path-utils"],
+      "@/components/layout/PaneContent": ["./node_modules/@rightplace/applet-host-compat/src/host-stubs/pane-stubs"],
+      "@/hooks/usePaneActions": ["./node_modules/@rightplace/applet-host-compat/src/host-stubs/pane-stubs"],
+      "@/hooks/useResource": ["./node_modules/@rightplace/applet-host-compat/src/host-stubs/use-resource"],
+      "@/lib/uiStore": ["./node_modules/@rightplace/applet-host-compat/src/host-stubs/ui-store-stub"],
+      "@/hooks/useTabParams": ["./node_modules/@rightplace/applet-host-compat/src/compat/useTabParams"],
+      "@/hooks/useViewState": ["./node_modules/@rightplace/applet-host-compat/src/compat/useViewState"],
+      "@/stores/projectAtoms": ["./node_modules/@rightplace/applet-host-compat/src/compat/projectAtoms"],
+    }
+  },
+  "include": ["src", "tests", "shared"]
+}

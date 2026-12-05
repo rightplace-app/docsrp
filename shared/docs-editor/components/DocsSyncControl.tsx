@@ -1,0 +1,212 @@
+// The folder's sync switch: a header button that opens a small panel with the switch, the status
+// line and a collapsed Details section. Copy: lib/sync-status-strings.ts.
+
+import { useState } from "react";
+import { Check, ChevronDown, ChevronRight, Cloud, CloudOff, Loader2, PauseCircle } from "lucide-react";
+import { Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, Switch } from "@rightplace/ui";
+import { HISTORY_UNREADABLE, statusView, type FileStatesView, type RepairOutcome, type StatusKind } from "../lib/docs-sync.js";
+import type { DocsSync } from "../lib/use-docs-sync.js";
+import { SYNC_STRINGS, fill } from "../lib/sync-status-strings.js";
+
+const S = SYNC_STRINGS;
+
+export function statusText(kind: StatusKind): string {
+  switch (kind) {
+    case "synced":
+      return S.status.synced;
+    case "syncing":
+      return S.status.syncing;
+    case "paused":
+      return S.status.paused;
+    case "turnedOffElsewhere":
+      return S.turnedOffElsewhere.status;
+    default:
+      return S.status.off;
+  }
+}
+
+/** The short state text shown beside the icon (copy: lib/sync-status-strings.ts). */
+export function headerText(kind: StatusKind): string {
+  return S.header[kind];
+}
+
+/** Colour is a second cue only: the text above always names the state. */
+export function triggerColorClass(kind: StatusKind): string {
+  switch (kind) {
+    case "synced":
+      return "text-emerald-600";
+    case "syncing":
+      return "text-blue-600";
+    case "paused":
+      return "text-amber-600";
+    default:
+      return "text-foreground opacity-70";
+  }
+}
+
+/** A byte count as the progress line shows it ("12 MB"). */
+export function formatBytes(bytes: number): string {
+  if (bytes < 1024 * 1024) return `${Math.max(0, Math.round(bytes / 1024))} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${Math.round(bytes / (1024 * 1024))} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(1)} GB`;
+}
+
+/** The first-sync line while `starting` (docs/0sync/87 A3), or null. */
+export function firstSyncText(status: { state: string; firstSync?: { doneBytes: number; totalBytes: number } }): string | null {
+  if (status.state !== "starting" || !status.firstSync) return null;
+  const { doneBytes, totalBytes } = status.firstSync;
+  if (totalBytes <= 0) return S.firstSync.starting;
+  return fill(S.firstSync.progress, { done: formatBytes(doneBytes), total: formatBytes(totalBytes) });
+}
+
+/** The message after "Repair sync from this device"; none after a cancel. */
+export function repairText(outcome: RepairOutcome): string | null {
+  return outcome === "cancelled" ? null : S.repair[outcome];
+}
+
+function StatusIcon({ kind, size = 14 }: { kind: StatusKind; size?: number }) {
+  if (kind === "synced") return <Check size={size} className="comp-docs-sync__icon comp-docs-sync__icon--synced" />;
+  if (kind === "syncing") return <Loader2 size={size} className="comp-docs-sync__icon comp-docs-sync__icon--syncing animate-spin" />;
+  if (kind === "paused") return <PauseCircle size={size} className="comp-docs-sync__icon comp-docs-sync__icon--paused" />;
+  return <CloudOff size={size} className="comp-docs-sync__icon comp-docs-sync__icon--off" />;
+}
+
+export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files: FileStatesView }) {
+  const view = statusView(sync.status, files);
+  const [open, setOpen] = useState(false);
+  const [details, setDetails] = useState(false);
+  const [confirming, setConfirming] = useState(false);
+  const [justTurnedOff, setJustTurnedOff] = useState(false);
+  const [repairResult, setRepairResult] = useState<string | null>(null);
+  const firstSync = firstSyncText(sync.status);
+  const canRepairHere = sync.canRepair && sync.status.state === "syncing" && sync.status.code !== HISTORY_UNREADABLE;
+  const onRepair = async () => {
+    setRepairResult(null);
+    setRepairResult(repairText(await sync.repair()));
+  };
+  const onSwitch = (next: boolean) => {
+    if (sync.busy) return;
+    if (!next) {
+      setJustTurnedOff(true);
+      void sync.disable();
+      return;
+    }
+    setJustTurnedOff(false);
+    if (view.firstEnable) setConfirming(true);
+    else void sync.enable();
+  };
+
+  const last = sync.status.lastSyncedAtMs ? new Date(sync.status.lastSyncedAtMs).toLocaleString() : null;
+
+  return (
+    <div className="comp-docs-sync">
+      {/* The panel is portaled with collision handling: the header lives in a narrow, scroll-clipping column. */}
+      <DropdownMenu open={open} onOpenChange={setOpen} modal={false}>
+      <DropdownMenuTrigger asChild>
+      <button
+        type="button"
+        className={`comp-docs-nav__action comp-docs-nav__action--sync comp-docs-sync__trigger comp-docs-sync__trigger--${view.kind} ${triggerColorClass(view.kind)} inline-flex h-6 items-center gap-1.5 rounded px-1.5 whitespace-nowrap bg-transparent hover:bg-foreground/[0.06]`}
+        title={statusText(view.kind)}
+        aria-label={statusText(view.kind)}
+        data-rp-type="docs.sync-trigger"
+        data-rp-id="docs-sync-trigger"
+        data-rp-label="Folder sync"
+      >
+        {view.on ? <Cloud size={14} /> : <CloudOff size={14} />}
+        <span className="comp-docs-sync__trigger-text">{headerText(view.kind)}</span>
+      </button>
+      </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          collisionPadding={8}
+          className="comp-docs-sync__panel w-64 p-3 shadow-lg flex flex-col gap-2"
+        >
+          <div className="comp-docs-sync__row flex items-start gap-2">
+            <div className="comp-docs-sync__labels min-w-0 flex-1">
+              <div className="comp-docs-sync__label font-medium">{S.switch.label}</div>
+              <div className="comp-docs-sync__description opacity-70">{S.switch.description}</div>
+            </div>
+            <Switch
+              className="comp-docs-sync__switch"
+              checked={view.on}
+              disabled={sync.busy}
+              onCheckedChange={onSwitch}
+              aria-label={S.switch.label}
+            />
+          </div>
+          <div className={`comp-docs-sync__status comp-docs-sync__status--${view.kind} flex items-center gap-1.5`}>
+            <StatusIcon kind={view.kind} />
+            <span className="comp-docs-sync__status-text">{headerText(view.kind)}</span>
+          </div>
+          {view.kind === "paused" && view.screen === null && (
+            <div className="comp-docs-sync__paused-body opacity-70">{S.status.blockedCommon}</div>
+          )}
+          {view.screen === "historyUnreadable" && (
+            <div className="comp-docs-sync__history flex flex-col gap-1">
+              <div className="comp-docs-sync__history-status font-medium">{S.historyUnreadable.status}</div>
+              <div className="comp-docs-sync__history-body opacity-70">{S.historyUnreadable.body}</div>
+            </div>
+          )}
+          {firstSync && <div className="comp-docs-sync__first-sync opacity-70">{firstSync}</div>}
+          {view.kind === "turnedOffElsewhere" && (
+            <div className="comp-docs-sync__elsewhere flex flex-col gap-1.5">
+              <div className="comp-docs-sync__elsewhere-body opacity-70">{S.turnedOffElsewhere.body}</div>
+              <Button className="comp-docs-sync__turn-on-again self-start" size="sm" disabled={sync.busy} onClick={() => void sync.enable()}>
+                {S.turnedOffElsewhere.turnOnAgain}
+              </Button>
+            </div>
+          )}
+          {view.on && <div className="comp-docs-sync__turn-off-note opacity-70">{S.popover.turnOffNote}</div>}
+          {justTurnedOff && !view.on && view.kind === "off" && (
+            <div className="comp-docs-sync__off-hint opacity-70">{S.turnedOff.hint}</div>
+          )}
+          {canRepairHere && (
+            <div className="comp-docs-sync__troubleshooting flex flex-col gap-1">
+              <div className="comp-docs-sync__troubleshooting-label opacity-70">{S.repair.group}</div>
+              <Button
+                className="comp-docs-sync__repair self-start"
+                size="sm"
+                variant="outline"
+                disabled={sync.busy}
+                onClick={() => void onRepair()}
+              >
+                {S.repair.entry}
+              </Button>
+            </div>
+          )}
+          {repairResult && <div className="comp-docs-sync__repair-result opacity-70">{repairResult}</div>}
+          {(last || sync.status.code) && (
+            <div className="comp-docs-sync__details">
+              <button
+                className="comp-docs-sync__details-toggle flex items-center gap-1 opacity-70 hover:opacity-100"
+                onClick={() => setDetails((v) => !v)}
+                aria-expanded={details}
+              >
+                {details ? <ChevronDown size={12} /> : <ChevronRight size={12} />}
+                {S.status.details}
+              </button>
+              {details && (
+                <div className="comp-docs-sync__details-body opacity-70 pl-4 break-all">
+                  {last && <div className="comp-docs-sync__details-last">{fill(S.popover.lastSynced, { time: last })}</div>}
+                  {sync.status.code && <div className="comp-docs-sync__details-code">{sync.status.code}</div>}
+                </div>
+              )}
+            </div>
+          )}
+        </DropdownMenuContent>
+      </DropdownMenu>
+      <ConfirmDialog
+        open={confirming}
+        title={S.firstEnable.title}
+        description={S.firstEnable.body}
+        confirmLabel={S.firstEnable.confirm}
+        cancelLabel={S.firstEnable.cancel}
+        onConfirm={() => {
+          setConfirming(false);
+          void sync.enable();
+        }}
+        onCancel={() => setConfirming(false)}
+      />
+    </div>
+  );
+}

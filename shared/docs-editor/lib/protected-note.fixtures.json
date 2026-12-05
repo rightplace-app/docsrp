@@ -1,0 +1,257 @@
+{
+ "note": "Self-made samples. normalized = markdownToHtml -> real TipTap extensions (jsdom) -> htmlToMarkdown, measured 2026-11-24 with the scratch harness after the markdown-editor code-block, strikethrough and nested-task fixes. 01-frontmatter keeps the editor output from before the frontmatter pre-split: isProtectedNote protects any raw text with frontmatter.",
+ "cases": [
+  {
+   "name": "01-frontmatter",
+   "raw": "---\ntitle: Project plan\ntags: [work, plan]\naliases:\n  - Plan\ncreated: 2026-11-24\n---\n\n# Project plan\n\nBody text after properties.\n",
+   "normalized": "---\n\n## title: Project plan\ntags: \\[work, plan\\]\naliases:\n\\- Plan\ncreated: 2026-11-24\n\n# Project plan\n\nBody text after properties.",
+   "protected": true
+  },
+  {
+   "name": "02-footnotes",
+   "raw": "Text with a footnote[^1] and another[^note].\n\n[^1]: First footnote text.\n[^note]: Named footnote with **bold**.\n",
+   "normalized": "Text with a footnote\\[^1\\] and another\\[^note\\].\n\n\\[^1\\]: First footnote text.\n\\[^note\\]: Named footnote with **bold**.",
+   "protected": true
+  },
+  {
+   "name": "03-math",
+   "raw": "Inline math $E = mc^2$ and $a_i + b_i$ in text.\n\n$$\n\\int_0^1 x^2\\,dx = \\frac{1}{3}\n$$\n",
+   "normalized": "Inline math $E = mc^2$ and $a\\_i + b\\_i$ in text.\n\n$$\n\\\\int\\_0^1 x^2,dx = \\\\frac{1}{3}\n$$",
+   "protected": true
+  },
+  {
+   "name": "04-comments",
+   "raw": "Visible text.\n\n<!-- a comment that must survive -->\n\nMore text.\n",
+   "normalized": "Visible text.\n\nMore text.",
+   "protected": true
+  },
+  {
+   "name": "05-highlight",
+   "raw": "This is ==highlighted text== in a sentence.\n",
+   "normalized": "This is ==highlighted text== in a sentence.",
+   "protected": false
+  },
+  {
+   "name": "06-links-embeds",
+   "raw": "See [[Other note]], [[Other note#Heading|alias]] and [[sub/Deep note]].\n\n![[Other note]]\n\n![[image.png]]\n",
+   "normalized": "See [[Other note]], [[Other note#Heading|alias]] and [[sub/Deep note]].\n\n![[Other note]]\n\n![[image.png]]",
+   "protected": false
+  },
+  {
+   "name": "07-block-ids",
+   "raw": "A paragraph with a block id. ^abc123\n\n- list item ^item1\n",
+   "normalized": "A paragraph with a block id. ^abc123\n\n-   list item ^item1",
+   "protected": false
+  },
+  {
+   "name": "08-tasks-tags",
+   "raw": "- [ ] open task\n- [x] done task\n  - [ ] nested task\n\n#tag-one and #tag/nested in text.\n",
+   "normalized": "- [ ] open task\n- [x] done task\n    - [ ] nested task\n\n#tag-one and #tag/nested in text.",
+   "protected": false
+  },
+  {
+   "name": "09-callouts",
+   "raw": "> [!note] Title here\n> Body of the callout.\n\n> [!warning]- Folded\n> Hidden body.\n",
+   "normalized": "> [!note] Title here\n> Body of the callout.\n> [!warning]- Folded\n> Hidden body.",
+   "protected": false
+  },
+  {
+   "name": "10-basics",
+   "raw": "| Name | Value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n\n```js\nconst x = 1;\n```\n\n1. one\n2. two\n   - nested\n\n***bold italic*** and `code` and ~~strike~~.\n",
+   "normalized": "| Name | Value |\n| --- | --- |\n| a | 1 |\n| b | 2 |\n\n```js\nconst x = 1;\n```\n\n1.  one\n2.  two\n    -   nested\n\n***bold italic*** and `code` and ~~strike~~.",
+   "protected": false
+  },
+  {
+   "name": "11-task-flat",
+   "raw": "- [x] done\n- [ ] open\n",
+   "normalized": "- [x] done\n- [ ] open",
+   "protected": false
+  },
+  {
+   "name": "12-task-nested",
+   "raw": "- [ ] open\n- [x] done\n  - [x] nested done\n",
+   "normalized": "- [ ] open\n- [x] done\n    - [x] nested done",
+   "protected": false
+  },
+  {
+   "name": "13-codeblock",
+   "raw": "```js\nconst x = 1;\n```\n",
+   "normalized": "```js\nconst x = 1;\n```",
+   "protected": false
+  },
+  {
+   "name": "14-strike",
+   "raw": "text ~~strike~~ end\n",
+   "normalized": "text ~~strike~~ end",
+   "protected": false
+  },
+  {
+   "name": "15-dollars",
+   "raw": "Price is $5 and $10 today.\n",
+   "normalized": "Price is $5 and $10 today.",
+   "protected": false
+  },
+  {
+   "name": "16-lists-spacing",
+   "raw": "# Title\n\nParagraph one.\n\nParagraph two with trailing spaces.  \nNext line.\n\n* star list\n* second\n\n+ plus list\n",
+   "normalized": "# Title\n\nParagraph one.\n\nParagraph two with trailing spaces.\nNext line.\n\n-   star list\n-   second\n\n-   plus list",
+   "protected": false
+  },
+  {
+   "name": "20-underscore-emphasis",
+   "raw": "An _italic_ word and __bold__ word and snake_case_name here.\n",
+   "normalized": "An *italic* word and **bold** word and snake\\_case\\_name here.",
+   "protected": false
+  },
+  {
+   "name": "21-hr",
+   "raw": "Above\n\n---\n\nMiddle\n\n***\n\nBelow\n\n* * *\n",
+   "normalized": "Above\n\n---\n\nMiddle\n\n---\n\nBelow\n\n---",
+   "protected": false
+  },
+  {
+   "name": "22-links",
+   "raw": "Visit <https://example.com> and [text][ref] and [inline](https://example.com \"Title\").\n\n[ref]: https://example.com/ref\n",
+   "normalized": "Visit [https://example.com](https://example.com) and [text](https://example.com/ref) and [inline](https://example.com \"Title\").",
+   "protected": true
+  },
+  {
+   "name": "23-blockquote",
+   "raw": "> quoted line one\n> quoted line two\n>\n> > nested quote\n",
+   "normalized": "> quoted line one\n> quoted line two\n>\n> > nested quote",
+   "protected": false
+  },
+  {
+   "name": "24-ordered",
+   "raw": "1) one\n2) two\n\n3. three\n4. four\n",
+   "normalized": "1.  one\n2.  two\n\n3.  three\n4.  four",
+   "protected": false
+  },
+  {
+   "name": "25-setext",
+   "raw": "Setext Heading\n==============\n\nSub heading\n-----------\n\n# ATX heading #\n",
+   "normalized": "# Setext Heading\n\n## Sub heading\n\n# ATX heading",
+   "protected": false
+  },
+  {
+   "name": "26-html",
+   "raw": "Line with <kbd>Ctrl</kbd> and <br> break.\n\n<div class=\"x\">raw html block</div>\n",
+   "normalized": "Line with Ctrl and\nbreak.\n\nraw html block",
+   "protected": true
+  },
+  {
+   "name": "27-escapes",
+   "raw": "Escapes \\* not a star and \\# not a heading and 5 * 3 = 15 and a_b.\n",
+   "normalized": "Escapes \\* not a star and # not a heading and 5 \\* 3 = 15 and a\\_b.",
+   "protected": false
+  },
+  {
+   "name": "28-images",
+   "raw": "![alt text](image.png \"Image title\")\n\n![[wiki-embed.png|200]]\n",
+   "normalized": "![alt text](image.png \"Image title\")\n\n![[wiki-embed.png|200]]",
+   "protected": false
+  },
+  {
+   "name": "29-tight",
+   "raw": "# Heading\nText right after heading.\n## Another\n- item right after heading\n",
+   "normalized": "# Heading\n\nText right after heading.\n\n## Another\n\n-   item right after heading",
+   "protected": false
+  },
+  {
+   "name": "30-hardwrap",
+   "raw": "A paragraph\nhard wrapped over\nthree lines.\n\nSecond paragraph.\n",
+   "normalized": "A paragraph\nhard wrapped over\nthree lines.\n\nSecond paragraph.",
+   "protected": false
+  },
+  {
+   "name": "31-loose-list",
+   "raw": "- one\n\n- two (loose)\n\n- three\n",
+   "normalized": "-   one\n-   two (loose)\n-   three",
+   "protected": false
+  },
+  {
+   "name": "32-fence-variants",
+   "raw": "~~~python\nprint(1)\n~~~\n\n    indented code block\n\n`inline`\n",
+   "normalized": "```python\nprint(1)\n```\n```\nindented code block\n```\n\n`inline`",
+   "protected": true
+  },
+  {
+   "name": "33-table-align",
+   "raw": "| A | B |\n|:--|--:|\n| 1 | 2 |\n| longer cell | x |\n",
+   "normalized": "| A | B |\n| --- | --- |\n| 1 | 2 |\n| longer cell | x |",
+   "protected": true
+  },
+  {
+   "name": "34-tag-start",
+   "raw": "#tag at start and a [[link]] and text\n",
+   "normalized": "#tag at start and a [[link]] and text",
+   "protected": false
+  },
+  {
+   "name": "40-math-subscript",
+   "raw": "Inline math $a_i$ here and $x_1 + x_2$ too.\n",
+   "normalized": "Inline math $a\\_i$ here and $x\\_1 + x\\_2$ too.",
+   "protected": true
+  },
+  {
+   "name": "41-math-block-subscript",
+   "raw": "Text\n\n$$\nx_i = y_i\n$$\n\nAfter.\n",
+   "normalized": "Text\n\n$$\nx\\_i = y\\_i\n$$\n\nAfter.",
+   "protected": true
+  },
+  {
+   "name": "42-snake-and-currency",
+   "raw": "A snake_case_name and a_b_c in prose, price $5 and $6.\n",
+   "normalized": "A snake\\_case\\_name and a\\_b\\_c in prose, price $5 and $6.",
+   "protected": false
+  },
+  {
+   "name": "50-unchecked-parent",
+   "raw": "- [ ] open parent\n  - [ ] child\n",
+   "normalized": "- [ ] open parent\n    - [ ] child",
+   "protected": false
+  },
+  {
+   "name": "51-checked-parent",
+   "raw": "- [x] done parent\n  - [ ] child\n",
+   "normalized": "- [x] done parent\n    - [ ] child",
+   "protected": false
+  },
+  {
+   "name": "52-three-levels",
+   "raw": "- [x] a\n  - [x] b\n    - [ ] c\n",
+   "normalized": "- [x] a\n    - [x] b\n        - [ ] c",
+   "protected": false
+  },
+  {
+   "name": "60-mixed",
+   "raw": "- [x] **bold** parent\n  - [ ] child with `code`\n    - [x] grandchild\n- plain\n  - [ ] task in plain\n",
+   "normalized": "- [x] **bold** parent\n    - [ ] child with `code`\n        - [x] grandchild\n\n-   plain\n    - [ ] task in plain",
+   "protected": false
+  },
+  {
+   "name": "61-code-in-task",
+   "raw": "- [x] a\n\n  ```js\n  const x = 1;\n  ```\n\n  - [ ] b\n",
+   "normalized": "- [x] a\n\n    ```js\n    const x = 1;\n    ```\n\n    - [ ] b",
+   "protected": false
+  },
+  {
+   "name": "62-quote",
+   "raw": "> - [x] q\n>   - [ ] r\n",
+   "normalized": "> - [x] q\n>     - [ ] r",
+   "protected": false
+  },
+  {
+   "name": "Other note",
+   "raw": "# Other note\n\n## Heading\n\nTarget of links.\n",
+   "normalized": "# Other note\n\n## Heading\n\nTarget of links.",
+   "protected": false
+  },
+  {
+   "name": "sub__Deep note",
+   "raw": "Deep note content with [[01-frontmatter]].\n",
+   "normalized": "Deep note content with [[01-frontmatter]].",
+   "protected": false
+  }
+ ]
+}

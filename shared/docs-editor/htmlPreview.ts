@@ -1,0 +1,163 @@
+import { isImagePath } from "./lib/docs-media.js";
+import { previewFileUrls, rewriteCssImages, rewriteDocumentImages } from "./lib/preview-images.js";
+import { createDocument } from "@mixmark-io/domino";
+import { pathJoin, pathSegments } from "./lib/path-utils.js";
+import { containsDocsPath } from "./lib/tree-file-operations.js";
+
+/** Keep the sandboxed HTML viewer's scrollbar visible against light documents. */
+export const VIEWER_SCROLLBAR_CSS = `
+html, body {
+  scrollbar-color: rgba(71, 85, 105, 0.62) transparent !important;
+  scrollbar-width: thin !important;
+}
+html::-webkit-scrollbar, body::-webkit-scrollbar {
+  width: 10px;
+  height: 10px;
+}
+html::-webkit-scrollbar-track, body::-webkit-scrollbar-track {
+  background: transparent;
+}
+html::-webkit-scrollbar-thumb, body::-webkit-scrollbar-thumb {
+  background: rgba(71, 85, 105, 0.62) !important;
+  border: 2px solid transparent;
+  background-clip: padding-box;
+  border-radius: 999px;
+}
+html::-webkit-scrollbar-thumb:hover, body::-webkit-scrollbar-thumb:hover {
+  background: rgba(51, 65, 85, 0.82) !important;
+}
+`;
+
+export function injectViewerStyles(html: string): string {
+  const style = `<style data-rightplace-html-viewer="scrollbar">${VIEWER_SCROLLBAR_CSS}</style>`;
+  if (/<\/head>/i.test(html)) return html.replace(/<\/head>/i, `${style}</head>`);
+  if (/<\/body>/i.test(html)) return html.replace(/<\/body>/i, `${style}</body>`);
+  return `${html}${style}`;
+}
+
+/** Resolve a relative address from the HTML file without leaving its Docs resource. */
+function resolvePreviewPath(href: string, filePath: string, folderPath: string): string | null {
+  const link = href.trim();
+  if (!link || !folderPath || !containsDocsPath(folderPath, filePath)) return null;
+
+  const urlPath = link.split(/[?#]/, 1)[0];
+  if (!urlPath || /^(?:[a-z][a-z0-9+.-]*:|[/\\])/i.test(urlPath)) return null;
+
+  const parent = pathSegments(filePath).slice(pathSegments(folderPath).length, -1);
+  try {
+    for (const part of urlPath.split("/")) {
+      const segment = decodeURIComponent(part);
+      if (/[/\\:\x00-\x1f]/.test(segment)) return null;
+      if (!segment || segment === ".") continue;
+      if (segment === "..") {
+        if (!parent.length) return null;
+        parent.pop();
+      } else {
+        if (/[. ]$/.test(segment)) return null;
+        parent.push(segment);
+      }
+    }
+  } catch {
+    return null;
+  }
+
+  if (!parent.length || urlPath.endsWith("/")) return null;
+  return pathJoin(folderPath, ...parent);
+}
+
+export function resolveHtmlPreviewLink(href: string, filePath: string, folderPath: string): string | null {
+  const path = resolvePreviewPath(href, filePath, folderPath);
+  return path && /\.html?$/i.test(path) ? path : null;
+}
+
+type PreviewAsset = { token: string; source: string; type: "script" | "style" };
+
+export async function prepareHtmlPreview(
+  html: string,
+  filePath: string,
+  folderPath: string,
+  readText: (path: string) => Promise<string>,
+  fileUrl: (path: string) => string = previewFileUrls(),
+): Promise<{ html: string; assets: PreviewAsset[]; missing: boolean }> {
+  // This parser has no browser context. Parsing never executes content or requests URLs.
+  const parsed = createDocument(html);
+  // Only the preview copy uses scoped file URLs. Keep the editable source portable.
+  const imageFrom = (owner: string) => (address: string): string | null => {
+    const link = address.trim();
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(link)) return address;
+    const path = resolvePreviewPath(link, owner, folderPath);
+    if (!path || !isImagePath(path)) return null;
+    const hash = link.indexOf("#");
+    return fileUrl(path) + (hash < 0 ? "" : encodeURI(link.slice(hash)).replace(/'/g, "%27"));
+  };
+  rewriteDocumentImages(parsed, imageFrom(filePath));
+  const locations = Array.from(parsed.querySelectorAll('script[src], link[rel~="stylesheet"][href]' ))
+    .map((element) => {
+      const type = element.localName === "script" ? "script" as const : "style" as const;
+      const attribute = type === "script" ? "src" : "href";
+      const address = element.getAttribute(attribute) ?? "";
+      const path = resolvePreviewPath(address, filePath, folderPath);
+      return { element, type, attribute, path, address };
+    });
+  const assets: PreviewAsset[] = [];
+  let missing = false;
+  const reads = new Map<string, Promise<string>>();
+  let prefix = "__rp_docs_asset_";
+  while (html.includes(prefix)) prefix += "_";
+  await Promise.all(locations.map(async ({ element, type, attribute, path, address }, index) => {
+    if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(address.trim())) return;
+    if (!path || !(type === "script" ? /\.[cm]?js$/i : /\.css$/i).test(path)) {
+      element.parentNode?.removeChild(element);
+      return;
+    }
+    let read = reads.get(path);
+    if (!read) {
+      read = readText(path);
+      reads.set(path, read);
+    }
+    try {
+      const text = await read;
+      const source = type === "style" ? rewriteCssImages(text, imageFrom(path)) : text;
+      const token = `${prefix}${index}__`;
+      element.setAttribute(attribute, token);
+      assets.push({ type, token, source });
+    } catch {
+      missing = true;
+      element.parentNode?.removeChild(element);
+    }
+  }));
+  // Keep the doctype (including any quirks mode) and the original document structure.
+  return {
+    html: parsed.documentElement ? Array.from(parsed.childNodes).map((node) => {
+      if (node.nodeType === 10) {
+        const { name, publicId, systemId } = node as DocumentType;
+        return `<!DOCTYPE ${name}${publicId ? ` PUBLIC "${publicId}"` : systemId ? " SYSTEM" : ""}${systemId ? ` "${systemId}"` : ""}>`;
+      }
+      return node.nodeType === 1 ? (node as Element).outerHTML : `<!--${node.nodeValue ?? ""}-->`;
+    }).join("") : html,
+    assets,
+    missing,
+  };
+}
+
+/** Create script URLs inside the opaque preview origin so normal script ordering
+ * is preserved and a literal closing tag in a JS file cannot alter the page. */
+export function renderHtmlPreview(html: string, assets: PreviewAsset[]): string {
+  if (!assets.length) return html;
+  const payload = JSON.stringify({ html, assets }).replace(/</g, "\\u003c");
+  return `<!doctype html><script>
+setTimeout(() => {
+  const payload = ${payload};
+  let html = payload.html;
+  for (const {token, source, type} of payload.assets) {
+    const url = type === "script"
+      ? URL.createObjectURL(new Blob([source], {type: "text/javascript"}))
+      : "data:text/css;charset=utf-8," + encodeURIComponent(source).replace(/'/g, "%27");
+    html = html.replaceAll(token, () => url);
+  }
+  document.open();
+  document.write(html);
+  document.close();
+}, 0);
+</script>`;
+}

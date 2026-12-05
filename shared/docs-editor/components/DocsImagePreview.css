@@ -1,0 +1,11 @@
+/* Keep the image edges clear while the viewport receives keyboard input. */
+.comp-docs-image-preview__stage:focus {
+  outline: none;
+  box-shadow: none;
+  border-radius: 0;
+}
+
+.comp-docs-image-preview:has(> .comp-docs-image-preview__stage:focus-visible) .comp-doc-toolbar__title {
+  text-decoration: underline 2px var(--rp-ring, currentColor);
+  text-underline-offset: 3px;
+}

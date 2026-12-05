@@ -1,0 +1,62 @@
+/* Docs new-file dialog (NewDocumentDialog.tsx). Fixed heights for every row,
+   so choosing a kind or showing a notice never resizes the dialog. Shipped
+   with the Docs bundle; no hover transitions. */
+.comp-docs-new-file-modal__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 14px;
+}
+.comp-docs-new-file-modal__kinds {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.comp-docs-new-file-modal__kind {
+  height: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+  color: var(--foreground);
+}
+.comp-docs-new-file-modal__kind:hover {
+  background: color-mix(in oklch, var(--foreground) 5%, transparent);
+}
+.comp-docs-new-file-modal__kind--selected,
+.comp-docs-new-file-modal__kind--selected:hover {
+  border-color: var(--primary);
+  background: color-mix(in oklch, var(--primary) 10%, transparent);
+  box-shadow: inset 0 0 0 1px var(--primary);
+}
+.comp-docs-new-file-modal__name {
+  position: relative;
+}
+.comp-docs-new-file-modal__name-icon {
+  position: absolute;
+  left: 10px;
+  top: 50%;
+  transform: translateY(-50%);
+  pointer-events: none;
+}
+.comp-docs-new-file-modal__name-input {
+  padding-left: 32px;
+}
+.comp-docs-new-file-modal__option {
+  height: 32px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+/* Fixed slot for the inline error banner (Add Resource form style). */
+.comp-docs-new-file-modal__notice {
+  height: 36px;
+  min-width: 0;
+}
+.comp-docs-new-file-modal__error {
+  margin: 0;
+}

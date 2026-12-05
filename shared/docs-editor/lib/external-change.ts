@@ -1,0 +1,21 @@
+// What an external change to the open note (another tab, the sync Mirror, an agent) may do to the
+// editor. Browser mode protects unsaved edits unconditionally (its own save pipeline); desktop does
+// the same, but first checks the file against the text this panel last read or wrote, so the
+// echo of the panel's own save is not reported as an outside change.
+
+export interface ExternalChangeState {
+  browserMode: boolean;
+  /** The note has unsaved edits, a pending autosave, or a file operation is running. */
+  busy: boolean;
+}
+
+/** "reload": nothing unsaved, load the file. "protect": keep the edits and say so. "check": desktop, compare the disk text first. */
+export function externalChangeAction(state: ExternalChangeState): "reload" | "protect" | "check" {
+  if (!state.busy) return "reload";
+  return state.browserMode ? "protect" : "check";
+}
+
+/** `saved` is the text this panel last read from or wrote to the file (the save guard's `saved`). */
+export function isOutsideChange(diskText: string, saved: string): boolean {
+  return diskText !== saved;
+}

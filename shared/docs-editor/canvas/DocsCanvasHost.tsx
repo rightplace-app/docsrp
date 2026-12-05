@@ -1,0 +1,104 @@
+// Mounts a `.rpcanvas` scene over the Docs root and its shared media folder.
+
+import { useMemo, useRef } from "react";
+import type { AppletCtx } from "@rightplace/applet-sdk/v2";
+import { assetName } from "@rightplace/applet-host-compat/canvas/document";
+
+import type { DocsDataSource } from "../adapter/types.js";
+import { docsRelativePath } from "../lib/docs-nav.js";
+import type { DocsMediaAsset } from "../lib/docs-media.js";
+import { pathJoin } from "../lib/path-utils.js";
+import { resolveCanvasMediaPath } from "./lib/asset-paths.js";
+import type { CanvasDataSource } from "./adapter/types.js";
+import CanvasPage from "./CanvasPage.js";
+
+interface Props {
+  ctx: AppletCtx;
+  adapter: DocsDataSource;
+  /** Absolute path of the `.rpcanvas` package. */
+  filePath: string;
+  /** Docs folder root. */
+  folderPath: string;
+  /** Called after the page saved the package and announced the change. */
+  onSaved: () => void;
+  onOpenMediaLibrary: (insert: (asset: DocsMediaAsset) => Promise<boolean>) => void;
+}
+
+function isInside(path: string, root: string): boolean {
+  const base = root.replace(/[\\/]+$/, "");
+  return path === base || path.startsWith(base + "/") || path.startsWith(base + "\\");
+}
+
+export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onSaved, onOpenMediaLibrary }: Props) {
+  const savedRef = useRef(onSaved);
+  savedRef.current = onSaved;
+
+  const canvasCtx = useMemo<AppletCtx>(() => ({ ...ctx, resourceFolderPath: filePath }), [ctx, filePath]);
+
+  const canvasAdapter = useMemo<CanvasDataSource>(() => {
+    // Paths inside the Docs folder are checked against the Docs root; a
+    // dropped Finder file or a downloaded temp file keeps its own folder, as
+    // the Canvas page passes it.
+    const base = (path: string, given: string) => (isInside(path, folderPath) ? folderPath : given);
+    // Asset writes create missing parent folders. Before writing inside the package, check that it
+    // still exists, so a package renamed or removed under the open page is never recreated
+    // (design portable-names-and-outside-renames.md 2.4). A rename between the check and the
+    // write can still create the old folder: a known window of milliseconds.
+    const insidePackage = async <T,>(path: string, write: () => Promise<T>): Promise<T> => {
+      if (isInside(path, filePath)) {
+        const entries = await adapter
+          .listEntries({ path: filePath, basePath: folderPath, depth: 1 }, { errorPresentation: "caller" })
+          .catch(() => null);
+        if (!entries?.some(({ name, type }) => type === "file" && name.toLowerCase() === "canvas.json")) {
+          throw new Error("resource_file_unavailable: the canvas was moved or deleted");
+        }
+      }
+      return write();
+    };
+    return {
+      // CanvasPage shows its own "could not be opened" screen for these two reads.
+      loadDocument: ({ path, basePath }) =>
+        adapter.readFile({ path, basePath: base(path, basePath) }, { errorPresentation: "caller" }),
+      loadAssetBytes: ({ path, basePath }) => adapter.readFileBase64({ path, basePath: base(path, basePath) }),
+      saveDocument: ({ path, basePath, content, expectedSha256 }) =>
+        adapter.writeFile({ path, basePath: base(path, basePath), content, expectedSha256 }),
+      saveAssetBytes: ({ path, basePath, data }) =>
+        insidePackage(path, () => adapter.writeBinary({ path, basePath: base(path, basePath), data })),
+      loadImage: (meta) => adapter.readFileBase64({
+        path: meta.mediaPath ? resolveCanvasMediaPath(folderPath, meta.mediaPath) : pathJoin(filePath, "assets", assetName(meta)),
+        basePath: folderPath,
+      }),
+      saveImage: (meta, data) => adapter.writeBinary({
+        path: resolveCanvasMediaPath(folderPath, meta.mediaPath ?? ""), basePath: folderPath, data,
+      }),
+      listConflictScenes: async () => {
+        const entries = await adapter.listEntries(
+          { path: filePath, basePath: folderPath, depth: 1 },
+          { errorPresentation: "caller" },
+        );
+        return entries.filter(({ name, type }) =>
+          type === "file" && /^canvas \(conflict(?: [a-z0-9-]+|-[a-z0-9-]+)?\)\.json$/i.test(name),
+        ).map(({ name }) => name).sort();
+      },
+      createConflictScene: async (content) => {
+        const name = `canvas (conflict ${crypto.randomUUID()}).json`;
+        // A refused scene save is also what a renamed or removed package gives: no copy then.
+        await insidePackage(`${filePath}/${name}`, () => adapter.writeFile({
+          path: `${filePath}/${name}`,
+          basePath: folderPath,
+          content,
+          overwrite: false,
+        }));
+        return name;
+      },
+      fetchRemoteToTemp: (args) => adapter.fetchRemoteToTemp(args),
+      announceContentChanged: async () => {
+        savedRef.current();
+      },
+      bootstrap: () => Promise.reject(new Error("A Docs canvas package needs no bootstrap")),
+    };
+  }, [adapter, filePath, folderPath]);
+
+  return <CanvasPage key={filePath} ctx={canvasCtx} adapter={canvasAdapter}
+    relativePath={docsRelativePath(filePath, folderPath)} onOpenMediaLibrary={onOpenMediaLibrary} />;
+}
