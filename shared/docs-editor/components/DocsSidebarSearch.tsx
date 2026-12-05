@@ -2,7 +2,7 @@ import { sidebarNavigation } from "@rightplace/file-navigator/src/lib/navigation
 import { useEffect, useMemo, useState, type RefObject } from "react";
 import { Database, FileCode, FileSpreadsheet, FileText, FileType, FileType2, Image, Search, X } from "lucide-react";
 import { IMAGE_EXTENSIONS, MEDIA_DIR, isImagePath } from "../lib/docs-media.js";
-import { KIND_ICONS, KIND_ICON_CLASS, SOURCE_FILE_EXTENSIONS, docsKind, docsRelativePath, docsSidebarItemStyle, isHiddenDocsEntry } from "../lib/docs-nav.js";
+import { KIND_ICONS, KIND_ICON_CLASS, SOURCE_FILE_EXTENSIONS, docsKind, docsRelativePath, docsSidebarItemStyle, docsSidebarRowStyle, isHiddenDocsEntry } from "../lib/docs-nav.js";
 import { pathDirname } from "../lib/path-utils.js";
 
 export const DOCS_FILE_EXTENSIONS = [
@@ -162,7 +162,7 @@ export function useDocsSidebarSearch({
             onClick={() => onResultClick(id)}
             title={relative}
             className={"comp-docs-nav__shortcut comp-docs-file-search__result w-full text-left hover:bg-foreground/5 aria-[current=true]:bg-foreground/10 [&>svg]:shrink-0 " + sidebarNavigation.row}
-            style={{ minHeight: sidebarNavigation.rowHeight }}
+            style={docsSidebarRowStyle}
             aria-current={selectedPath === id ? "true" : undefined}
             data-rp-id={id}
             data-rp-type="docs.file"

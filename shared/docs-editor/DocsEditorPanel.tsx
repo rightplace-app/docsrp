@@ -49,7 +49,7 @@ import { DocsContentCache } from "./lib/docs-content-cache.js";
 import { IMAGE_EXTENSIONS, isDocsMediaPath, isImagePath, listDocsMediaAssets, MEDIA_DIR, type DocsMediaAsset } from "./lib/docs-media.js";
 import { BrowserDocsDraftStore, type BrowserDocsDraft } from "./lib/browser-drafts.js";
 import { createFilteredFsSource } from "./lib/filtered-fs-source.js";
-import { KIND_ICONS, KIND_ICON_CLASS, SOURCE_FILE_EXTENSIONS, displayName, docsKind, docsRelativePath, docsSidebarItemStyle, renamedEntryName, sourceFileLanguage } from "./lib/docs-nav.js";
+import { KIND_ICONS, KIND_ICON_CLASS, SOURCE_FILE_EXTENSIONS, displayName, docsKind, docsRelativePath, docsSidebarItemStyle, docsSidebarRowStyle, renamedEntryName, sourceFileLanguage } from "./lib/docs-nav.js";
 import { afterEdit, afterSave, loadedGuard, textToSave, type EditOrigin, type SaveGuard } from "./lib/save-guard.js";
 import { externalChangeAction, isOutsideChange } from "./lib/external-change.js";
 import { checkEntryName, collisionKey, nameProblemMessage, pathTooLong } from "./lib/file-name.js";
@@ -3761,7 +3761,12 @@ export default function DocsEditorPanel({
       ref={docsRootRef}
       className="comp-docs-editor relative flex h-full w-full bg-background"
       data-applet-visibility={appletVisibility}
-      style={{ "--rp-doc-line-width": contentWidthValue(contentWidth), "--rp-doc-text-size": `${markdownTextSize}%` } as React.CSSProperties}
+      style={{
+        "--rp-doc-line-width": contentWidthValue(contentWidth),
+        "--rp-doc-text-size": `${markdownTextSize}%`,
+        "--file-navigator-row-min-height": docsSidebarRowStyle.minHeight,
+        "--file-navigator-row-padding-block": `${docsSidebarRowStyle.paddingBlock}px`,
+      } as React.CSSProperties}
     >
       {isDragOver && <div className="absolute inset-0 z-50 border-2 border-primary/40 pointer-events-none" />}
       {rootFetchError && (
@@ -3888,7 +3893,7 @@ export default function DocsEditorPanel({
           beforeTree: (
             <>
               <button type="button" className={"comp-docs-nav__section comp-docs-nav__section--toggle nav-section-title w-full hover:bg-foreground/5 " + sidebarNavigation.row}
-                style={{ minHeight: sidebarNavigation.rowHeight }}
+                style={docsSidebarRowStyle}
                 aria-expanded={!favoritesCollapsed} onClick={() => setFavoritesCollapsed(!favoritesCollapsed)}>
                 <span className="mr-auto">Favorites</span>
                 {favorites.length > 0 && <span className="comp-docs-nav__favorite-count tabular-nums">{favorites.length}</span>}
@@ -3900,7 +3905,7 @@ export default function DocsEditorPanel({
                   {favorites.map((path) => (
                     <div className="comp-docs-nav__favorite flex items-center gap-0.5" key={path}>
                       <button type="button" className={"comp-docs-nav__shortcut min-w-0 flex-1 text-left hover:bg-foreground/5 aria-[current=true]:bg-foreground/10 " + sidebarNavigation.row}
-                        style={{ minHeight: sidebarNavigation.rowHeight }}
+                        style={docsSidebarRowStyle}
                         title={path}
                         aria-current={persistedOpenFilePath && docsRelativePath(persistedOpenFilePath, folderPath) === path ? "true" : undefined}
                         onClick={() => void openFavorite(path)}>
@@ -3918,12 +3923,13 @@ export default function DocsEditorPanel({
                 </div>
               )}
               <div className={"comp-docs-nav__section comp-docs-nav__section--files nav-section-title mt-1 " + sidebarNavigation.row}
-                style={{ minHeight: sidebarNavigation.rowHeight }}>
+                style={docsSidebarRowStyle}>
                 <span className="mr-auto">Files</span>
                 {expandedFolders.length > 0 && (
                   <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} title="Collapse all folders"
+                    style={{ justifyContent: "flex-end" }}
                     aria-label="Collapse all folders" onClick={() => handleExpandedChange([])}>
-                    <ChevronRight size={14} />
+                    <ChevronRight size={12} aria-hidden />
                   </button>
                 )}
               </div>

@@ -2,9 +2,16 @@
 // and which kind (icon) it shows. Design:
 // docs/superpowers/specs/2026-11-25-docs-navigation-mockup.html.
 
+import { sidebarNavigation } from "@rightplace/file-navigator/src/lib/navigation-row";
 import type { LucideIcon } from "lucide-react";
 import { Braces, FileText, Folder, Paintbrush, PenTool, Table2 } from "lucide-react";
 import { FileNameError, checkEntryName, nameKind } from "./file-name.js";
+
+export const docsSidebarRowStyle = {
+  minHeight: `calc(${sidebarNavigation.rowHeight} - 2px)`,
+  paddingBlock: sidebarNavigation.rowPaddingBlock - 1,
+  paddingInline: sidebarNavigation.rowPaddingInline,
+};
 
 export const docsSidebarItemStyle = { fontSize: "calc(var(--rp-text-size, 13px) - 0.5px)" };
 
