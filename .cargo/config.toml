@@ -1,0 +1,9 @@
+# Link layer (repo-split-design 4.1): each Applet crate names the RightPlace
+# guest crate by version, as an outside developer's would. Until it is
+# published, this redirects it to the sibling rightplace-project checkout.
+# The path is relative to this repository's root. For a checkout elsewhere,
+# change it or pass `--config` to cargo. The In-house Applets use only
+# rp-applet-guest (rp-applet-portable and rp-applet-recipe are not patched,
+# so cargo reports no unused patch).
+[patch.crates-io]
+rp-applet-guest = { path = "../../rightplace-project/apps/rightplace-core/src-tauri/crates/rp-applet-guest" }

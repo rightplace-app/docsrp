@@ -11,7 +11,7 @@ description = "Rust methods of @rightplace/docs (profile portable-wasm-v1, deskt
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-rp-applet-guest = { path = "../../../../../rightplace-project/apps/rightplace-core/src-tauri/crates/rp-applet-guest", features = ["getrandom-custom"] }
+rp-applet-guest = { version = "0.1", features = ["getrandom-custom"] }
 serde = "1"
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
