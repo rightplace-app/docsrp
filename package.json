@@ -4,10 +4,11 @@
   "type": "module",
   "packageManager": "pnpm@10.21.0",
   "scripts": {
-    "build": "vite build",
+    "build": "node scripts/build.mjs",
     "dev": "rprp applet dev .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run"
+    "test": "vitest run",
+    "build:page": "node scripts/build.mjs --page"
   },
   "dependencies": {
     "@crabnebula/tauri-plugin-drag": "2.1.0",
