@@ -31,7 +31,7 @@ export function DocsSyncBadge({ badge }: { badge: FileBadge }) {
   const label = badge === "conflict" ? "Sync conflict" : S.header.syncing;
   return (
     <span className={`comp-docs-sync-badge comp-docs-sync-badge--${badge} shrink-0 flex h-4 w-3 items-center justify-center`} role="img" aria-label={label} title={label}>
-      <DocsSyncDot dot={badge === "conflict" ? "attention" : "syncing"} />
+      <DocsSyncDot dot={badge === "conflict" ? "attention" : "syncing"} still />
     </span>
   );
 }

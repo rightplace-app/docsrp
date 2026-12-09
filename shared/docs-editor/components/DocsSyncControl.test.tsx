@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
-import { act } from "react";
+import { act, createElement } from "react";
 import { createRoot } from "react-dom/client";
+import { renderToStaticMarkup } from "react-dom/server";
 import { describe, expect, it, vi } from "vitest";
-import DocsSyncControl, { headerShowsText, headerText, statusText, syncDot } from "./DocsSyncControl";
+import DocsSyncControl, { DocsSyncDot, headerShowsText, headerText, statusText, syncDot } from "./DocsSyncControl";
 import { EMPTY_FILE_STATES, statusView, type FileStatesView, type SyncStatus } from "../lib/docs-sync";
 import { SYNC_STRINGS } from "../lib/sync-status-strings";
 import type { DocsSync } from "../lib/use-docs-sync";
@@ -85,6 +86,9 @@ describe("DocsSyncControl header", () => {
     expect(syncDot("synced")).toBe("none");
     expect(syncDot("off")).toBe("none");
     expect(syncDot("syncing")).toBe("syncing");
+    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "syncing" }))).toContain("animate-pulse");
+    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "syncing" }))).toContain("motion-reduce:animate-none");
+    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "attention" }))).not.toContain("animate-");
     expect(syncDot("paused")).toBe("attention");
     expect(syncDot("turnedOffElsewhere")).toBe("attention");
     expect(headerShowsText("synced")).toBe(false);

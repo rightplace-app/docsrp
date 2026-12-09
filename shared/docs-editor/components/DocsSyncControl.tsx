@@ -2,7 +2,7 @@
 // line and a collapsed Details section. Copy: lib/sync-status-strings.ts.
 
 import { useState } from "react";
-import { Check, ChevronDown, ChevronRight, Cloud, CloudOff, Loader2, PauseCircle } from "lucide-react";
+import { Check, ChevronDown, ChevronRight, Cloud, CloudOff, PauseCircle } from "lucide-react";
 import { Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, Switch } from "@rightplace/ui";
 import { HISTORY_UNREADABLE, statusView, type FileStatesView, type RepairOutcome, type StatusKind } from "../lib/docs-sync.js";
 import type { DocsSync } from "../lib/use-docs-sync.js";
@@ -47,13 +47,16 @@ export function headerShowsText(kind: StatusKind): boolean {
   return syncDot(kind) === "attention";
 }
 
-/** The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. */
-export function DocsSyncDot({ dot, className = "" }: { dot: SyncDot; className?: string }) {
+/**
+ * The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. The syncing dot pulses
+ * slowly where it marks the whole folder; per-file rows pass `still` so a long tree does not flicker.
+ */
+export function DocsSyncDot({ dot, className = "", still = false }: { dot: SyncDot; className?: string; still?: boolean }) {
   if (dot === "none") return null;
   return (
     <span
       className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none rounded-full h-1.5 w-1.5 ${
-        dot === "syncing" ? "bg-blue-500" : "bg-amber-500"
+        dot === "syncing" ? `bg-blue-500${still ? "" : " animate-pulse motion-reduce:animate-none"}` : "bg-amber-500"
       }`}
       aria-hidden="true"
     />
@@ -82,7 +85,14 @@ export function repairText(outcome: RepairOutcome): string | null {
 
 function StatusIcon({ kind, size = 14 }: { kind: StatusKind; size?: number }) {
   if (kind === "synced") return <Check size={size} className="comp-docs-sync__icon comp-docs-sync__icon--synced" />;
-  if (kind === "syncing") return <Loader2 size={size} className="comp-docs-sync__icon comp-docs-sync__icon--syncing animate-spin" />;
+  if (kind === "syncing") {
+    // The design-system syncing mark: a slowly pulsing dot, never a spinner.
+    return (
+      <span className="comp-docs-sync__icon comp-docs-sync__icon--syncing flex shrink-0 items-center justify-center" style={{ width: size, height: size }}>
+        <DocsSyncDot dot="syncing" />
+      </span>
+    );
+  }
   if (kind === "paused") return <PauseCircle size={size} className="comp-docs-sync__icon comp-docs-sync__icon--paused" />;
   return <CloudOff size={size} className="comp-docs-sync__icon comp-docs-sync__icon--off" />;
 }
