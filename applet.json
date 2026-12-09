@@ -18,6 +18,10 @@
       "cmd_fs_read_file_base64",
       "cmd_fs_rename",
       "cmd_fs_stat",
+      "cmd_fs_stream_abort_write",
+      "cmd_fs_stream_append_text",
+      "cmd_fs_stream_begin_write",
+      "cmd_fs_stream_commit_write",
       "cmd_fs_write_binary",
       "cmd_fs_write_binary_unique",
       "cmd_fs_write_file",
@@ -32,7 +36,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.76",
+  "version": "0.10.78",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",

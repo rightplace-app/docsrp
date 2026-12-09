@@ -95,11 +95,17 @@ fn refuse_new_non_portable(ctx: &Ctx, params: &Value) -> Result<(), MethodError>
     Ok(())
 }
 
+/// Above this many bytes the desktop (shared realm) writes text through Core's write stream in
+/// pieces: one bridged request is capped at 12 MiB (rp-applet-portable `max_op_payload_bytes`), and
+/// JSON escaping adds to the text. A piece is at most `STREAM_PIECE_BYTES`.
+pub const BRIDGED_WRITE_BYTES: usize = 8 << 20;
+const STREAM_PIECE_BYTES: usize = 2 << 20;
+
 pub fn write_file(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
     let expected = params.get("expectedSha256").and_then(Value::as_str);
     let overwrite = params.get("overwrite").and_then(Value::as_bool).unwrap_or(true);
-    if (expected.is_some() || !overwrite) && text(&params, "content")?.len() <= crate::root::STREAM_TEXT_BYTES {
+    if expected.is_some() || !overwrite {
         let rel = relative(&params, "path")?;
         let content = text(&params, "content")?;
         Root::open(ctx)?.call("writeText", &rel, json!({
@@ -108,13 +114,43 @@ pub fn write_file(ctx: &Ctx, params: Value) -> R {
         return Ok(Value::Null);
     }
     if is_shared(ctx) {
+        let content = text(&params, "content")?;
+        if content.len() > BRIDGED_WRITE_BYTES {
+            match stream_bridged(ctx, &params, &content) {
+                Ok(()) => return Ok(Value::Null),
+                // A Core without the bridged write stream: one request, as before.
+                Err(error) if error.message.contains("no arm for command") => {}
+                Err(error) => return Err(error),
+            }
+        }
         return invoke(ctx, "cmd_fs_write_file", pick(&params, &["path", "basePath", "content"]));
     }
-    // Large text (over STREAM_TEXT_BYTES) is streamed and carries no hash precondition: the guarded
-    // writer sends none above its own text limit (guarded-write.ts TEXT_HASH_LIMIT).
     let rel = relative(&params, "path")?;
-    Root::open(ctx)?.write_text(&rel, &text(&params, "content")?, overwrite)?;
+    Root::open(ctx)?.write_text(&rel, &text(&params, "content")?, true)?;
     Ok(Value::Null)
+}
+
+/// `cmd_fs_stream_begin_write` / `append_text` / `commit_write` through the command bridge; Core names
+/// the stream's owner. The target is replaced only by the commit; a failure aborts the stream.
+fn stream_bridged(ctx: &Ctx, params: &Value, content: &str) -> Result<(), MethodError> {
+    let mut begin = pick(params, &["path", "basePath"]);
+    begin["overwrite"] = Value::Bool(true);
+    let opened = invoke(ctx, "cmd_fs_stream_begin_write", begin)?;
+    let session = opened["sessionId"]
+        .as_str()
+        .ok_or_else(|| MethodError::new("File save could not start"))?
+        .to_owned();
+    let written = (|| {
+        for piece in crate::root::text_pieces(content, STREAM_PIECE_BYTES) {
+            invoke(ctx, "cmd_fs_stream_append_text", json!({ "sessionId": session, "content": piece }))?;
+        }
+        invoke(ctx, "cmd_fs_stream_commit_write", json!({ "sessionId": session }))?;
+        Ok(())
+    })();
+    if written.is_err() {
+        let _ = invoke(ctx, "cmd_fs_stream_abort_write", json!({ "sessionId": session }));
+    }
+    written
 }
 
 pub fn read_file_base64(ctx: &Ctx, params: Value) -> R {
