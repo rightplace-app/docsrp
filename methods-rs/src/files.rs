@@ -97,9 +97,10 @@ fn refuse_new_non_portable(ctx: &Ctx, params: &Value) -> Result<(), MethodError>
 
 /// Above this many bytes the desktop (shared realm) writes text through Core's write stream in
 /// pieces: one bridged request is capped at 12 MiB (rp-applet-portable `max_op_payload_bytes`), and
-/// JSON escaping adds to the text. A piece is at most `STREAM_PIECE_BYTES`.
+/// JSON escaping adds to the text. A piece is at most `STREAM_PIECE_BYTES`, the largest chunk
+/// `cmd_fs_stream_append_text` accepts (fs_api `MAX_STREAM_WRITE_CHUNK`, 1 MiB).
 pub const BRIDGED_WRITE_BYTES: usize = 8 << 20;
-const STREAM_PIECE_BYTES: usize = 2 << 20;
+const STREAM_PIECE_BYTES: usize = 1 << 20;
 
 pub fn write_file(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
