@@ -57,6 +57,12 @@ const WRITE_VERBS = new Set([
   "setCellsStyleBatch", "setColWidth", "saveView", "deleteView",
 ]);
 
+/** Verbs that only read the file: the open, a scroll window and the reload
+ *  after an outside change. Docs reports their failures itself (a missing file
+ *  is its "moved or deleted" notice), so the host shows no toast for them
+ *  (docs/0sync/106 F-5). */
+const READ_VERBS = new Set(["getCapabilities", "listSheets", "getGrid", "getViews", "getColumns", "getRows", "getViewRows"]);
+
 export function editedInThisRun(key: string): boolean {
   return editedThisRun.has(key);
 }
@@ -139,10 +145,12 @@ export interface SheetMethodsOptions {
   onConflict?: () => void;
   /** Called with whether the file has formatting (its layout), from `init`. */
   onFormatting?: (on: boolean) => void;
+  /** Called when a read verb failed; the caller tells the user (READ_VERBS). */
+  onReadFailed?: (error: unknown) => void;
 }
 
 export function createSheetMethods(options: SheetMethodsOptions): Record<string, Hook> {
-  const { adapter, filePath, folderPath, manifestId, key, title, real, onSaved, onConflict, onFormatting } = options;
+  const { adapter, filePath, folderPath, manifestId, key, title, real, onSaved, onConflict, onFormatting, onReadFailed } = options;
 
   const run = (verb: string, params: Record<string, unknown>) => {
     if (WRITE_VERBS.has(verb)) editedThisRun.add(followed.get(key)?.key ?? key);
@@ -159,6 +167,7 @@ export function createSheetMethods(options: SheetMethodsOptions): Record<string,
       const message = String((error as { message?: unknown })?.message ?? error);
       if (STRUCTURAL_VERBS.has(verb) || message.includes("csv_changed_on_disk")
         || (verb === "configureColumn" && message.includes("layout_changed_on_disk"))) onConflict?.();
+      if (READ_VERBS.has(verb)) onReadFailed?.(error);
       throw error;
     });
   };
@@ -171,8 +180,9 @@ export function createSheetMethods(options: SheetMethodsOptions): Record<string,
       command: commandFor(verb),
       args,
       title,
-      // A failed `init` is shown by DocsSheetHost's own error screen.
-    }, options ?? (verb === "init" ? { errorPresentation: "caller" } : undefined));
+      // A failed `init` is shown by DocsSheetHost's own error screen; a failed
+      // read by `onReadFailed`.
+    }, options ?? (verb === "init" || READ_VERBS.has(verb) ? { errorPresentation: "caller" } : undefined));
   }
 
   /** A save or edit that finds the file missing because it was just renamed
@@ -186,7 +196,9 @@ export function createSheetMethods(options: SheetMethodsOptions): Record<string,
       return await invoke(verb, params, quiet ? { errorPresentation: "caller" } : undefined);
     } catch (error) {
       if (fileMissing(error) && await renameFollowed(key, RENAME_WAIT_MS)) return invoke(verb, params);
-      if (quiet) return invoke(verb, params);
+      // The file is gone and no rename followed: Docs' "moved or deleted"
+      // notice tells the user, so the second try shows no host toast either (F-5).
+      if (quiet) return invoke(verb, params, fileMissing(error) ? { errorPresentation: "caller" } : undefined);
       throw error;
     }
   }

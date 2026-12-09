@@ -187,16 +187,35 @@ describe("Docs sheet methods: a rename Docs followed", () => {
     expect(editedInThisRun(to)).toBe(true);
   });
 
-  it("a deleted file still fails as before: the save runs again and its error is shown", async () => {
+  it("a deleted file still fails: the save runs again and its error goes to Docs, not the host toast (F-5)", async () => {
     vi.useFakeTimers();
     try {
       const { seen, methods } = renamed("deleted");
       const saving = methods.flush({}).catch((error: unknown) => error);
       await vi.advanceTimersByTimeAsync(5000);
       expect(JSON.stringify(await saving)).toContain("resource root entry is unavailable");
-      expect(seen.map((call) => call.caller)).toEqual([true, false]);
+      expect(seen.map((call) => call.caller)).toEqual([true, true]);
     } finally {
       vi.useRealTimers();
     }
+  });
+
+  it("a read of a deleted file goes to Docs (onReadFailed), not the host toast (F-5)", async () => {
+    const seen: boolean[] = [];
+    const adapter = {
+      runSheetCommand: vi.fn(async (_input: unknown, options?: { errorPresentation?: string }) => {
+        seen.push(options?.errorPresentation === "caller");
+        throw { error: { code: "failed", message: "resource root entry is unavailable" } };
+      }),
+    } as unknown as DocsDataSource;
+    const onReadFailed = vi.fn();
+    const methods = createSheetMethods({
+      adapter, filePath: "/p/docs/read-gone.csv", folderPath: "/p/docs", manifestId: "@rightplace/docs",
+      key: JSON.stringify(["r", "/p/docs/read-gone.csv"]), title: "read-gone", real: {}, onSaved: vi.fn(), onReadFailed,
+    });
+    await expect(methods.getRows({ sheetId: "csv", from: 0, count: 10 })).rejects.toBeDefined();
+    await expect(methods.getCapabilities({})).rejects.toBeDefined();
+    expect(seen).toEqual([true, true]);
+    expect(onReadFailed).toHaveBeenCalledTimes(2);
   });
 });

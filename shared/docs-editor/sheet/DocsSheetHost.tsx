@@ -14,12 +14,13 @@
 // `useAppletData`, so this host supplies the data binding the Spreadsheet
 // Applet's `dataCache` supplied.
 
-import { Component, useEffect, useMemo, useState, type ReactNode } from "react";
+import { Component, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { AppletCtxProvider, type AppletCtx } from "@rightplace/applet-sdk/v2";
-import { Button, Modal } from "@rightplace/ui";
+import { Button, Modal, useToast } from "@rightplace/ui";
 
 import type { DocsDataSource } from "../adapter/types.js";
 import { docsRelativePath } from "../lib/docs-nav.js";
+import { isDocsFileUnavailable } from "../lib/docs-file-unavailable.js";
 import { createDataSource, type GridWindow, type ViewRowOrder, type ViewRowWindow } from "./adapter/index.js";
 import { SpreadsheetModel } from "./lib/SpreadsheetModel.js";
 import ResourceSpreadsheetPage from "./pages/SpreadsheetPage.js";
@@ -44,7 +45,13 @@ interface Props {
   /** The path this file had before a rename Docs followed: its unsaved edits,
    *  history and formatting move to `filePath` before the sheet loads. */
   renamedFrom?: string;
+  /** The file is gone (moved or deleted): Docs shows its notice (handleUnavailableFile). */
+  onUnavailable?: (path: string) => void;
 }
+
+/** A read the sheet makes after it opened failed for another reason: one
+ *  message at a time per view (the same copy as the other Docs panels). */
+const READ_FAILED_TOAST_MS = 3000;
 
 class SheetErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
   state = { error: null as unknown };
@@ -81,6 +88,8 @@ interface CachedSheet {
   saved: { current: () => void };
   /** The current view's recovery re-check (a save stopped on a conflict). */
   statusChanged: { current: () => void };
+  /** The current view's answer to a failed read (docs/0sync/106 F-5). */
+  readFailed: { current: (error: unknown) => void };
   ctx: AppletCtx;
   /** Settles when the keys of a followed rename have moved (sheet.rs `follow_rename`). */
   ready: Promise<void>;
@@ -105,7 +114,8 @@ function evictSheets() {
   }
 }
 
-export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSaved, renamedFrom }: Props) {
+export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSaved, renamedFrom, onUnavailable }: Props) {
+  const showToast = useToast();
   const key = JSON.stringify([ctx.resourceId, filePath]);
   const title = filePath.split(/[\\/]/).pop()?.replace(/\.csv$/i, "") ?? "Sheet 1";
   const [generation, setGeneration] = useState(0);
@@ -137,6 +147,7 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
     }
     const saved = { current: () => {} };
     const statusChanged = { current: () => {} };
+    const readFailed = { current: (_error: unknown) => {} };
     const methods = createSheetMethods({
       adapter,
       filePath,
@@ -148,6 +159,7 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
       onSaved: () => saved.current(),
       onConflict: () => statusChanged.current(),
       onFormatting: (on) => Object.assign(ds.capabilities, { cellStyles: on, views: on }),
+      onReadFailed: (error) => readFailed.current(error),
     });
     const sheetCtx = { ...ctx, methods: methods as unknown as AppletCtx["methods"] } as AppletCtx;
     const ds = createDataSource(sheetCtx, ctx.resourceId ?? "", { type: "csv" });
@@ -175,6 +187,7 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
       mounts: 0,
       saved,
       statusChanged,
+      readFailed,
       ctx: sheetCtx,
       ready,
     };
@@ -198,6 +211,18 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
   }, [key, generation]);
 
   cached.saved.current = onSaved;
+  const lastReadToast = useRef(0);
+  cached.readFailed.current = (error: unknown) => {
+    if (isDocsFileUnavailable(error)) {
+      onUnavailable?.(filePath);
+      return;
+    }
+    console.error("[docs-sheet] read failed:", error);
+    const now = Date.now();
+    if (now - lastReadToast.current < READ_FAILED_TOAST_MS) return;
+    lastReadToast.current = now;
+    showToast({ title: "Could not read this file.", severity: "error" });
+  };
 
   useEffect(() => {
     cached.mounts++;
@@ -284,7 +309,8 @@ function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, rea
     let live = true;
     const check = () => {
       void ready
-        .then(() => adapter.runSheetCommand({ path: filePath, basePath: folderPath, command: "docs_csv_status" }))
+        // A background check: its failure (the file gone) is no message of its own.
+        .then(() => adapter.runSheetCommand({ path: filePath, basePath: folderPath, command: "docs_csv_status" }, { errorPresentation: "caller" }))
         .then((reply) => { if (live) setStatus(reply.result as SheetStatus); })
         .catch(() => undefined);
     };

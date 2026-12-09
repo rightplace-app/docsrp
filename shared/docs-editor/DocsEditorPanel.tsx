@@ -4119,6 +4119,7 @@ export default function DocsEditorPanel({
                 filePath={openFileRef.current as string}
                 renamedFrom={sheetRenamedFromRef.current?.to === openFileRef.current ? sheetRenamedFromRef.current.from : undefined}
                 folderPath={folderPath}
+                onUnavailable={handleUnavailableFile}
                 onSaved={() => {
                   if (resourceId) {
                     sync.markLocalSave();
