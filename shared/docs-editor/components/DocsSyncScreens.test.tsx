@@ -36,8 +36,9 @@ describe("Docs sync screens", () => {
     // Design-system rule: a synced file draws nothing; pending and conflict draw a dot only.
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "synced" }))).toBe("");
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).toContain("comp-docs-sync-dot--syncing");
-    // A tree row keeps its dot still; only the folder-wide mark pulses.
-    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).not.toContain("animate-pulse");
+    // A file still syncing pulses like every syncing mark; a synced file shows nothing.
+    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).toContain("animate-pulse");
+    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "synced" }))).toBe("");
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "conflict" }))).toContain("comp-docs-sync-dot--attention");
   });
 });

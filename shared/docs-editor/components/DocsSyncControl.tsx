@@ -49,14 +49,14 @@ export function headerShowsText(kind: StatusKind): boolean {
 
 /**
  * The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. The syncing dot pulses
- * slowly where it marks the whole folder; per-file rows pass `still` so a long tree does not flicker.
+ * slowly everywhere; the attention dot stays still.
  */
-export function DocsSyncDot({ dot, className = "", still = false }: { dot: SyncDot; className?: string; still?: boolean }) {
+export function DocsSyncDot({ dot, className = "" }: { dot: SyncDot; className?: string }) {
   if (dot === "none") return null;
   return (
     <span
       className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none rounded-full h-1.5 w-1.5 ${
-        dot === "syncing" ? `bg-blue-500${still ? "" : " animate-pulse motion-reduce:animate-none"}` : "bg-amber-500"
+        dot === "syncing" ? "bg-blue-500 animate-pulse motion-reduce:animate-none" : "bg-amber-500"
       }`}
       aria-hidden="true"
     />
