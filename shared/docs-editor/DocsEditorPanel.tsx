@@ -64,6 +64,7 @@ import { colWidthsKey } from "./sheet/lib/device-col-widths.js";
 import { useContentWidth } from "./lib/use-content-width.js";
 import { useMarkdownTextSize } from "./lib/markdown-text-size.js";
 import "./lib/docs-content-width.css";
+import "./components/docs-tree-add.css";
 import { appendRelated, planLinks, type Direction } from "./graph/related.js";
 import { sha256Hex } from "./lib/guarded-write.js";
 import DocsGraphView from "./graph/DocsGraphView.js";
@@ -91,6 +92,7 @@ import {
   StarOff,
   FilePlus,
   FolderPlus,
+  Plus,
   Pencil,
   Trash2,
   RefreshCw,
@@ -3618,6 +3620,16 @@ export default function DocsEditorPanel({
     return [...phantoms, ...data];
   }, [uploads, data]);
 
+  // The "+" on a folder row: open the folder and ask for the new file there, as the folder's
+  // context menu "New file" does.
+  const addToFolder = useCallback((folderId: string) => {
+    if (!expandedFolders.includes(folderId)) {
+      setExpandedFolders((prev) => [...prev, folderId]);
+      loadChildren(folderId);
+    }
+    setNewDocumentFolder(folderId);
+  }, [expandedFolders, setExpandedFolders, loadChildren]);
+
   // Custom label renderer: phantom rows show a progress bar; real rows keep
   // the default truncated label.
   const renderTreeNode = useCallback(
@@ -3664,6 +3676,22 @@ export default function DocsEditorPanel({
               {displayName(node.name, node.type)}
             </span>
           )}
+          {node.type === "folder" && !(inlineInput?.type === "rename" && inlineInput.originalPath === node.id) && (
+            <button
+              type="button"
+              className="comp-docs-nav__add ml-auto"
+              title="New file"
+              aria-label={`New file in ${node.name}`}
+              onClick={(event) => {
+                event.stopPropagation();
+                addToFolder(node.id);
+              }}
+              onPointerDown={(event) => event.stopPropagation()}
+              onDoubleClick={(event) => event.stopPropagation()}
+            >
+              <Plus size={12} />
+            </button>
+          )}
           {badge && (
             <span className="comp-docs-nav__badge-slot ml-auto flex shrink-0 items-center justify-end" data-rp-path={path}>
               <DocsSyncBadge badge={badge} />
@@ -3672,7 +3700,7 @@ export default function DocsEditorPanel({
         </span>
       );
     },
-    [folderPath, resourceId, inlineInput, handleRename, handleInlineCancel, folderSync, folderSyncView],
+    [folderPath, resourceId, inlineInput, handleRename, handleInlineCancel, folderSync, folderSyncView, addToFolder],
   );
 
   // Build creating / renamingId props for FileNavigator

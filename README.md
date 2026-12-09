@@ -6,6 +6,17 @@ Applet id: `@rightplace/docs`.
 
 This repository holds the Applet's source and its history from the RightPlace Core Applets workspace. It holds no release package.
 
+## App icon
+
+The Docs icon is a folded-paper diary puppet.
+
+| Large | Medium | Tab preview | Sidebar preview |
+| --- | --- | --- | --- |
+| <img src="icons/docs-512.webp" width="160" height="160" alt="Docs diary puppet on ivory paper"> | <img src="icons/docs-128.webp" width="96" height="96" alt="Docs diary puppet on ivory paper"> | <img src="icons/docs-32.png" width="12" height="12" alt="Plain blue notebook for the Docs tab"> | <img src="icons/docs-32.png" width="14" height="14" alt="Plain blue notebook for the Docs sidebar"> |
+| [512 × 512 WebP](icons/docs-512.webp) | [128 × 128 WebP](icons/docs-128.webp) | [32 × 32 transparent PNG](icons/docs-32.png) | [32 × 32 transparent PNG](icons/docs-32.png) |
+
+The small PNG shows a plain notebook with a transparent background. It is sized for high-density displays at the tab and sidebar sizes shown above.
+
 ## Not in this repository yet
 
 This source does not build from this repository alone. It imports, or is built with, the following, which are not included here.

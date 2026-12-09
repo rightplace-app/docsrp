@@ -1,0 +1,27 @@
+/* "+" on a folder row of the Docs tree: shown on hover or keyboard focus, as in the sidebar. */
+.comp-docs-nav__add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  width: 22px;
+  height: 22px;
+  margin-block: -2px;
+  border-radius: 4px;
+  color: inherit;
+  opacity: 0;
+}
+
+.comp-docs-nav__add:hover {
+  background: color-mix(in srgb, var(--foreground) 8%, transparent);
+}
+
+.comp-tree-node__row:hover > .comp-docs-nav__row .comp-docs-nav__add,
+.comp-docs-nav__row:hover .comp-docs-nav__add,
+.comp-docs-nav__add:focus-visible {
+  opacity: 0.7;
+}
+
+.comp-docs-nav__row .comp-docs-nav__add:hover {
+  opacity: 1;
+}
