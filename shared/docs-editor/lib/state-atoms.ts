@@ -15,6 +15,9 @@ export const selectedFileAtom = atom<string[]>([]);
 export const navigatorWidthAtom = atom<number>(220);
 export const navigatorCollapsedAtom = atom<boolean>(false);
 export const openFilePathAtom = atom<string | null>(null);
+/** The open file's sync file id, with the path it belonged to: a rename made while
+ *  RightPlace was closed is followed by it (lib/rename-follow.ts). */
+export const openFileIdAtom = atom<{ path: string; id: string } | null>(null);
 export const showSourceAtom = atom<boolean>(false);
 export const graphModeAtom = atom<"global" | "target">("global");
 export const graphWidthAtom = atom<number>(400);

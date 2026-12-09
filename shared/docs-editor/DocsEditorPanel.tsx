@@ -18,6 +18,7 @@ import {
   navigatorWidthAtom,
   navigatorCollapsedAtom,
   openFilePathAtom,
+  openFileIdAtom,
   showSourceAtom,
   sourcePanelWidthAtom,
   showGraphAtom,
@@ -407,6 +408,7 @@ export default function DocsEditorPanel({
   const navWidth = state.useAtomValue(navigatorWidthAtom);
   const navCollapsed = state.useAtomValue(navigatorCollapsedAtom);
   const persistedOpenFilePath = state.useAtomValue(openFilePathAtom);
+  const persistedOpenFileId = state.useAtomValue(openFileIdAtom);
   const showSource = state.useAtomValue(showSourceAtom);
   const showGraph = state.useAtomValue(showGraphAtom);
   const [hoveredWikiLink, setHoveredWikiLink] = useState<HTMLElement | null>(null);
@@ -421,6 +423,7 @@ export default function DocsEditorPanel({
   const setNavWidth = state.useSetAtom(navigatorWidthAtom);
   const setNavCollapsed = state.useSetAtom(navigatorCollapsedAtom);
   const setPersistedOpenFilePath = state.useSetAtom(openFilePathAtom);
+  const setPersistedOpenFileId = state.useSetAtom(openFileIdAtom);
   const setShowSource = state.useSetAtom(showSourceAtom);
   const setShowGraph = state.useSetAtom(showGraphAtom);
   const setPersistedSourceWidth = state.useSetAtom(sourcePanelWidthAtom);
@@ -1782,8 +1785,13 @@ export default function DocsEditorPanel({
     const wait = renameWaitRef.current?.path === open ? renameWaitRef.current : null;
     if (entry?.fileId && !wait) {
       lastOpenIdRef.current = { path: open, id: entry.fileId };
+      // Kept with the open path, so a rename made while RightPlace was closed is followed too.
+      if (persistedOpenFileId?.path !== open || persistedOpenFileId.id !== entry.fileId) {
+        setPersistedOpenFileId({ path: open, id: entry.fileId });
+      }
       return;
     }
+    if (!lastOpenIdRef.current && persistedOpenFileId?.path === open) lastOpenIdRef.current = persistedOpenFileId;
     const last = lastOpenIdRef.current;
     if (!last || last.path !== open || entry?.fileId === last.id) return;
     const target = renamedKey(view.files, last.id, key);
@@ -1809,7 +1817,8 @@ export default function DocsEditorPanel({
       });
     }
     // The open file (persistedOpenFilePath follows every open and rename) is read again on a switch.
-  }, [folderSync, browserMode, folderPath, openFileRef, followOpenFileRename, showUnavailableFile, persistedOpenFilePath, readFileContent, handleUnavailableFile]);
+  }, [folderSync, browserMode, folderPath, openFileRef, followOpenFileRename, showUnavailableFile, persistedOpenFilePath, readFileContent, handleUnavailableFile,
+    persistedOpenFileId, setPersistedOpenFileId]);
 
   // The folder's notes (index-backed listNotes) for `[[` suggestions and for telling a link chip whether
   // its target exists. Kept for a few seconds; a changed list makes the chips look again.
