@@ -1,5 +1,6 @@
 import { useCallback } from "react";
 import { invoke } from "@tauri-apps/api/core";
+import type { LiveCommands } from "./live/commands.js";
 
 function callDocs<T>(verb: string, params: Record<string, unknown>): Promise<T> {
   return invoke<T>("cmd_method_invoke_devtool", { name: `@rightplace/docs.${verb}`, resourceId: "", paneId: null, params });
@@ -18,7 +19,7 @@ export function useSlashCommandItems(
       label: string;
       icon?: string;
       group: string;
-      action: (e: any) => void;
+      action: (commands: LiveCommands) => void;
     }> = [];
 
     // Format group
@@ -30,16 +31,16 @@ export function useSlashCommandItems(
           label: `Heading ${level}`,
           icon: `H${subscript}`,
           group: "Format",
-          action: (editor: any) => editor.chain().focus().toggleHeading({ level }).run(),
+          action: (c: LiveCommands) => c.toggleHeading(level),
         };
       }),
-      { id: "bullet", label: "Bullet List", icon: "•", group: "Format", action: (e: any) => e.chain().focus().toggleBulletList().run() },
-      { id: "numbered", label: "Numbered List", icon: "1.", group: "Format", action: (e: any) => e.chain().focus().toggleOrderedList().run() },
-      { id: "task", label: "Task List", icon: "☑", group: "Format", action: (e: any) => e.chain().focus().toggleTaskList().run() },
-      { id: "quote", label: "Blockquote", icon: "❝", group: "Format", action: (e: any) => e.chain().focus().toggleBlockquote().run() },
-      { id: "code", label: "Code Block", icon: "<>", group: "Format", action: (e: any) => e.chain().focus().toggleCodeBlock().run() },
-      { id: "hr", label: "Horizontal Rule", icon: "—", group: "Format", action: (e: any) => e.chain().focus().setHorizontalRule().run() },
-      { id: "table", label: "Table", icon: "⊞", group: "Format", action: (e: any) => e.chain().focus().insertTable({ rows: 3, cols: 3, withHeaderRow: true }).run() },
+      { id: "bullet", label: "Bullet List", icon: "•", group: "Format", action: (c: LiveCommands) => c.toggleList("bullet") },
+      { id: "numbered", label: "Numbered List", icon: "1.", group: "Format", action: (c: LiveCommands) => c.toggleList("numbered") },
+      { id: "task", label: "Task List", icon: "☑", group: "Format", action: (c: LiveCommands) => c.toggleList("task") },
+      { id: "quote", label: "Blockquote", icon: "❝", group: "Format", action: (c: LiveCommands) => c.toggleQuote() },
+      { id: "code", label: "Code Block", icon: "<>", group: "Format", action: (c: LiveCommands) => c.codeBlock() },
+      { id: "hr", label: "Horizontal Rule", icon: "—", group: "Format", action: (c: LiveCommands) => c.rule() },
+      { id: "table", label: "Table", icon: "⊞", group: "Format", action: (c: LiveCommands) => c.table() },
     );
 
     // Insert group — callouts
@@ -50,13 +51,7 @@ export function useSlashCommandItems(
         label: `${type.charAt(0).toUpperCase() + type.slice(1)} Callout`,
         icon: calloutIcons[type],
         group: "Insert",
-        action: (e: any) => {
-          e.chain().focus().insertContent({
-            type: "callout",
-            attrs: { type, title: "", collapsible: false, collapsed: false },
-            content: [{ type: "paragraph" }],
-          }).run();
-        },
+        action: (c: LiveCommands) => c.callout(type),
       });
     }
 
@@ -67,9 +62,7 @@ export function useSlashCommandItems(
         label: "Link to doc...",
         icon: "↗",
         group: "Link",
-        action: (e: any) => {
-          e.chain().focus().insertContent("[[").run();
-        },
+        action: (c: LiveCommands) => c.wikiLink(),
       });
     } else if (onWikiLinkCreate) {
       items.push({
@@ -77,14 +70,9 @@ export function useSlashCommandItems(
         label: "Link to doc...",
         icon: "↗",
         group: "Link",
-        action: async (e: any) => {
+        action: async (c: LiveCommands) => {
           const result = await onWikiLinkCreate();
-          if (result) {
-            e.chain().focus().insertContent({
-              type: "wikiLink",
-              attrs: { target: result.target, resourceId: result.resourceId || "" },
-            }).run();
-          }
+          if (result) c.insertText(`[[${result.target}]]`);
         },
       });
     }
@@ -96,7 +84,7 @@ export function useSlashCommandItems(
         label: "Insert template...",
         icon: "📄",
         group: "Template",
-        action: async (e: any) => {
+        action: async (c: LiveCommands) => {
           try {
             const templates = await callDocs<Array<{ name: string; fileName: string }>>("listTemplates", { folderPath });
             if (templates.length === 0) return;
@@ -104,7 +92,7 @@ export function useSlashCommandItems(
             if (!templateName) return;
             const content = await callDocs<string>("getTemplate", { folderPath, templateName });
             if (content) {
-              e.chain().focus().insertContent(content).run();
+              c.insertText(content);
             }
           } catch { /* template commands may not be available */ }
         },

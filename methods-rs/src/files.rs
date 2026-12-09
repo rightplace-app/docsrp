@@ -99,7 +99,7 @@ pub fn write_file(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
     let expected = params.get("expectedSha256").and_then(Value::as_str);
     let overwrite = params.get("overwrite").and_then(Value::as_bool).unwrap_or(true);
-    if expected.is_some() || !overwrite {
+    if (expected.is_some() || !overwrite) && text(&params, "content")?.len() <= crate::root::STREAM_TEXT_BYTES {
         let rel = relative(&params, "path")?;
         let content = text(&params, "content")?;
         Root::open(ctx)?.call("writeText", &rel, json!({
@@ -110,8 +110,10 @@ pub fn write_file(ctx: &Ctx, params: Value) -> R {
     if is_shared(ctx) {
         return invoke(ctx, "cmd_fs_write_file", pick(&params, &["path", "basePath", "content"]));
     }
+    // Large text (over STREAM_TEXT_BYTES) is streamed and carries no hash precondition: the guarded
+    // writer sends none above its own text limit (guarded-write.ts TEXT_HASH_LIMIT).
     let rel = relative(&params, "path")?;
-    Root::open(ctx)?.write_text(&rel, &text(&params, "content")?, true)?;
+    Root::open(ctx)?.write_text(&rel, &text(&params, "content")?, overwrite)?;
     Ok(Value::Null)
 }
 

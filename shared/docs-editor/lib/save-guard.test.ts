@@ -88,3 +88,18 @@ describe("save guard", () => {
     expect(textToSave(saved.guard)).toBeNull();
   });
 });
+
+describe("live editor text (origin text)", () => {
+  it("writes the file text verbatim, CRLF and trailing blank lines included", () => {
+    const file = "# Title\r\n\r\nBody\r\n\r\n\r\n";
+    const guard = loadedGuard(file, file);
+    const same = afterEdit(guard, file, "text", null);
+    expect(same.dirty).toBe(false);
+    expect(textToSave(same.guard)).toBeNull();
+    const edited = afterEdit(guard, file + "more", "text", null);
+    expect(edited.dirty).toBe(true);
+    expect(textToSave(edited.guard)).toBe(file + "more");
+    const saved = afterSave(edited.guard, file + "more", null);
+    expect(saved.dirty).toBe(false);
+  });
+});

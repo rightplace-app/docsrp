@@ -1,0 +1,580 @@
+// Live Preview: Markdown formatting drawn with decorations on the visible lines only
+// (design docs/design/docs-applet/live-markdown-editor.md, "Live Preview").
+// A construct shows its Markdown marks while the selection touches it; otherwise the marks are
+// hidden and the content is styled.
+
+import { syntaxTree } from "@codemirror/language";
+import { type EditorState, type Range, RangeSetBuilder, StateEffect, StateField, type Extension, Facet } from "@codemirror/state";
+import {
+  Decoration,
+  type DecorationSet,
+  EditorView,
+  ViewPlugin,
+  type ViewUpdate,
+  WidgetType,
+} from "@codemirror/view";
+import { toggleTaskAt } from "./commands.js";
+
+export interface LivePreviewHost {
+  resolveImageSrc?: (src: string) => string;
+  resolveWikiLink?: (target: string) => unknown | null;
+  onWikiLinkClick?: (target: string, anchor?: string) => void;
+  onTagClick?: (tag: string) => void;
+  openLink?: (url: string) => void;
+}
+
+/** The host callbacks, read at draw and click time (the editor updates the ref). */
+export const livePreviewHost = Facet.define<{ current: LivePreviewHost }, { current: LivePreviewHost }>({
+  combine: (values) => values[0] ?? { current: {} },
+});
+
+/** Turns all of Live Preview off (source mode). */
+export const sourceModeEffect = StateEffect.define<boolean>();
+export const sourceModeField = StateField.define<boolean>({
+  create: () => false,
+  update: (value, tr) => {
+    for (const effect of tr.effects) if (effect.is(sourceModeEffect)) value = effect.value;
+    return value;
+  },
+});
+
+const hide = Decoration.replace({});
+const lineClass = (cls: string) => Decoration.line({ class: cls });
+const mark = (cls: string, attributes?: Record<string, string>) => Decoration.mark({ class: cls, attributes });
+
+class BulletWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "cm-rp-bullet";
+    span.textContent = "•";
+    return span;
+  }
+}
+
+class CheckboxWidget extends WidgetType {
+  constructor(readonly checked: boolean, readonly bracket: number) { super(); }
+  eq(other: CheckboxWidget) { return other.checked === this.checked && other.bracket === this.bracket; }
+  toDOM(view: EditorView) {
+    const box = document.createElement("input");
+    box.type = "checkbox";
+    box.className = "cm-rp-task";
+    box.checked = this.checked;
+    box.setAttribute("aria-label", this.checked ? "Done" : "Not done");
+    box.addEventListener("mousedown", (event) => event.preventDefault());
+    box.addEventListener("click", (event) => {
+      event.preventDefault();
+      if (!view.state.readOnly) toggleTaskAt(view, this.bracket);
+    });
+    return box;
+  }
+  ignoreEvent() { return true; }
+}
+
+class LabelWidget extends WidgetType {
+  constructor(readonly label: string) { super(); }
+  eq(other: LabelWidget) { return other.label === this.label; }
+  toDOM() {
+    const span = document.createElement("span");
+    span.className = "cm-rp-callout-label";
+    span.textContent = this.label;
+    return span;
+  }
+}
+
+class RuleWidget extends WidgetType {
+  eq() { return true; }
+  toDOM() {
+    const hr = document.createElement("span");
+    hr.className = "cm-rp-rule";
+    return hr;
+  }
+}
+
+class ImageWidget extends WidgetType {
+  constructor(readonly src: string, readonly alt: string, readonly width: string | null) { super(); }
+  eq(other: ImageWidget) { return other.src === this.src && other.alt === this.alt && other.width === this.width; }
+  toDOM() {
+    const wrap = document.createElement("span");
+    wrap.className = "cm-rp-image";
+    const img = document.createElement("img");
+    img.src = this.src;
+    img.alt = this.alt;
+    img.draggable = false;
+    if (this.width) img.style.width = /^\d+$/.test(this.width) ? `${this.width}px` : this.width;
+    wrap.appendChild(img);
+    return wrap;
+  }
+  get estimatedHeight() { return 200; }
+}
+
+const WIKI = /\[\[([^\]\n|#]*)(#[^\]\n|]*)?(?:\|([^\]\n]*))?\]\]/g;
+const TAG = /(^|[\s(])#([\p{L}\p{N}_/-]*[\p{L}_/-][\p{L}\p{N}_/-]*)/gu;
+const HIGHLIGHT = /==(?!=|\s)([^\n]+?)(?<!\s)==(?!=)/g;
+const HTML_IMG = /<img\b[^>]*>/gi;
+const CALLOUT = /^>\s*\[!(\w+)\]([+-])?\s*(.*)$/;
+
+function attr(tag: string, name: string): string | null {
+  const match = new RegExp(`\\b${name}\\s*=\\s*("([^"]*)"|'([^']*)'|([^\\s>]+))`, "i").exec(tag);
+  return match ? (match[2] ?? match[3] ?? match[4] ?? "") : null;
+}
+
+/** False while drawing for an unfocused editor: an opened note shows formatting, not marks. */
+let selectionShown = true;
+
+function touches(state: EditorState, from: number, to: number): boolean {
+  if (!selectionShown) return false;
+  for (const range of state.selection.ranges) {
+    if (range.from <= to && range.to >= from) return true;
+  }
+  return false;
+}
+
+function lineTouched(state: EditorState, from: number, to: number): boolean {
+  const start = state.doc.lineAt(from).from;
+  const end = state.doc.lineAt(to).to;
+  return touches(state, start, end);
+}
+
+const CODE_NODES = new Set(["InlineCode", "FencedCode", "CodeBlock", "HTMLBlock", "CommentBlock"]);
+
+function inCode(state: EditorState, pos: number): boolean {
+  let node: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(state).resolveInner(pos, 1);
+  for (; node; node = node.parent) if (CODE_NODES.has(node.name)) return true;
+  return false;
+}
+
+function build(view: EditorView): DecorationSet {
+  const { state } = view;
+  if (state.field(sourceModeField, false)) return Decoration.none;
+  const host = state.facet(livePreviewHost).current;
+  const out: Range<Decoration>[] = [];
+  const tree = syntaxTree(state);
+  selectionShown = view.hasFocus;
+  try {
+
+  for (const { from, to } of view.visibleRanges) {
+    tree.iterate({
+      from,
+      to,
+      enter: (node) => {
+        const name = node.name;
+        const heading = /^ATXHeading(\d)$/.exec(name) ?? /^SetextHeading(\d)$/.exec(name);
+        if (heading) {
+          const line = state.doc.lineAt(node.from);
+          out.push(lineClass(`cm-rp-h cm-rp-h${heading[1]}`).range(line.from));
+          return;
+        }
+        switch (name) {
+          case "HeaderMark": {
+            if (lineTouched(state, node.from, node.to)) return;
+            const parent = node.node.parent?.name ?? "";
+            if (parent.startsWith("SetextHeading")) {
+              out.push(hide.range(node.from, node.to));
+              return;
+            }
+            // `## ` (the mark and the space after it), or a closing `##`.
+            let end = node.to;
+            if (state.sliceDoc(end, end + 1) === " ") end++;
+            out.push(hide.range(node.from, end));
+            return;
+          }
+          case "EmphasisMark":
+          case "StrikethroughMark":
+          case "CodeMark": {
+            const parent = node.node.parent;
+            if (!parent || parent.name === "FencedCode") return;
+            if (touches(state, parent.from, parent.to)) return;
+            out.push(hide.range(node.from, node.to));
+            return;
+          }
+          case "Emphasis":
+            out.push(mark("cm-rp-em").range(node.from, node.to));
+            return;
+          case "StrongEmphasis":
+            out.push(mark("cm-rp-strong").range(node.from, node.to));
+            return;
+          case "Strikethrough":
+            out.push(mark("cm-rp-strike").range(node.from, node.to));
+            return;
+          case "InlineCode":
+            out.push(mark("cm-rp-code").range(node.from, node.to));
+            return;
+          case "Link": {
+            // `[!type]` opens a callout; it is not a link.
+            if (state.sliceDoc(node.from, node.from + 2) === "[!") return false;
+            const n = node.node;
+            const marks = n.getChildren("LinkMark");
+            const url = n.getChild("URL");
+            if (marks.length < 2 || node.to <= node.from) return;
+            const textEnd = marks[1].from;
+            const href = url ? state.sliceDoc(url.from, url.to) : "";
+            out.push(mark("cm-rp-link", { "data-href": href }).range(marks[0].to, Math.max(marks[0].to, textEnd)));
+            if (!touches(state, node.from, node.to)) {
+              out.push(hide.range(marks[0].from, marks[0].to));
+              out.push(hide.range(textEnd, node.to));
+            }
+            return false;
+          }
+          case "Image": {
+            const n = node.node;
+            const url = n.getChild("URL");
+            const marks = n.getChildren("LinkMark");
+            if (!url || marks.length < 2) return false;
+            const src = state.sliceDoc(url.from, url.to);
+            const alt = state.sliceDoc(marks[0].to, marks[1].from);
+            const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
+            const widget = Decoration.widget({ widget: new ImageWidget(resolved, alt, null), side: 1 });
+            if (touches(state, node.from, node.to)) {
+              out.push(widget.range(node.to));
+            } else {
+              out.push(Decoration.replace({ widget: new ImageWidget(resolved, alt, null) }).range(node.from, node.to));
+            }
+            return false;
+          }
+          case "ListMark": {
+            const item = node.node.parent;
+            const listName = item?.parent?.name;
+            const isTask = !!item?.getChild("Task");
+            if (listName === "BulletList" && !isTask && !touches(state, node.from, node.to + 1)) {
+              out.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to));
+            }
+            return;
+          }
+          case "TaskMarker": {
+            const checked = /x/i.test(state.sliceDoc(node.from, node.to));
+            if (touches(state, node.from, node.to)) return;
+            // Hide the list mark before the box: `- [ ]` reads as one checkbox.
+            const line = state.doc.lineAt(node.from);
+            const listMark = /^(\s*)([-*+]|\d+[.)])\s+$/.exec(state.sliceDoc(line.from, node.from));
+            const start = listMark ? line.from + listMark[1].length : node.from;
+            out.push(Decoration.replace({ widget: new CheckboxWidget(checked, node.from) }).range(start, node.to));
+            if (checked) out.push(lineClass("cm-rp-task-done").range(line.from));
+            return;
+          }
+          case "Blockquote": {
+            const first = state.doc.lineAt(node.from);
+            const callout = CALLOUT.exec(first.text);
+            const last = state.doc.lineAt(node.to);
+            for (let n = first.number; n <= last.number; n++) {
+              const line = state.doc.line(n);
+              if (line.from > to || line.to < from) continue;
+              out.push(lineClass(callout ? `cm-rp-callout cm-rp-callout--${callout[1].toLowerCase()}${n === first.number ? " cm-rp-callout__title" : ""}` : "cm-rp-quote").range(line.from));
+            }
+            // `[!type]` (and `+`/`-`) is hidden on a callout title line that is not being edited; a
+            // title-less callout shows its type name instead.
+            if (callout && !lineTouched(state, first.from, first.to)) {
+              const marker = /\[!\w+\][+-]?\s*/.exec(first.text);
+              if (marker) {
+                const start = first.from + marker.index;
+                const end = start + marker[0].length;
+                const label = callout[1].charAt(0).toUpperCase() + callout[1].slice(1).toLowerCase();
+                out.push(callout[3].trim()
+                  ? hide.range(start, end)
+                  : Decoration.replace({ widget: new LabelWidget(label) }).range(start, end));
+              }
+            }
+            return;
+          }
+          case "QuoteMark": {
+            if (lineTouched(state, node.from, node.to)) return;
+            let end = node.to;
+            if (state.sliceDoc(end, end + 1) === " ") end++;
+            out.push(hide.range(node.from, end));
+            return;
+          }
+          case "HorizontalRule": {
+            if (lineTouched(state, node.from, node.to)) return;
+            out.push(Decoration.replace({ widget: new RuleWidget() }).range(node.from, node.to));
+            return;
+          }
+          case "FencedCode": {
+            const first = state.doc.lineAt(node.from);
+            const last = state.doc.lineAt(node.to);
+            for (let n = first.number; n <= last.number; n++) {
+              const line = state.doc.line(n);
+              if (line.from > to || line.to < from) continue;
+              const edge = n === first.number ? " cm-rp-fence--first" : n === last.number ? " cm-rp-fence--last" : "";
+              out.push(lineClass(`cm-rp-fence${edge}`).range(line.from));
+            }
+            return;
+          }
+          case "HTMLTag":
+          case "HTMLBlock": {
+            const text = state.sliceDoc(node.from, node.to);
+            HTML_IMG.lastIndex = 0;
+            for (let m; (m = HTML_IMG.exec(text));) {
+              const src = attr(m[0], "src");
+              if (!src) continue;
+              const start = node.from + m.index;
+              const end = start + m[0].length;
+              const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
+              const widget = new ImageWidget(resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"));
+              if (touches(state, start, end)) out.push(Decoration.widget({ widget, side: 1 }).range(end));
+              else out.push(Decoration.replace({ widget }).range(start, end));
+            }
+            return false;
+          }
+        }
+        return;
+      },
+    });
+
+    // Docs syntax that the Markdown grammar does not know: wiki links, tags, ==highlight==.
+    for (let pos = from; pos <= to;) {
+      const line = state.doc.lineAt(pos);
+      const text = line.text;
+      if (text.includes("[[")) {
+        WIKI.lastIndex = 0;
+        for (let m; (m = WIKI.exec(text));) {
+          const start = line.from + m.index;
+          const end = start + m[0].length;
+          if (inCode(state, start)) continue;
+          const target = m[1].trim();
+          const anchor = m[2]?.slice(1);
+          const resolved = host.resolveWikiLink ? host.resolveWikiLink(target) !== null : true;
+          const cls = `cm-rp-wiki${resolved ? "" : " cm-rp-wiki--unresolved"}`;
+          const attrs = { "data-wiki-link": target, ...(anchor ? { "data-wiki-anchor": anchor } : {}) };
+          if (touches(state, start, end)) {
+            out.push(mark(cls, attrs).range(start, end));
+          } else {
+            const shownFrom = m[3] !== undefined ? end - 2 - m[3].length : start + 2;
+            const shownTo = end - 2;
+            out.push(hide.range(start, shownFrom));
+            if (shownTo > shownFrom) out.push(mark(cls, attrs).range(shownFrom, shownTo));
+            out.push(hide.range(shownTo, end));
+          }
+        }
+      }
+      if (text.includes("#")) {
+        TAG.lastIndex = 0;
+        for (let m; (m = TAG.exec(text));) {
+          const start = line.from + m.index + m[1].length;
+          const end = start + 1 + m[2].length;
+          // `# Heading` has a space; `[[a#b]]` and URLs are skipped by the code / link checks.
+          if (inCode(state, start)) continue;
+          const node = syntaxTree(state).resolveInner(start, 1);
+          if (node.name === "URL" || node.name === "HeaderMark" || node.parent?.name === "Link") continue;
+          out.push(mark("cm-rp-tag", { "data-tag": m[2] }).range(start, end));
+        }
+      }
+      if (text.includes("==")) {
+        HIGHLIGHT.lastIndex = 0;
+        for (let m; (m = HIGHLIGHT.exec(text));) {
+          const start = line.from + m.index;
+          const end = start + m[0].length;
+          if (inCode(state, start)) continue;
+          if (touches(state, start, end)) {
+            out.push(mark("cm-rp-highlight").range(start, end));
+          } else {
+            out.push(hide.range(start, start + 2));
+            out.push(mark("cm-rp-highlight").range(start + 2, end - 2));
+            out.push(hide.range(end - 2, end));
+          }
+        }
+      }
+      pos = line.to + 1;
+    }
+  }
+  } finally {
+    selectionShown = true;
+  }
+  return Decoration.set(out, true);
+}
+
+const inlinePreview = ViewPlugin.fromClass(
+  class {
+    decorations: DecorationSet;
+    constructor(view: EditorView) {
+      this.decorations = build(view);
+    }
+    update(update: ViewUpdate) {
+      if (
+        update.docChanged || update.viewportChanged || update.selectionSet || update.focusChanged ||
+        syntaxTree(update.startState) !== syntaxTree(update.state) ||
+        update.startState.field(sourceModeField, false) !== update.state.field(sourceModeField, false)
+      ) {
+        this.decorations = build(update.view);
+      }
+    }
+  },
+  { decorations: (plugin) => plugin.decorations },
+);
+
+// ── Tables: block widgets, which CodeMirror accepts only from state ─────────────────────────────
+
+class TableWidget extends WidgetType {
+  constructor(readonly source: string, readonly from: number) { super(); }
+  eq(other: TableWidget) { return other.source === this.source && other.from === this.from; }
+  toDOM(view: EditorView) {
+    const rows = this.source.split("\n").filter((line) => line.trim() !== "");
+    const split = (line: string) => {
+      let text = line.trim();
+      if (text.startsWith("|")) text = text.slice(1);
+      if (text.endsWith("|") && !text.endsWith("\\|")) text = text.slice(0, -1);
+      return text.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
+    };
+    const aligns = rows[1] ? split(rows[1]).map((cell) =>
+      cell.startsWith(":") && cell.endsWith(":") ? "center" : cell.endsWith(":") ? "right" : "") : [];
+    const wrap = document.createElement("div");
+    wrap.className = "cm-rp-table";
+    wrap.dataset.rpTableFrom = String(this.from);
+    wrap.dataset.rpTableTo = String(this.from + this.source.length);
+    const table = document.createElement("table");
+    rows.forEach((row, index) => {
+      if (index === 1) return;
+      const tr = document.createElement("tr");
+      split(row).forEach((cell, column) => {
+        const td = document.createElement(index === 0 ? "th" : "td");
+        td.textContent = cell;
+        // Row 0 is the header; body rows count from 1 (table.ts editTable).
+        td.dataset.rpTableRow = String(index === 0 ? 0 : index - 1);
+        td.dataset.rpTableCol = String(column);
+        if (aligns[column]) td.style.textAlign = aligns[column];
+        tr.appendChild(td);
+      });
+      table.appendChild(tr);
+    });
+    wrap.appendChild(table);
+    // A click shows the table's Markdown for editing.
+    wrap.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      view.dispatch({ selection: { anchor: this.from }, scrollIntoView: false });
+      view.focus();
+    });
+    return wrap;
+  }
+  ignoreEvent() { return false; }
+}
+
+const regionEffect = StateEffect.define<{ from: number; to: number }>();
+
+/** Whether the editor has focus, kept in state so the table field (state-only) can read it. */
+const focusEffect = StateEffect.define<boolean>();
+const focusField = StateField.define<boolean>({
+  create: () => false,
+  update: (value, tr) => {
+    for (const effect of tr.effects) if (effect.is(focusEffect)) value = effect.value;
+    return value;
+  },
+});
+const focusReporter = ViewPlugin.fromClass(class {
+  update(update: ViewUpdate) {
+    if (!update.focusChanged) return;
+    const view = update.view;
+    const focused = view.hasFocus;
+    requestAnimationFrame(() => {
+      if (view.dom.isConnected && view.state.field(focusField, false) !== focused) {
+        view.dispatch({ effects: focusEffect.of(focused) });
+      }
+    });
+  }
+});
+
+interface TableState {
+  region: { from: number; to: number };
+  decorations: DecorationSet;
+}
+
+function buildTables(state: EditorState, region: { from: number; to: number }): DecorationSet {
+  if (state.field(sourceModeField, false)) return Decoration.none;
+  const builder = new RangeSetBuilder<Decoration>();
+  const from = Math.max(0, region.from);
+  const to = Math.min(state.doc.length, region.to);
+  syntaxTree(state).iterate({
+    from,
+    to,
+    enter: (node) => {
+      if (node.name !== "Table") return;
+      const start = state.doc.lineAt(node.from).from;
+      const end = state.doc.lineAt(node.to).to;
+      if (!state.field(focusField, false) || !touches(state, start, end)) {
+        builder.add(start, end, Decoration.replace({ widget: new TableWidget(state.sliceDoc(start, end), start), block: true }));
+      }
+      return false;
+    },
+  });
+  return builder.finish();
+}
+
+const tableField = StateField.define<TableState>({
+  create: (state) => {
+    const region = { from: 0, to: Math.min(state.doc.length, 20000) };
+    return { region, decorations: buildTables(state, region) };
+  },
+  update: (value, tr) => {
+    let region = value.region;
+    let changed = false;
+    for (const effect of tr.effects) {
+      if (effect.is(regionEffect)) {
+        region = effect.value;
+        changed = true;
+      }
+      if (effect.is(sourceModeEffect) || effect.is(focusEffect)) changed = true;
+    }
+    if (tr.docChanged) {
+      region = { from: tr.changes.mapPos(region.from, -1), to: tr.changes.mapPos(region.to, 1) };
+      changed = true;
+    }
+    if (!changed && !tr.selection && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
+    return { region, decorations: buildTables(tr.state, region) };
+  },
+  provide: (field) => EditorView.decorations.from(field, (value) => value.decorations),
+});
+
+/** Reports the area around the viewport (two screens each way) to the table field. */
+const tableRegion = ViewPlugin.fromClass(class {
+  last = { from: -1, to: -1 };
+  constructor(view: EditorView) { this.report(view); }
+  update(update: ViewUpdate) {
+    if (update.viewportChanged || update.docChanged) this.report(update.view);
+  }
+  report(view: EditorView) {
+    const { from, to } = view.viewport;
+    const span = Math.max(to - from, 4000);
+    const region = { from: Math.max(0, from - 2 * span), to: Math.min(view.state.doc.length, to + 2 * span) };
+    if (region.from >= this.last.from && region.to <= this.last.to && this.last.to - this.last.from < 8 * span) return;
+    this.last = region;
+    // Not inside an update: dispatch on the next frame.
+    requestAnimationFrame(() => {
+      if (view.dom.isConnected && view.state.field(tableField, false)) view.dispatch({ effects: regionEffect.of(region) });
+    });
+  }
+});
+
+/** Clicks on wiki links, tags and links (Cmd/Ctrl+click for Markdown links). */
+const clicks = EditorView.domEventHandlers({
+  mousedown(event, view) {
+    const target = event.target as HTMLElement | null;
+    if (!target || event.button !== 0) return false;
+    const host = view.state.facet(livePreviewHost).current;
+    const wiki = target.closest<HTMLElement>("[data-wiki-link]");
+    if (wiki) {
+      // A shown link opens on click; while its Markdown is shown (being edited), on Cmd/Ctrl+click.
+      const pos = view.posAtDOM(wiki);
+      if (event.metaKey || event.ctrlKey || !touches(view.state, pos, pos)) {
+        event.preventDefault();
+        host.onWikiLinkClick?.(wiki.dataset.wikiLink ?? "", wiki.dataset.wikiAnchor);
+        return true;
+      }
+    }
+    const tag = target.closest<HTMLElement>("[data-tag]");
+    if (tag && (event.metaKey || event.ctrlKey)) {
+      event.preventDefault();
+      host.onTagClick?.(tag.dataset.tag ?? "");
+      return true;
+    }
+    const link = target.closest<HTMLElement>("[data-href]");
+    if (link && (event.metaKey || event.ctrlKey) && link.dataset.href) {
+      event.preventDefault();
+      host.openLink?.(link.dataset.href);
+      return true;
+    }
+    return false;
+  },
+});
+
+export function livePreview(): Extension {
+  return [sourceModeField, focusField, focusReporter, inlinePreview, tableField, tableRegion, clicks];
+}

@@ -1,0 +1,717 @@
+// The Docs Markdown editor: CodeMirror 6 with Live Preview (design
+// docs/design/docs-applet/live-markdown-editor.md). It edits the note body text itself, draws only
+// the visible lines, and so opens and edits files of several megabytes without blocking the window.
+
+import { forwardRef, useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import {
+  autocompletion,
+  type Completion,
+  type CompletionContext,
+  type CompletionResult,
+  completionKeymap,
+} from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from "@codemirror/commands";
+import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
+import { LanguageDescription, syntaxHighlighting } from "@codemirror/language";
+import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
+import { drawSelection, dropCursor, EditorView, keymap } from "@codemirror/view";
+import { classHighlighter } from "@lezer/highlight";
+import { javascript } from "@codemirror/lang-javascript";
+import { json } from "@codemirror/lang-json";
+import { css } from "@codemirror/lang-css";
+import { html } from "@codemirror/lang-html";
+import { python } from "@codemirror/lang-python";
+import { sql } from "@codemirror/lang-sql";
+import { rust } from "@codemirror/lang-rust";
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, useAppletStateBridge } from "@rightplace/ui";
+import {
+  Bold,
+  CheckSquare,
+  Code,
+  Highlighter,
+  Image as ImageIcon,
+  Italic,
+  Link2,
+  List,
+  ListOrdered,
+  Minus,
+  Quote,
+  Redo2,
+  SquareCode,
+  Strikethrough,
+  Table as TableIcon,
+  Undo2,
+} from "lucide-react";
+import {
+  codeBlock,
+  headingLevelAt,
+  insertBlock,
+  link,
+  liveCommands,
+  type LiveCommands,
+  setHeading,
+  TABLE_TEMPLATE,
+  toggleInline,
+  toggleList,
+  toggleQuote,
+} from "./commands.js";
+import { livePreview, livePreviewHost, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
+import { countText, type LiveHeading, scanHeadings } from "./outline.js";
+import {
+  findCount,
+  findNext,
+  findPrevious,
+  findQueryField,
+  liveFind,
+  makeQuery,
+  replaceAll,
+  replaceCurrent,
+  setFindQuery,
+} from "./search.js";
+import "./live-editor.css";
+
+/** Above this many characters `onChange` is called at most every LARGE_CHANGE_MS. */
+const LARGE_DOC = 1_000_000;
+const LARGE_CHANGE_MS = 250;
+const OUTLINE_MS = 300;
+const VIEW_SAVE_MS = 400;
+
+export interface LiveSlashItem {
+  id: string;
+  label: string;
+  icon?: string;
+  description?: string;
+  group: string;
+  action: (commands: LiveCommands) => void;
+}
+
+export interface LiveLinkTarget {
+  id: string;
+  label: string;
+  description?: string;
+  target: string;
+  create?: boolean;
+}
+
+export interface LiveMarkdownEditorProps {
+  onChange?: (markdown: string) => void;
+  onImageDrop?: (file: File) => Promise<string>;
+  onImagePaste?: (file: File) => Promise<string>;
+  onImageInsert?: () => Promise<string | null>;
+  captureImageInsertionGuard?: () => () => boolean;
+  resolveImageSrc?: (src: string) => string;
+  /** Turns an inserted image URL back into the Markdown path (the inverse of resolveImageSrc). */
+  unresolveImageSrc?: (src: string) => string;
+  onStatsChange?: (stats: { wordCount: number; charCount: number }) => void;
+  onContextMenu?: (event: MouseEvent) => void;
+  getSlashCommandItems?: (query: string) => LiveSlashItem[];
+  onWikiLinkClick?: (target: string, anchor?: string) => void;
+  resolveWikiLink?: (target: string) => unknown | null;
+  getLinkTargets?: (query: string) => LiveLinkTarget[] | Promise<LiveLinkTarget[]>;
+  onCreateLinkTarget?: (target: string) => void;
+  onTagClick?: (tag: string) => void;
+  onHeadingsChange?: (headings: LiveHeading[]) => void;
+  toolbarContainer?: HTMLElement | null;
+  toolbarExtra?: React.ReactNode;
+  /** Persists `{scrollTop, anchor, head}` per document (applet state `ui:live:<stateId>`). */
+  stateId?: string;
+  readOnly?: boolean;
+  /** Plain Markdown, no Live Preview. */
+  sourceMode?: boolean;
+  className?: string;
+}
+
+export interface LiveSearch {
+  set(query: string, replace: string, caseSensitive: boolean): void;
+  next(): void;
+  prev(): void;
+  replaceOne(replace: string): void;
+  replaceAll(replace: string): void;
+  clear(): void;
+  count(): { current: number; total: number };
+}
+
+export interface LiveMarkdownEditorRef {
+  view: EditorView | null;
+  focus(): void;
+  blur(): void;
+  isEmpty(): boolean;
+  getMarkdown(): string;
+  /** Kept for the content cache, which stores Markdown only. */
+  getHTML(): string;
+  setContent(markdown: string): void;
+  captureDocumentGuard(): () => boolean;
+  focusAt(offset: number): void;
+  lineOffset(line: number): number;
+  headings(): LiveHeading[];
+  insertImageAt(at: { from: number; to: number }, url: string, alt?: string): void;
+  insertWikiLink(from: number, to: number, target: string, alias?: string): void;
+  getCursor(): number;
+  setCursor(offset: number): void;
+  getSelection(): { from: number; to: number; text: string };
+  setSelection(from: number, to: number): void;
+  replaceSelection(text: string): void;
+  searchInDoc(query: string, opts?: { regex?: boolean; caseSensitive?: boolean }): Array<{ from: number; to: number }>;
+  search: LiveSearch;
+}
+
+const FENCE_LANGUAGES = [
+  LanguageDescription.of({ name: "JavaScript", alias: ["js", "jsx", "javascript", "mjs", "cjs"], support: javascript({ jsx: true }) }),
+  LanguageDescription.of({ name: "TypeScript", alias: ["ts", "tsx", "typescript"], support: javascript({ jsx: true, typescript: true }) }),
+  LanguageDescription.of({ name: "JSON", alias: ["json", "jsonc"], support: json() }),
+  LanguageDescription.of({ name: "CSS", alias: ["css", "scss", "less"], support: css() }),
+  LanguageDescription.of({ name: "HTML", alias: ["html", "xml", "svg"], support: html() }),
+  LanguageDescription.of({ name: "Python", alias: ["py", "python"], support: python() }),
+  LanguageDescription.of({ name: "SQL", alias: ["sql", "sqlite", "postgres", "mysql"], support: sql() }),
+  LanguageDescription.of({ name: "Rust", alias: ["rs", "rust"], support: rust() }),
+];
+
+function lineSeparatorFor(text: string): string | undefined {
+  const crlf = text.split("\r\n").length - 1;
+  if (!crlf) return undefined;
+  const lf = text.split("\n").length - 1 - crlf;
+  return crlf > lf ? "\r\n" : undefined;
+}
+
+function findInText(text: string, query: string, opts?: { regex?: boolean; caseSensitive?: boolean }) {
+  const out: Array<{ from: number; to: number }> = [];
+  if (!query) return out;
+  let re: RegExp;
+  try {
+    re = new RegExp(opts?.regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), opts?.caseSensitive ? "g" : "gi");
+  } catch {
+    return out;
+  }
+  for (let m; (m = re.exec(text)) && out.length < 10000;) {
+    if (m[0].length === 0) { re.lastIndex++; continue; }
+    out.push({ from: m.index, to: m.index + m[0].length });
+  }
+  return out;
+}
+
+export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdownEditorProps>(function LiveMarkdownEditor(props, ref) {
+  const { toolbarContainer, toolbarExtra, stateId, readOnly = false, sourceMode = false, className } = props;
+  const propsRef = useRef(props);
+  propsRef.current = props;
+  const hostRef = useRef<LivePreviewHost>({});
+  hostRef.current = {
+    resolveImageSrc: props.resolveImageSrc,
+    resolveWikiLink: props.resolveWikiLink,
+    onWikiLinkClick: props.onWikiLinkClick,
+    onTagClick: props.onTagClick,
+    openLink: (url) => { window.open(url, "_blank", "noopener"); },
+  };
+  const parentRef = useRef<HTMLDivElement>(null);
+  const viewRef = useRef<EditorView | null>(null);
+  const generationRef = useRef(0);
+  const loadingRef = useRef(false);
+  const changeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const outlineTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const headingsRef = useRef<LiveHeading[]>([]);
+  const [headingLevel, setHeadingLevel] = useState(0);
+  const editableCompartment = useRef(new Compartment()).current;
+  const separatorCompartment = useRef(new Compartment()).current;
+  const bridge = useAppletStateBridge();
+  const bridgeRef = useRef(bridge);
+  bridgeRef.current = bridge;
+  const stateIdRef = useRef(stateId);
+  const readOnlyRef = useRef(readOnly);
+  readOnlyRef.current = readOnly;
+  const sourceModeRef = useRef(sourceMode);
+  sourceModeRef.current = sourceMode;
+  const viewSaveTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const emitChange = useCallback((view: EditorView) => {
+    const onChange = propsRef.current.onChange;
+    if (!onChange) return;
+    if (view.state.doc.length <= LARGE_DOC) {
+      onChange(view.state.sliceDoc());
+      return;
+    }
+    if (changeTimerRef.current) return;
+    changeTimerRef.current = setTimeout(() => {
+      changeTimerRef.current = null;
+      if (viewRef.current === view) propsRef.current.onChange?.(view.state.sliceDoc());
+    }, LARGE_CHANGE_MS);
+  }, []);
+
+  /** A pending throttled change is delivered now (before a save or a document switch). */
+  const flushChange = useCallback(() => {
+    if (!changeTimerRef.current) return;
+    clearTimeout(changeTimerRef.current);
+    changeTimerRef.current = null;
+    const view = viewRef.current;
+    if (view) propsRef.current.onChange?.(view.state.sliceDoc());
+  }, []);
+
+  const runOutline = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return;
+    headingsRef.current = scanHeadings(view.state.doc);
+    propsRef.current.onHeadingsChange?.(headingsRef.current);
+    propsRef.current.onStatsChange?.(countText(view.state.doc));
+  }, []);
+
+  const scheduleOutline = useCallback((delay = OUTLINE_MS) => {
+    if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current);
+    outlineTimerRef.current = setTimeout(() => {
+      outlineTimerRef.current = null;
+      runOutline();
+    }, delay);
+  }, [runOutline]);
+
+  const viewSnapshot = useCallback(() => {
+    const view = viewRef.current;
+    if (!view) return null;
+    const { anchor, head } = view.state.selection.main;
+    return JSON.stringify({ scrollTop: view.scrollDOM.scrollTop, anchor, head });
+  }, []);
+
+  const saveViewState = useCallback((id: string | undefined = stateIdRef.current) => {
+    const value = viewSnapshot();
+    if (!id || !value || !bridgeRef.current) return;
+    void bridgeRef.current.set(`ui:live:${id}`, value).catch(() => {});
+  }, [viewSnapshot]);
+
+  const scheduleViewSave = useCallback(() => {
+    if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
+    viewSaveTimerRef.current = setTimeout(() => {
+      viewSaveTimerRef.current = null;
+      saveViewState();
+    }, VIEW_SAVE_MS);
+  }, [saveViewState]);
+
+  const restoreViewState = useCallback((generation: number) => {
+    const id = stateIdRef.current;
+    const b = bridgeRef.current;
+    if (!id || !b) return;
+    void b.get(`ui:live:${id}`).then((raw) => {
+      const view = viewRef.current;
+      if (!raw || !view || generationRef.current !== generation) return;
+      try {
+        const saved = JSON.parse(raw) as { scrollTop?: number; anchor?: number; head?: number };
+        const len = view.state.doc.length;
+        const anchor = Math.min(len, Math.max(0, saved.anchor ?? 0));
+        const head = Math.min(len, Math.max(0, saved.head ?? anchor));
+        view.dispatch({ selection: EditorSelection.single(anchor, head) });
+        requestAnimationFrame(() => {
+          if (viewRef.current === view && generationRef.current === generation && typeof saved.scrollTop === "number") {
+            view.scrollDOM.scrollTop = saved.scrollTop;
+          }
+        });
+      } catch {
+        /* a broken record is ignored */
+      }
+    }).catch(() => {});
+  }, []);
+
+  const toMarkdownSrc = useCallback((url: string) => propsRef.current.unresolveImageSrc?.(url) ?? url, []);
+
+  const insertImageFile = useCallback(async (view: EditorView, file: File, save: (file: File) => Promise<string>) => {
+    const guard = propsRef.current.captureImageInsertionGuard?.();
+    const generation = generationRef.current;
+    const at = view.state.selection.main;
+    const url = await save(file);
+    if (!url || viewRef.current !== view || generationRef.current !== generation || (guard && !guard())) return;
+    insertImage(view, { from: Math.min(at.from, view.state.doc.length), to: Math.min(at.to, view.state.doc.length) }, toMarkdownSrc(url), "");
+  }, [toMarkdownSrc]);
+
+  const slashSource = useCallback((context: CompletionContext): CompletionResult | null => {
+    const get = propsRef.current.getSlashCommandItems;
+    if (!get) return null;
+    const match = context.matchBefore(/(?:^|\s)\/[\w-]*$/);
+    if (!match) return null;
+    const slash = match.text.lastIndexOf("/");
+    const from = match.from + slash;
+    const query = match.text.slice(slash + 1);
+    const items = get(query);
+    if (!items.length) return null;
+    return {
+      from,
+      filter: false,
+      options: items.map((item): Completion => ({
+        label: item.label,
+        detail: item.icon,
+        info: item.description,
+        section: item.group,
+        apply: (view, _completion, applyFrom, applyTo) => {
+          view.dispatch({ changes: { from: applyFrom, to: applyTo, insert: "" } });
+          item.action(liveCommands(view));
+        },
+      })),
+    };
+  }, []);
+
+  const linkSource = useCallback(async (context: CompletionContext): Promise<CompletionResult | null> => {
+    const get = propsRef.current.getLinkTargets;
+    if (!get) return null;
+    const match = context.matchBefore(/\[\[[^\]\n|#]*$/);
+    if (!match) return null;
+    const query = match.text.slice(2);
+    const items = await get(query);
+    if (!items.length) return null;
+    // A closing `]]` already typed after the cursor is reused.
+    const after = context.state.sliceDoc(context.pos, context.pos + 2);
+    return {
+      from: match.from,
+      to: after === "]]" ? context.pos + 2 : context.pos,
+      filter: false,
+      options: items.map((item): Completion => ({
+        label: item.label,
+        detail: item.description,
+        section: item.create ? "New" : "Notes",
+        apply: (view, _completion, applyFrom, applyTo) => {
+          const insert = `[[${item.target}]]`;
+          view.dispatch({
+            changes: { from: applyFrom, to: applyTo, insert },
+            selection: EditorSelection.cursor(applyFrom + insert.length),
+          });
+          if (item.create) propsRef.current.onCreateLinkTarget?.(item.target);
+        },
+      })),
+    };
+  }, []);
+
+  // Created once; documents are swapped with setState.
+  const extensionsRef = useRef<Extension[] | null>(null);
+  if (!extensionsRef.current) {
+    extensionsRef.current = [
+      history(),
+      drawSelection(),
+      dropCursor(),
+      EditorView.lineWrapping,
+      EditorView.contentAttributes.of({ autocorrect: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Document" }),
+      markdown({ base: markdownLanguage, codeLanguages: FENCE_LANGUAGES, addKeymap: true }),
+      syntaxHighlighting(classHighlighter),
+      livePreviewHost.of(hostRef),
+      livePreview(),
+      liveFind(),
+      autocompletion({ override: [slashSource, linkSource], icons: false, activateOnTyping: true }),
+      keymap.of([
+        { key: "Mod-b", run: (view) => toggleInline(view, "**") },
+        { key: "Mod-i", run: (view) => toggleInline(view, "*") },
+        { key: "Mod-Shift-x", run: (view) => toggleInline(view, "~~") },
+        { key: "Mod-e", run: (view) => toggleInline(view, "`") },
+        { key: "Mod-Shift-h", run: (view) => toggleInline(view, "==") },
+        { key: "Mod-k", run: (view) => link(view) },
+        ...completionKeymap,
+        ...historyKeymap,
+        indentWithTab,
+        ...defaultKeymap,
+      ]),
+      EditorView.updateListener.of((update) => {
+        if (update.docChanged && !loadingRef.current) {
+          emitChange(update.view);
+          scheduleOutline(update.state.doc.length > LARGE_DOC ? 1000 : OUTLINE_MS);
+        }
+        if (update.selectionSet || update.docChanged) {
+          setHeadingLevel(headingLevelAt(update.state));
+          if (!loadingRef.current) scheduleViewSave();
+        }
+      }),
+      EditorView.domEventHandlers({
+        scroll: () => { scheduleViewSave(); return false; },
+        paste: (event, view) => {
+          const save = propsRef.current.onImagePaste;
+          const files = Array.from(event.clipboardData?.files ?? []).filter((file) => file.type.startsWith("image/"));
+          if (!save || !files.length) return false;
+          event.preventDefault();
+          for (const file of files) void insertImageFile(view, file, save);
+          return true;
+        },
+        drop: (event, view) => {
+          const files = Array.from(event.dataTransfer?.files ?? []);
+          if (!files.length) return false;
+          event.preventDefault();
+          const save = propsRef.current.onImageDrop;
+          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
+          if (pos !== null) view.dispatch({ selection: EditorSelection.cursor(pos) });
+          if (save) for (const file of files.filter((f) => f.type.startsWith("image/"))) void insertImageFile(view, file, save);
+          return true;
+        },
+        contextmenu: (event) => {
+          if (!propsRef.current.onContextMenu) return false;
+          propsRef.current.onContextMenu(event);
+          return event.defaultPrevented;
+        },
+      }),
+    ];
+  }
+
+  const createState = useCallback((doc: string, separator?: string) => EditorState.create({
+    doc,
+    extensions: [
+      ...extensionsRef.current!,
+      editableCompartment.of([EditorState.readOnly.of(readOnlyRef.current), EditorView.editable.of(!readOnlyRef.current)]),
+      separatorCompartment.of(separator ? EditorState.lineSeparator.of(separator) : []),
+    ],
+  }), [editableCompartment, separatorCompartment]);
+
+  useLayoutEffect(() => {
+    const parent = parentRef.current;
+    if (!parent) return;
+    const view = new EditorView({ state: createState(""), parent });
+    viewRef.current = view;
+    if (sourceModeRef.current) view.dispatch({ effects: sourceModeEffect.of(true) });
+    return () => {
+      saveViewState();
+      if (changeTimerRef.current) flushChange();
+      if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current);
+      if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
+      viewRef.current = null;
+      view.destroy();
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({
+      effects: editableCompartment.reconfigure([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+    });
+  }, [readOnly, editableCompartment]);
+
+  useEffect(() => {
+    viewRef.current?.dispatch({ effects: sourceModeEffect.of(sourceMode) });
+  }, [sourceMode]);
+
+  // The previous document's view state is written to its own key before the next one is shown.
+  useEffect(() => {
+    const previous = stateIdRef.current;
+    if (previous !== stateId) saveViewState(previous);
+    stateIdRef.current = stateId;
+  }, [stateId, saveViewState]);
+
+  useImperativeHandle(ref, (): LiveMarkdownEditorRef => {
+    const view = () => viewRef.current;
+    const select = (from: number, to: number, center = false) => {
+      const v = view();
+      if (!v) return;
+      const len = v.state.doc.length;
+      const a = Math.max(0, Math.min(len, from));
+      const b = Math.max(0, Math.min(len, to));
+      v.dispatch({ selection: EditorSelection.single(a, b), effects: EditorView.scrollIntoView(b, { y: center ? "center" : "nearest" }) });
+    };
+    return {
+      get view() { return viewRef.current; },
+      focus: () => view()?.focus(),
+      blur: () => view()?.contentDOM.blur(),
+      isEmpty: () => (view()?.state.doc.length ?? 0) === 0,
+      getMarkdown: () => {
+        flushChange();
+        return view()?.state.sliceDoc() ?? "";
+      },
+      getHTML: () => "",
+      setContent: (markdown: string) => {
+        const v = view();
+        if (!v) return;
+        if (changeTimerRef.current) {
+          clearTimeout(changeTimerRef.current);
+          changeTimerRef.current = null;
+        }
+        generationRef.current += 1;
+        const generation = generationRef.current;
+        loadingRef.current = true;
+        try {
+          v.setState(createState(markdown, lineSeparatorFor(markdown)));
+          if (sourceModeRef.current) v.dispatch({ effects: sourceModeEffect.of(true) });
+        } finally {
+          loadingRef.current = false;
+        }
+        v.scrollDOM.scrollTop = 0;
+        runOutline();
+        restoreViewState(generation);
+      },
+      captureDocumentGuard: () => {
+        const generation = generationRef.current;
+        return () => generationRef.current === generation && viewRef.current !== null;
+      },
+      focusAt: (offset: number) => {
+        select(offset, offset, true);
+        view()?.focus();
+      },
+      lineOffset: (line: number) => {
+        const v = view();
+        if (!v) return 0;
+        const n = Math.max(1, Math.min(v.state.doc.lines, Math.floor(line)));
+        return v.state.doc.line(n).from;
+      },
+      headings: () => headingsRef.current,
+      insertImageAt: (at, url, alt = "") => {
+        const v = view();
+        if (v) insertImage(v, at, toMarkdownSrc(url), alt);
+      },
+      insertWikiLink: (from, to, target, alias) => {
+        const v = view();
+        if (!v) return;
+        const insert = alias && alias !== target ? `[[${target}|${alias}]]` : `[[${target}]]`;
+        v.dispatch({ changes: { from, to, insert }, selection: EditorSelection.cursor(from + insert.length), userEvent: "input" });
+        v.focus();
+      },
+      getCursor: () => view()?.state.selection.main.head ?? 0,
+      setCursor: (offset: number) => select(offset, offset),
+      getSelection: () => {
+        const v = view();
+        if (!v) return { from: 0, to: 0, text: "" };
+        const { from, to } = v.state.selection.main;
+        return { from, to, text: v.state.sliceDoc(from, to) };
+      },
+      setSelection: (from: number, to: number) => select(from, to),
+      replaceSelection: (text: string) => {
+        const v = view();
+        if (!v) return;
+        v.dispatch(v.state.replaceSelection(text));
+      },
+      searchInDoc: (query, opts) => findInText(view()?.state.doc.toString() ?? "", query, opts),
+      search: {
+        set: (query, replace, caseSensitive) => {
+          const v = view();
+          if (!v) return;
+          const spec = makeQuery({ query, replace, caseSensitive });
+          v.dispatch({ effects: setFindQuery.of(query ? spec : null) });
+          if (query) {
+            // Select the first match at or after the cursor, as a find box does while typing.
+            const from = v.state.selection.main.from;
+            const hit = spec.getCursor(v.state, from).next();
+            const first = hit.done ? spec.getCursor(v.state).next() : hit;
+            if (!first.done) {
+              v.dispatch({
+                selection: EditorSelection.single(first.value.from, first.value.to),
+                effects: EditorView.scrollIntoView(first.value.from, { y: "center" }),
+              });
+            }
+          }
+        },
+        next: () => { const v = view(); if (v) findNext(v); },
+        prev: () => { const v = view(); if (v) findPrevious(v); },
+        replaceOne: (replace) => { const v = view(); if (v) replaceCurrent(v, replace); },
+        replaceAll: (replace) => { const v = view(); if (v) replaceAll(v, replace); },
+        clear: () => {
+          const v = view();
+          if (v && v.state.field(findQueryField, false)) v.dispatch({ effects: setFindQuery.of(null) });
+        },
+        count: () => {
+          const v = view();
+          return v ? findCount(v.state) : { current: 0, total: 0 };
+        },
+      },
+    };
+  }, [createState, flushChange, restoreViewState, runOutline, toMarkdownSrc]);
+
+  const run = (command: (view: EditorView) => unknown) => () => {
+    const view = viewRef.current;
+    if (view && !readOnly) command(view);
+  };
+
+  const toolbar = (
+    <div className="comp-docs-live-toolbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1" style={{ height: "var(--toolbar-height)" }}>
+      <HeadingMenu level={headingLevel} onPick={(level) => { const v = viewRef.current; if (v && !readOnly) setHeading(v, level); }} />
+      <ToolbarButton title="Bold (⌘B)" onClick={run((v) => toggleInline(v, "**"))}><Bold size={14} /></ToolbarButton>
+      <ToolbarButton title="Italic (⌘I)" onClick={run((v) => toggleInline(v, "*"))}><Italic size={14} /></ToolbarButton>
+      <ToolbarButton title="Strikethrough" onClick={run((v) => toggleInline(v, "~~"))}><Strikethrough size={14} /></ToolbarButton>
+      <ToolbarButton title="Highlight" onClick={run((v) => toggleInline(v, "=="))}><Highlighter size={14} /></ToolbarButton>
+      <ToolbarButton title="Inline code (⌘E)" onClick={run((v) => toggleInline(v, "`"))}><Code size={14} /></ToolbarButton>
+      <ToolbarButton title="Link (⌘K)" onClick={run((v) => link(v))}><Link2 size={14} /></ToolbarButton>
+      <span className="comp-docs-live-toolbar__separator mx-1 h-4 w-px shrink-0 bg-border" />
+      <ToolbarButton title="Bullet list" onClick={run((v) => toggleList(v, "bullet"))}><List size={14} /></ToolbarButton>
+      <ToolbarButton title="Numbered list" onClick={run((v) => toggleList(v, "numbered"))}><ListOrdered size={14} /></ToolbarButton>
+      <ToolbarButton title="Task list" onClick={run((v) => toggleList(v, "task"))}><CheckSquare size={14} /></ToolbarButton>
+      <ToolbarButton title="Quote" onClick={run((v) => toggleQuote(v))}><Quote size={14} /></ToolbarButton>
+      <ToolbarButton title="Code block" onClick={run((v) => codeBlock(v))}><SquareCode size={14} /></ToolbarButton>
+      <ToolbarButton title="Table" onClick={run((v) => insertBlock(v, TABLE_TEMPLATE, 2))}><TableIcon size={14} /></ToolbarButton>
+      {props.onImageInsert && (
+        <ToolbarButton title="Image" onClick={() => {
+          const view = viewRef.current;
+          const pick = propsRef.current.onImageInsert;
+          if (!view || !pick || readOnly) return;
+          const guard = propsRef.current.captureImageInsertionGuard?.();
+          const generation = generationRef.current;
+          const at = view.state.selection.main;
+          void pick().then((url) => {
+            if (!url || viewRef.current !== view || generationRef.current !== generation || (guard && !guard())) return;
+            insertImage(view, { from: Math.min(at.from, view.state.doc.length), to: Math.min(at.to, view.state.doc.length) }, toMarkdownSrc(url), "");
+          });
+        }}><ImageIcon size={14} /></ToolbarButton>
+      )}
+      <ToolbarButton title="Divider" onClick={run((v) => insertBlock(v, "---\n", 4))}><Minus size={14} /></ToolbarButton>
+      <span className="comp-docs-live-toolbar__separator mx-1 h-4 w-px shrink-0 bg-border" />
+      <ToolbarButton title="Undo (⌘Z)" onClick={run((v) => undo(v))}><Undo2 size={14} /></ToolbarButton>
+      <ToolbarButton title="Redo (⇧⌘Z)" onClick={run((v) => redo(v))}><Redo2 size={14} /></ToolbarButton>
+      <span className="flex-1" />
+      {toolbarExtra}
+    </div>
+  );
+
+  return (
+    <div className={`comp-docs-live-editor markdown-editor flex min-h-0 flex-col ${className ?? ""}`}>
+      {toolbarContainer ? createPortal(toolbar, toolbarContainer) : toolbar}
+      <div ref={parentRef} className="comp-docs-live-editor__body markdown-editor-content min-h-0 flex-1" />
+    </div>
+  );
+});
+
+function markdownImageSrc(src: string): string {
+  return /[\s()<>]/.test(src) ? `<${src.replace(/>/g, "%3E")}>` : src;
+}
+
+function insertImage(view: EditorView, at: { from: number; to: number }, url: string, alt: string): void {
+  const line = view.state.doc.lineAt(at.from);
+  const before = at.from === line.from ? "" : "\n";
+  const nextChar = view.state.sliceDoc(at.to, at.to + 1);
+  const after = nextChar === "" || nextChar === "\n" ? "" : "\n";
+  const insert = `${before}![${alt}](${markdownImageSrc(url)})${after}`;
+  view.dispatch({
+    changes: { from: at.from, to: at.to, insert },
+    selection: EditorSelection.cursor(at.from + insert.length),
+    scrollIntoView: true,
+    userEvent: "input.image",
+  });
+  view.focus();
+}
+
+function ToolbarButton({ title, onClick, children }: { title: string; onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button
+      type="button"
+      title={title}
+      aria-label={title}
+      className="comp-docs-live-toolbar__button flex h-7 w-7 shrink-0 items-center justify-center rounded opacity-70 hover:bg-foreground/[0.06] hover:opacity-100"
+      onMouseDown={(event) => event.preventDefault()}
+      onClick={onClick}
+    >
+      {children}
+    </button>
+  );
+}
+
+const LEVEL_LABELS = ["Paragraph", "Heading 1", "Heading 2", "Heading 3", "Heading 4", "Heading 5", "Heading 6"];
+
+function HeadingMenu({ level, onPick }: { level: number; onPick: (level: number) => void }) {
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <button
+          type="button"
+          className="comp-docs-live-toolbar__heading-trigger flex h-7 min-w-[6.5rem] shrink-0 items-center justify-between gap-1 rounded px-2 opacity-70 hover:bg-foreground/[0.06] hover:opacity-100"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <span>{LEVEL_LABELS[level]}</span>
+          <span aria-hidden="true">▾</span>
+        </button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" collisionPadding={8} onCloseAutoFocus={(event) => event.preventDefault()}>
+        {LEVEL_LABELS.map((label, index) => (
+          <DropdownMenuItem
+            key={label}
+            className={`comp-docs-live-toolbar__heading-item comp-docs-live-toolbar__heading-item--h${index}${index === level ? " comp-docs-live-toolbar__heading-item--active" : ""}`}
+            onSelect={() => onPick(index)}
+          >
+            {label}
+          </DropdownMenuItem>
+        ))}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  );
+}
+
+export default LiveMarkdownEditor;

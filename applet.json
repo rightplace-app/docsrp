@@ -32,7 +32,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.71",
+  "version": "0.10.76",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -972,6 +972,7 @@
       "defaultEnabled": true,
       "description": "Read a file's text content, constrained to basePath.",
       "handler": "backend",
+      "maxResultBytes": 16777216,
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1001,6 +1002,7 @@
       "defaultEnabled": true,
       "description": "Read a file as base64 (binary-safe), constrained to basePath.",
       "handler": "backend",
+      "maxResultBytes": 16777216,
       "paramsSchema": {
         "type": "object",
         "properties": {
@@ -1059,6 +1061,7 @@
       "defaultEnabled": true,
       "description": "Write text content to a file, constrained to basePath.",
       "handler": "backend",
+      "maxParamsBytes": 16777216,
       "paramsSchema": {
         "type": "object",
         "properties": {

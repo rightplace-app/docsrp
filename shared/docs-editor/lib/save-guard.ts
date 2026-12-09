@@ -8,7 +8,12 @@
 // - `pending`: the exact text to write for the latest edit (visual text or Source panel text).
 import { matchLayout } from "./layout.js";
 
-export type EditOrigin = "editor" | "source";
+/**
+ * "editor": the visual editor's text; "source": the raw source panel's whole file text; "text": the
+ * whole file text from the live editor, which edits the file text itself (no normalization), so it
+ * is written verbatim like "source" but has no editor-normalized copy to keep.
+ */
+export type EditOrigin = "editor" | "source" | "text";
 
 export interface SaveGuard {
   saved: string;
@@ -32,6 +37,10 @@ export function afterEdit(
   editorNormalized: string | null,
   prefix = "",
 ): { guard: SaveGuard; dirty: boolean } {
+  if (origin === "text") {
+    const dirty = text !== guard.saved;
+    return { guard: { ...guard, pending: dirty ? text : null }, dirty };
+  }
   if (origin === "source") {
     // The visual editor was re-rendered from the source, so its text is the new baseline.
     const dirty = text !== guard.saved;

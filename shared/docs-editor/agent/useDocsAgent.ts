@@ -3,7 +3,7 @@
 // person's edits, selection and file switches as change events.
 
 import { useEffect, useRef, type RefObject } from "react";
-import { markdownToHtml, type MarkdownEditorRef } from "@rightplace/markdown-editor";
+import { markdownToHtml } from "@rightplace/markdown-editor";
 // Namespace imports: on an older host these modules lack the Collaboration UI
 // (APP16.CollaborationPresence) and the agent's marks are simply not drawn.
 import * as MarkdownEditorPkg from "@rightplace/markdown-editor";
@@ -33,7 +33,9 @@ type LiveEditor = DocsEditorLike & {
 
 export interface UseDocsAgentOptions {
   agent: AppletAgent | undefined;
-  editorRef: RefObject<MarkdownEditorRef | null>;
+  /** `editor` is the TipTap editor the block actions use; the live Markdown editor has none, so
+   *  the block actions report that no editor is attached (port pending). */
+  editorRef: RefObject<{ editor?: unknown; getMarkdown(): string } | null>;
   getFilePath(): string | null;
   openFile(path: string): Promise<void>;
   getStatus(): AgentStatus;

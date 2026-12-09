@@ -203,3 +203,12 @@ fn excel_reads_fall_back_to_the_docs_worker_on_an_older_core() {
     assert_eq!(info["format"], "xlsx");
     assert!(seen.borrow().contains(&"nativeJobs.start".to_owned()));
 }
+
+#[test]
+fn large_text_is_cut_at_character_boundaries() {
+    let text = "가나다".repeat(5) + "abc";
+    let pieces = crate::root::text_pieces(&text, 4);
+    assert!(pieces.iter().all(|piece| piece.len() <= 4 && !piece.is_empty()));
+    assert_eq!(pieces.concat(), text);
+    assert!(crate::root::text_pieces("", 4).is_empty());
+}

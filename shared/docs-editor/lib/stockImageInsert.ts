@@ -1,5 +1,5 @@
 import type { NormalizedImage } from "@rightplace/stock-images-picker";
-import type { EditorImageTarget } from "@rightplace/markdown-editor/src/lib/documentIdentity";
+import type { EditorImageTarget } from "../live/imageTarget.js";
 
 export type StockImageInsertResult = "inserted" | "changed" | "cancelled" | "partial";
 
@@ -46,5 +46,5 @@ export async function insertStockImage({
   if (result) return result;
   if (!target.editor) return "changed";
   const alt = attribution(image) || image.description;
-  return target.editor.chain().focus().setImage({ src: assetUrl, alt }).run() ? "inserted" : "partial";
+  return target.editor.insertImage(assetUrl, alt) ? "inserted" : "partial";
 }

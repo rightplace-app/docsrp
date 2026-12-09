@@ -22,7 +22,7 @@ use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 use std::collections::{BTreeSet, HashMap, HashSet};
 
-use crate::engine::{absolute_root, collect_markdown, index_root, lines, link_regex, missing, project_locked, read_text, tag_regex, Found};
+use crate::engine::{absolute_root, collect_markdown, index_root, lines, link_regex, missing, project_locked, read_text, tag_regex, too_large, Found, INDEX_CONTENT_MAX_BYTES};
 use crate::link_resolve::Resolver;
 use crate::root::{compare_unicode, R};
 use crate::shared::AbsPath;
@@ -32,6 +32,7 @@ const PREFIX: &str = "docs.linkIndex.v1:";
 const META_KEY: &str = "docs.linkIndex.v1:meta";
 /// One KV value is at most 1 MB; chunks stay under this.
 const CHUNK_BYTES: usize = 900_000;
+
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct IndexedLink {
@@ -240,10 +241,17 @@ fn refresh(ctx: &Ctx, root: &AbsPath, chunk_bytes: usize) -> Result<Vec<IndexedF
             Some(indexed) if entry.modified.is_some() && indexed.mtime == entry.modified && indexed.size == entry.size => files.push(indexed.clone()),
             _ => {
                 changed = true;
+                // A note too large to read in one call is listed by name only (no links or tags), so
+                // one large file never stops the `[[` suggestions and link resolution for its folder.
+                if entry.size.is_some_and(|size| size > INDEX_CONTENT_MAX_BYTES) {
+                    files.push(index_file(entry, ""));
+                    continue;
+                }
                 match read_text(ctx, root, &entry.absolute) {
                     Ok(content) => files.push(index_file(entry, &content)),
                     // A file that vanished between the listing and the read is skipped, as `scanLinks` does.
                     Err(error) if missing(&error) => {}
+                    Err(error) if too_large(&error) => files.push(index_file(entry, "")),
                     Err(error) => return Err(error),
                 }
             }
@@ -479,6 +487,18 @@ mod tests {
         put(&world, "Notes/photo.png", "x", 40);
         install(&world);
         world
+    }
+
+    #[test]
+    fn a_note_over_the_content_limit_is_listed_by_name_without_a_read() {
+        let world = sample();
+        world.borrow_mut().files.insert("/d/Big.md".to_owned(), ("[[Plan]]".to_owned(), INDEX_CONTENT_MAX_BYTES + 1, 50));
+        let files = refresh(&ctx(), &root(), CHUNK_BYTES).unwrap();
+        let big = files.iter().find(|f| f.rel == "Big.md").unwrap();
+        assert_eq!(big.title, "Big");
+        assert!(big.links.is_empty() && big.tags.is_empty());
+        assert!(!world.borrow().reads.iter().any(|path| path.ends_with("Big.md")));
+        assert_eq!(files.len(), 4);
     }
 
     #[test]

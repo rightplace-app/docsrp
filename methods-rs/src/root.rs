@@ -10,6 +10,26 @@ pub type R = Result<Value, MethodError>;
 pub const APPLET_ID: &str = "@rightplace/docs";
 pub const PROFILE_ID: &str = "docs-root";
 
+/// Above this many bytes, text is written in pieces (`Root::stream_text`). JSON escaping can
+/// nearly double a request, so it stays well under the 12 MiB operation request limit.
+pub const STREAM_TEXT_BYTES: usize = 5 << 20;
+const STREAM_PIECE_BYTES: usize = 2 << 20;
+
+/// `text` cut into pieces of at most `max` bytes, at character boundaries.
+pub fn text_pieces(text: &str, max: usize) -> Vec<&str> {
+    let mut pieces = Vec::new();
+    let mut rest = text;
+    while !rest.is_empty() {
+        let mut end = rest.len().min(max);
+        while !rest.is_char_boundary(end) {
+            end -= 1;
+        }
+        pieces.push(&rest[..end]);
+        rest = &rest[end..];
+    }
+    pieces
+}
+
 pub struct Root<'a> {
     ctx: &'a Ctx,
     grant: String,
@@ -68,8 +88,34 @@ impl<'a> Root<'a> {
     }
 
     pub fn write_text(&self, path: &str, content: &str, overwrite: bool) -> Result<(), MethodError> {
+        if content.len() > STREAM_TEXT_BYTES {
+            return self.stream_text(path, content, overwrite);
+        }
         self.call("writeText", path, json!({ "content": content, "overwrite": overwrite }))?;
         Ok(())
+    }
+
+    /// Text larger than one operation request (12 MiB, rp-applet-portable `max_op_payload_bytes`)
+    /// is written through a Core write lease in pieces, as the CSV copy does
+    /// (`csv_files::copy`); the file is replaced only by the final commit.
+    fn stream_text(&self, path: &str, content: &str, overwrite: bool) -> Result<(), MethodError> {
+        let lease = self.call("leaseFile", path, json!({ "access": "write" }))?;
+        let opened = self.ctx.op("localFs.beginWrite", json!({ "leaseId": lease["leaseId"], "overwrite": overwrite }))?;
+        let session = opened["sessionId"]
+            .as_str()
+            .ok_or_else(|| MethodError::new("File save could not start"))?
+            .to_owned();
+        let written = (|| {
+            for piece in text_pieces(content, STREAM_PIECE_BYTES) {
+                self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": piece }))?;
+            }
+            self.ctx.op("localFs.commitWrite", json!({ "sessionId": session }))?;
+            Ok(())
+        })();
+        if written.is_err() {
+            let _ = self.ctx.op("localFs.abortWrite", json!({ "sessionId": session }));
+        }
+        written
     }
 
     pub fn exists(&self, path: &str) -> Result<bool, MethodError> {

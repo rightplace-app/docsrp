@@ -36,6 +36,16 @@ pub struct Link {
 }
 
 /// `isMissing`: `ENOENT`, or a `Cannot resolve` message naming a missing path.
+/// Notes larger than this are read for links and tags no more: reading them on every change would
+/// cost seconds, and the bridged read refuses text above the runner frame (16 MiB). They are still
+/// listed by name.
+pub(crate) const INDEX_CONTENT_MAX_BYTES: u64 = 4 << 20;
+
+/// A read refused for its size (method result or runner frame limit).
+pub(crate) fn too_large(error: &MethodError) -> bool {
+    error.message.contains("exceeds the") && error.message.contains("size limit")
+}
+
 pub(crate) fn missing(error: &MethodError) -> bool {
     let message = error.message.to_lowercase();
     error.code.as_deref() == Some("ENOENT")
@@ -164,11 +174,17 @@ fn scan(ctx: &Ctx, root: &AbsPath) -> Result<(Vec<ScannedFile>, Vec<Link>), Meth
     let link_re = link_regex();
     let mut files = Vec::new();
     let mut links = Vec::new();
-    for Found { absolute, relative, .. } in discovered {
-        let content = match read_text(ctx, root, &absolute) {
-            Ok(content) => content,
-            Err(error) if missing(&error) => continue,
-            Err(error) => return Err(error),
+    for Found { absolute, relative, size, .. } in discovered {
+        // A note too large to read is kept without links (see INDEX_CONTENT_MAX_BYTES).
+        let content = if size.is_some_and(|size| size > INDEX_CONTENT_MAX_BYTES) {
+            String::new()
+        } else {
+            match read_text(ctx, root, &absolute) {
+                Ok(content) => content,
+                Err(error) if missing(&error) => continue,
+                Err(error) if too_large(&error) => String::new(),
+                Err(error) => return Err(error),
+            }
         };
         for (index, line) in lines(&content).enumerate() {
             for captures in link_re.captures_iter(line) {

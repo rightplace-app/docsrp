@@ -27,12 +27,11 @@ import {
 } from "./lib/state-atoms.js";
 import { useResourceSync } from "./lib/use-resource-sync.js";
 import { shouldRefreshDocsTree } from "./lib/resource-events.js";
-import * as markdownEditor from "@rightplace/markdown-editor";
-import type { MarkdownEditorRef } from "@rightplace/markdown-editor";
-import { CodeEditor } from "@rightplace/code-editor";
+import { LiveMarkdownEditor, type LiveMarkdownEditorRef } from "./live/LiveMarkdownEditor.js";
+import { applyTableOp, type TableOp } from "./live/table.js";
 import { toMarkdownImageSrc } from "@rightplace/markdown-editor/src/lib/imagePaths";
-import { captureEditorImageTarget, createEditorDocumentIdentity } from "@rightplace/markdown-editor/src/lib/documentIdentity";
-import { insertNativeImageDrop } from "@rightplace/markdown-editor/src/lib/nativeImageDrop";
+import { createEditorDocumentIdentity } from "@rightplace/markdown-editor/src/lib/documentIdentity";
+import { captureLiveImageTarget, insertNativeImageDrop } from "./live/imageTarget.js";
 import { findNodeById } from "@rightplace/file-navigator";
 // Include the navigator implementation that owns the sidebar slots in the
 // Applet bundle. Older Core UI import maps expose a tree without those slots.
@@ -44,7 +43,7 @@ import { StockImagesPicker, buildAttribution, type NormalizedImage } from "@righ
 import type { ContextMenuState, ContextMenuItem, PromptTemplateDescriptor, PromptTemplateSkillRef } from "@rightplace/ui";
 import { createFsHelpers } from "./lib/fs-source.js";
 import { deleteDocsEntryAndNotify } from "./lib/deleteDocsEntryAndNotify.js";
-import { isDocsFileUnavailable } from "./lib/docs-file-unavailable.js";
+import { isDocsFileUnavailable, isDocsSizeLimit, DOCS_TEXT_LIMIT_BYTES } from "./lib/docs-file-unavailable.js";
 import { containsDocsPath, movedDocsPath, moveSelectedDocsEntries, selectedRoots } from "./lib/tree-file-operations.js";
 import { DocsContentCache } from "./lib/docs-content-cache.js";
 import { IMAGE_EXTENSIONS, isDocsMediaPath, isImagePath, listDocsMediaAssets, MEDIA_DIR, type DocsMediaAsset } from "./lib/docs-media.js";
@@ -72,8 +71,6 @@ import { DOCS_GOTO_KEY, DOCS_OPEN_FILE_KEY, type DocsGoto, type DocsOpenFile } f
 import type { LinkTargetItem } from "./lib/link-resolver.js";
 import DocsInlineTitle, { type TitleCommitResult } from "./components/DocsInlineTitle.js";
 import { splitFrontmatter } from "./lib/frontmatter.js";
-import MarkdownWarningSource from "./components/MarkdownWarningSource.js";
-import MarkdownWarningMarker from "./components/MarkdownWarningMarker.js";
 import { findMarkdownWarning, type MarkdownNoteWarning } from "./lib/protected-note.js";
 import { DOCS_FILE_EXTENSIONS, useDocsSidebarSearch } from "./components/DocsSidebarSearch.js";
 import DocsRenameInput from "./components/DocsRenameInput.js";
@@ -117,6 +114,7 @@ import {
   X,
   Network,
   Images,
+  ImagePlus,
 } from "lucide-react";
 import { useIsTabActive, useTabProject, usePaneId, useTabId } from "./lib/pane-stubs.js";
 import { pathBasename, pathDirname, pathJoin } from "./lib/path-utils.js";
@@ -249,6 +247,15 @@ function generateImageName(ext: string): string {
   return `img-${ts}.${ext}`;
 }
 
+/** A short reason for a failed save, from the method error's message. */
+function saveFailureReason(error: unknown): string {
+  const envelope = error as { message?: unknown; error?: { message?: unknown } } | null;
+  const message = typeof envelope?.message === "string" ? envelope.message
+    : typeof envelope?.error?.message === "string" ? envelope.error.message : String(error);
+  const text = message.replace(/\s+/g, " ").trim();
+  return text.length > 160 ? `${text.slice(0, 157)}...` : text || "the save failed";
+}
+
 function resolveImageSrc(src: string, folderPath: string): string {
   if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("data:")) {
     return src;
@@ -368,7 +375,6 @@ export default function DocsEditorPanel({
 }: DocsEditorPanelProps) {
   const appletVisibility = useAppletVisibility();
   const preparedEngine = getPreparedDocsUiEngine(ctx);
-  const MarkdownEditor = preparedEngine?.markdown.MarkdownEditor ?? markdownEditor.MarkdownEditor;
   const PreparedHtmlEditorPanel = preparedEngine?.renderers.HtmlEditorPanel ?? HtmlEditorPanel;
   const PreparedPdfDocPanel = preparedEngine?.renderers.PdfDocPanel ?? PdfDocPanel;
   const PreparedDbmlDocPanel = preparedEngine?.renderers.DbmlDocPanel ?? DbmlDocPanel;
@@ -455,9 +461,8 @@ export default function DocsEditorPanel({
     [],
   );
 
-  // A host editor with `[[` autocomplete (markdown-editor WIKI_LINK_SUGGESTIONS) suggests notes
-  // instead of asking for a name in a prompt; an older host keeps the prompt.
-  const hostSuggestsLinks = (markdownEditor as Record<string, unknown>).WIKI_LINK_SUGGESTIONS === true;
+  // The live editor has `[[` autocomplete: the slash item types `[[` and the suggestions take over.
+  const hostSuggestsLinks = true;
   const getSlashCommandItems = useSlashCommandItems(folderPath, handleWikiLinkCreate, hostSuggestsLinks);
 
   const [picker, setPicker] = useState<LinkPickerRequest | null>(null);
@@ -638,6 +643,8 @@ export default function DocsEditorPanel({
   }, [ctx.viewActivity]);
   const [isFileLoaded, setIsFileLoaded] = useState(false);
   const [fileError, setFileError] = useState<string | null>(null);
+  // The file whose read was refused for its size (shown instead of "Unable to read file").
+  const [fileTooLarge, setFileTooLarge] = useState<string | null>(null);
   const savedMarkdownRef = useRef<string>("");
   // Decides when a save may write and which text it writes (lib/save-guard.ts): an unedited note is
   // never rewritten from the visual editor's normalized text, and Source panel text is written verbatim.
@@ -672,38 +679,38 @@ export default function DocsEditorPanel({
     }
     const normalized = editorRef.current?.getMarkdown() ?? null;
     guardRef.current = loadedGuard(saved, normalized);
-    updateNoteWarning(saved, normalized);
-  }, [browserMode, updateNoteWarning]);
+    // The live editor edits the file text itself: nothing is normalized, so no note is protected.
+    setWarningEntry(null);
+  }, [browserMode]);
   // Bumped after every save so the Links panel reads the note's links again.
   const [linksRev, setLinksRev] = useState(0);
   const settleSave = useCallback((written: string) => {
     const normalized = editorRef.current?.getMarkdown() ?? null;
     const result = afterSave(guardRef.current, written, normalized);
     guardRef.current = result.guard;
-    if (!result.dirty) updateNoteWarning(written, normalized);
     setLinksRev((n) => n + 1);
     if (!browserMode && !result.dirty) {
       saveProblemRef.current = null;
       setSaveProblem(null);
     }
     return result.dirty;
-  }, [browserMode, updateNoteWarning]);
+  }, [browserMode]);
   const isLoadingFileRef = useRef(false);
-  const editorRef = useRef<MarkdownEditorRef>(null);
+  const editorRef = useRef<LiveMarkdownEditorRef>(null);
   const pendingNewMarkdownFocus = useRef<(() => boolean) | null>(null);
   const previousEditorPath = useRef(persistedOpenFilePath);
   useLayoutEffect(() => {
     if (previousEditorPath.current === persistedOpenFilePath) return;
     previousEditorPath.current = persistedOpenFilePath;
     // The reused editor must release the old note's caret before painting the next note.
-    editorRef.current?.editor?.view.dom.blur();
+    editorRef.current?.blur();
   }, [persistedOpenFilePath]);
   const captureImageInsertionGuard = useCallback(() => {
     const isCurrent = openFileRef.capture();
     return () => isCurrent() && !isLoadingFileRef.current;
   }, [openFileRef]);
   const captureImageTarget = useCallback(
-    () => captureEditorImageTarget(editorRef, captureImageInsertionGuard()),
+    () => captureLiveImageTarget(editorRef, captureImageInsertionGuard()),
     [captureImageInsertionGuard],
   );
   const [imageNotice, setImageNotice] = useState<string | null>(null);
@@ -797,7 +804,6 @@ export default function DocsEditorPanel({
   // showSource is read from persisted state above.
   const showSourceRef = useRef(false);
   useEffect(() => { showSourceRef.current = showSource; }, [showSource]);
-  const [sourceText, setSourceText] = useState("");
   const [toolbarContainer, setToolbarContainer] = useState<HTMLDivElement | null>(null);
   // useResize is uncontrolled past mount — seed it with the persisted
   // width and write back via onResizeEnd. After hydrate the atom may
@@ -945,8 +951,8 @@ export default function DocsEditorPanel({
     // Let the creation dialog close and the loaded body become visible first.
     if (newDocumentFolder || !isFileLoaded) return;
     pendingNewMarkdownFocus.current = null;
-    const editor = editorRef.current?.editor;
-    if (editor?.isEditable && editor.isEmpty) editor.view.focus();
+    const editor = editorRef.current;
+    if (editor?.view && !editor.view.state.readOnly && editor.isEmpty()) editor.focus();
   }, [persistedOpenFilePath, isActiveView, newDocumentFolder, isFileLoaded, fileError]);
 
   // Poll backstop — only while the tab is active AND the window is visible. To
@@ -1021,7 +1027,7 @@ export default function DocsEditorPanel({
           const imagePaths = paths.filter(isImagePath);
           const otherPaths = paths.filter((p) => !isImagePath(p));
 
-          if (imagePaths.length > 0 && editorRef.current?.editor) {
+          if (imagePaths.length > 0 && editorRef.current?.view) {
             const target = captureImageTarget();
             const root = folderPathRef.current;
             const mediaDir = pathJoin(root, MEDIA_DIR);
@@ -1173,16 +1179,7 @@ export default function DocsEditorPanel({
 
   // Extract headings from editor and push to atom (called after setContent)
   const syncHeadings = useCallback(() => {
-    const ed = editorRef.current?.editor;
-    if (!ed) { setDocHeadings([]); return; }
-    const headings: Array<{ id: string; level: number; text: string; pos: number }> = [];
-    ed.state.doc.descendants((node, pos) => {
-      if (node.type.name === "heading") {
-        const text = node.textContent;
-        headings.push({ id: `heading-${pos}-${text.slice(0, 20).replace(/\s+/g, "-").toLowerCase()}`, level: node.attrs.level, text, pos });
-      }
-    });
-    setDocHeadings(headings);
+    setDocHeadings(editorRef.current?.headings() ?? []);
   }, [setDocHeadings]);
 
   const closeOpenFile = useCallback((path: string) => {
@@ -1271,6 +1268,15 @@ export default function DocsEditorPanel({
     } else if (error instanceof FileChangedError) {
       if (openFileRef.current === path) protectUnsavedFile(path, "This document changed elsewhere. Your edits are still here.");
       else setOperationNotice(`Your last edits to ${pathBasename(path)} were not saved: it changed elsewhere.`);
+    } else {
+      // Any other failed save is said, never dropped: the edits stay on screen and are tried again on the next edit.
+      const reason = isDocsSizeLimit(error)
+        ? "the document is too large to save from Docs"
+        : saveFailureReason(error);
+      // The open document is kept as Protected, so leaving it asks "Discard my edits and open?"
+      // instead of refusing every switch.
+      if (openFileRef.current === path) protectUnsavedFile(path, `Your edits were not saved: ${reason}. Your edits are still here.`);
+      else setOperationNotice(`Your last edits to ${pathBasename(path)} were not saved: ${reason}.`);
     }
   }, [handleUnavailableFile, openFileRef, protectUnsavedFile]);
   /** Saves the text of the open Markdown note (and the HTML and DBML panels). */
@@ -1405,7 +1411,6 @@ export default function DocsEditorPanel({
         savedMarkdownRef.current = cached.markdown;
         setNoteContent(cached.markdown);
         markLoaded(cached.markdown);
-        if (showSource) setSourceText(cached.markdown);
         syncHeadings();
         // Scroll/cursor/selection restored by MarkdownEditor's stateId.
         setIsFileLoaded(true);
@@ -1431,7 +1436,6 @@ export default function DocsEditorPanel({
               savedMarkdownRef.current = content;
               setNoteContent(content);
               markLoaded(content);
-              if (showSource) setSourceText(content);
               syncHeadings();
               const rawHtml = editorRef.current?.getHTML() ?? "";
               contentCache.set(filePath, rawHtml, content);
@@ -1467,7 +1471,6 @@ export default function DocsEditorPanel({
         savedMarkdownRef.current = content;
         setNoteContent(content);
         markLoaded(content);
-        if (showSource) setSourceText(content);
         syncHeadings();
         const rawHtml = editorRef.current.getHTML();
         contentCache.set(filePath, rawHtml, content);
@@ -1482,6 +1485,7 @@ export default function DocsEditorPanel({
           protectUnsavedFile(filePath, "The document could not be refreshed. Your open edits are still here.");
         } else {
           setIsFileLoaded(false);
+          setFileTooLarge(isDocsSizeLimit(error) ? filePath : null);
           setFileError(pathBasename(filePath, filePath));
         }
       } finally {
@@ -1552,7 +1556,7 @@ export default function DocsEditorPanel({
   // Provide editor focus function to the outline widget via atom
   useEffect(() => {
     setDocEditorFocus(() => (pos: number) => {
-      editorRef.current?.editor?.commands.focus(pos);
+      editorRef.current?.focusAt(pos);
     });
     return () => setDocEditorFocus(null);
   }, [setDocEditorFocus]);
@@ -1565,7 +1569,7 @@ export default function DocsEditorPanel({
   // Listen for editor focus commands from the widget (command-style bridged atom)
   useBridgedAtomEffect<{ pos: number; ts: number } | null>("editor.focus", (msg) => {
     if (!msg) return;
-    editorRef.current?.editor?.commands.focus(msg.pos);
+    editorRef.current?.focusAt(msg.pos);
   });
 
   // Restore previously open file on first data load (default to HOME.md or first .md file)
@@ -2228,20 +2232,13 @@ export default function DocsEditorPanel({
   });
   const [mdMatches, setMdMatches] = useState({ current: 0, total: 0 });
   const readMdMatches = useCallback(() => {
-    const ed = editorRef.current?.editor;
-    const s = ed
-      ? (ed.storage as unknown as {
-          searchAndReplace?: { results?: unknown[]; currentIndex?: number };
-        }).searchAndReplace
-      : undefined;
-    const total = s?.results?.length ?? 0;
-    setMdMatches({ current: total ? (s?.currentIndex ?? 0) + 1 : 0, total });
+    setMdMatches(editorRef.current?.search.count() ?? { current: 0, total: 0 });
   }, []);
   const openMdFind = useCallback(() => {
     setMdFind((f) => ({ ...f, open: true, focusNonce: f.focusNonce + 1 }));
   }, []);
   const closeMdFind = useCallback(() => {
-    editorRef.current?.editor?.commands.clearSearch();
+    editorRef.current?.search.clear();
     setMdFind((f) => ({ ...f, open: false }));
     setMdMatches({ current: 0, total: 0 });
     editorRef.current?.focus();
@@ -2446,30 +2443,11 @@ export default function DocsEditorPanel({
           onFileOpen?.(fileName, "md");
         }
 
-        // Scroll to the line in the editor
-        if (line && editorRef.current?.editor) {
-          const editor = editorRef.current.editor;
-          const doc = editor.state.doc;
-          let currentLine = 1;
-          let targetPos = 0;
-          doc.descendants((node, pos) => {
-            if (currentLine >= line) return false;
-            if (node.isBlock && pos > 0) currentLine++;
-            if (currentLine === line) {
-              targetPos = pos + 1;
-              return false;
-            }
-            return true;
-          });
-          editor.commands.focus(targetPos);
-          // Scroll the cursor into view
-          const domAtPos = editor.view.domAtPos(targetPos);
-          if (domAtPos?.node) {
-            const el = domAtPos.node instanceof HTMLElement
-              ? domAtPos.node
-              : domAtPos.node.parentElement;
-            el?.scrollIntoView({ behavior: "smooth", block: "center" });
-          }
+        // Scroll to the line in the editor (`line` counts the file's lines; the editor holds the body).
+        const ed = editorRef.current;
+        if (line && ed) {
+          const frontmatterLines = frontmatterRef.current.split("\n").length - 1;
+          ed.focusAt(ed.lineOffset(line - frontmatterLines));
         }
       };
       openAndFocus();
@@ -2529,7 +2507,6 @@ export default function DocsEditorPanel({
           savedMarkdownRef.current = content;
           setNoteContent(content);
           markLoaded(content);
-          if (showSource) setSourceText(content);
           syncHeadings();
         }
       }
@@ -2563,7 +2540,6 @@ export default function DocsEditorPanel({
     if (dirty) unsafeHistoryRef.current = true;
     reportSubviewDirty(dirty);
     // Sync source panel if visible
-    if (showSourceRef.current) setSourceText(full);
     // Keep content cache fresh for instant tab switching
     const rawHtml = editorRef.current?.getHTML() ?? "";
     const filePath = openFileRef.current;
@@ -2720,19 +2696,10 @@ export default function DocsEditorPanel({
     if (!isCurrent()) throw new Error("The original document is no longer open.");
     const inserted = target.kind === "canvas"
       ? await target.insert(shared)
-      : target.target.editor?.chain().focus().setImage({ src: convertFileSrc(shared.path), alt }).run();
+      : target.target.editor?.insertImage(convertFileSrc(shared.path), alt);
     if (!inserted) throw new Error("Could not insert the image in the document.");
     if (mediaTarget.current === target) closeMediaLibrary();
   }, [adapter, browserMode, closeMediaLibrary, copyImagesToMedia, folderPath]);
-
-  // Clipboard text serializer — unresolve Tauri asset URLs back to relative paths
-  const unresolveWarningImageSrc = useCallback((src: string) => unresolveImageSrc(src, folderPath), [folderPath]);
-  const handleClipboardTextSerializer = useCallback((html: string): string => {
-    return html.replace(
-      /(<img[^>]+src=")([^"]+)(")/g,
-      (_m, pre, src, post) => `${pre}${unresolveImageSrc(src, folderPath)}${post}`,
-    );
-  }, [folderPath]);
 
   // Delete a tree entry (after the user confirms in the ConfirmDialog).
   const performDelete = useCallback(
@@ -3031,101 +2998,90 @@ export default function DocsEditorPanel({
 
   // ── Editor right-click context menu ─────────────────────────────
   const handleEditorContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      const ed = editorRef.current?.editor;
-      if (!ed) return;
+    (e: MouseEvent) => {
+      const ed = editorRef.current;
+      const view = ed?.view;
+      if (!ed || !view) return;
+      const paneItems = (): ContextMenuItem[] => ctxPaneId ? [
+        { label: "", separator: true, onAction: () => {} },
+        { label: "Split Right", shortcut: "⌘D", onAction: () => { splitPane(ctxPaneId, "right", "/", { title: "New Tab" }); } },
+        { label: "Split Down", shortcut: "⌘⇧D", onAction: () => { splitPane(ctxPaneId, "bottom", "/", { title: "New Tab" }); } },
+        { label: "", separator: true, onAction: () => {} },
+        { label: "Close Tab", shortcut: "⌘W", onAction: () => { if (ctxTabId) closeTab(ctxTabId, ctxPaneId); } },
+        { label: "Close Pane", shortcut: "⌘K W", danger: true, onAction: () => { closePane(ctxPaneId); } },
+      ] : [];
+      // The edit applies only to the text the menu was opened on.
+      const doc = view.state.doc;
+      const unchanged = () => editorRef.current === ed && ed.view === view && view.state.doc === doc && !view.state.readOnly;
 
-      // ── Table cell context menu ──
-      const cell = (e.target as HTMLElement).closest("td, th");
-      if (cell) {
+      // ── Table cell context menu (the rendered table; rows and columns are Markdown text) ──
+      const cell = (e.target as HTMLElement).closest?.<HTMLElement>("[data-rp-table-row]");
+      const tableEl = cell?.closest<HTMLElement>("[data-rp-table-from]");
+      if (cell && tableEl && !view.state.readOnly) {
         e.preventDefault();
-        const pos = ed.view.posAtCoords({ left: e.clientX, top: e.clientY });
-        if (pos) {
-          ed.chain().focus().setTextSelection(pos.pos).run();
-        }
+        const from = Number(tableEl.dataset.rpTableFrom);
+        const to = Number(tableEl.dataset.rpTableTo);
+        const row = Number(cell.dataset.rpTableRow);
+        const col = Number(cell.dataset.rpTableCol);
+        const op = (o: TableOp) => () => { if (unchanged()) applyTableOp(view, from, to, o, row, col); };
         const tableItems: ContextMenuItem[] = [
-          { label: "Add Row Above", onAction: () => ed.chain().focus().addRowBefore().run() },
-          { label: "Add Row Below", onAction: () => ed.chain().focus().addRowAfter().run() },
+          { label: "Add Row Above", onAction: op("rowAbove") },
+          { label: "Add Row Below", onAction: op("rowBelow") },
           { label: "", separator: true, onAction: () => {} },
-          { label: "Add Column Left", onAction: () => ed.chain().focus().addColumnBefore().run() },
-          { label: "Add Column Right", onAction: () => ed.chain().focus().addColumnAfter().run() },
+          { label: "Add Column Left", onAction: op("colLeft") },
+          { label: "Add Column Right", onAction: op("colRight") },
           { label: "", separator: true, onAction: () => {} },
-          { label: "Delete Row", danger: true, onAction: () => ed.chain().focus().deleteRow().run() },
-          { label: "Delete Column", danger: true, onAction: () => ed.chain().focus().deleteColumn().run() },
+          { label: "Delete Row", danger: true, onAction: op("deleteRow") },
+          { label: "Delete Column", danger: true, onAction: op("deleteCol") },
           { label: "", separator: true, onAction: () => {} },
-          { label: "Delete Table", danger: true, onAction: () => ed.chain().focus().deleteTable().run() },
+          { label: "Delete Table", danger: true, onAction: op("deleteTable") },
+          ...paneItems(),
         ];
-        if (ctxPaneId) {
-          tableItems.push(
-            { label: "", separator: true, onAction: () => {} },
-            { label: "Split Right", shortcut: "⌘D", onAction: () => { splitPane(ctxPaneId, "right", "/", { title: "New Tab" }); } },
-            { label: "Split Down", shortcut: "⌘⇧D", onAction: () => { splitPane(ctxPaneId, "bottom", "/", { title: "New Tab" }); } },
-            { label: "", separator: true, onAction: () => {} },
-            { label: "Close Tab", shortcut: "⌘W", onAction: () => { if (ctxTabId) closeTab(ctxTabId, ctxPaneId); } },
-            { label: "Close Pane", shortcut: "⌘K W", danger: true, onAction: () => { closePane(ctxPaneId); } },
-          );
-        }
         setCtxMenu({ x: e.clientX, y: e.clientY, items: tableItems });
         return;
       }
 
-      // ── General editor context menu ──
-      // Only handle if there are docs-specific items (wiki-link or selection).
-      // Otherwise let the event bubble to PaneContent which shows the default
-      // pane context menu (Cut/Copy/Paste + Split/Close).
-
       const items: ContextMenuItem[] = [];
 
-      // Check if right-click target is inside a wiki-link (DOM-based detection)
-      const wikiLinkEl = (e.target as HTMLElement).closest?.("[data-wiki-link], .wiki-link-chip");
-      if (wikiLinkEl) {
-        const pos = ed.view.posAtDOM(wikiLinkEl, 0);
-        const resolvedPos = ed.state.doc.resolve(pos);
-        const wikiNode = resolvedPos.nodeAfter?.type.name === "wikiLink"
-          ? resolvedPos.nodeAfter
-          : resolvedPos.parent.type.name === "wikiLink"
-            ? resolvedPos.parent
-            : null;
-
-        if (wikiNode) {
-          const nodeStart = resolvedPos.nodeAfter?.type.name === "wikiLink" ? pos : resolvedPos.before();
-          const nodeEnd = nodeStart + wikiNode.nodeSize;
-          const linkTarget = wikiNode.attrs.target || "";
-          const linkAlias = wikiNode.attrs.alias || "";
-          const displayText = linkAlias || linkTarget;
+      // A wiki link under the pointer: "Remove link" keeps its shown text.
+      const wikiLinkEl = (e.target as HTMLElement).closest?.("[data-wiki-link]");
+      if (wikiLinkEl && !view.state.readOnly) {
+        const pos = view.posAtDOM(wikiLinkEl, 0);
+        const line = view.state.doc.lineAt(pos);
+        const WIKI = /\[\[([^\]\n|#]*)(#[^\]\n|]*)?(?:\|([^\]\n]*))?\]\]/g;
+        for (let m; (m = WIKI.exec(line.text));) {
+          const start = line.from + m.index;
+          const end = start + m[0].length;
+          if (pos < start || pos > end) continue;
+          const displayText = m[3] || m[1];
           items.push({
             label: "Remove link",
             danger: true,
             onAction: () => {
-              ed.chain()
-                .focus()
-                .deleteRange({ from: nodeStart, to: nodeEnd })
-                .insertContentAt(nodeStart, displayText)
-                .run();
+              if (!unchanged()) return;
+              view.dispatch({ changes: { from: start, to: end, insert: displayText }, userEvent: "delete.link" });
+              view.focus();
             },
           });
           items.push({ label: "", separator: true, onAction: () => {} });
+          break;
         }
       }
 
-      const { from, to } = ed.state.selection;
+      const { from, to } = view.state.selection.main;
       const hasSelection = from !== to;
-      const selectedText = hasSelection ? ed.state.doc.textBetween(from, to, " ") : "";
+      const selectedText = hasSelection ? view.state.sliceDoc(from, to) : "";
 
-      if (hasSelection && !wikiLinkEl && projectId && openRel && selectedText) {
+      if (hasSelection && !wikiLinkEl && projectId && openRel && selectedText.trim() && !view.state.readOnly) {
         const source = openFileRef.current;
-        const doc = ed.state.doc;
         const show = (anchor: HTMLElement) => setPicker(prev => prev?.anchor === anchor ? prev : {
           anchor,
           search: query => adapter.listNotes({ projectId, folderPath, linkSource: openRel, query }),
           choose: target => {
             setPicker(null);
             setCtxMenu(null);
-            if (ed.isDestroyed || !ed.isEditable || editorRef.current?.editor !== ed ||
-                openFileRef.current !== source || ed.state.doc !== doc) return;
-            ed.chain().focus().insertContentAt({ from, to }, {
-              type: "wikiLink", attrs: { target, alias: selectedText, resourceId: "" },
-            }).run();
+            if (!unchanged() || openFileRef.current !== source) return;
+            ed.insertWikiLink(from, to, target, selectedText.replace(/\s+/g, " ").trim());
           },
         });
         items.push({
@@ -3142,61 +3098,26 @@ export default function DocsEditorPanel({
       // Always handle context menu ourselves (don't bubble to PaneContent)
       e.preventDefault();
 
-      // Clipboard: execCommand for Cut/Copy (triggers TipTap's serializer),
-      // clipboard API + synthetic ClipboardEvent for Paste (triggers TipTap's parser)
       if (hasSelection) {
         items.push(
-          { label: "Cut", shortcut: "\u2318X", onAction: () => { ed.view.focus(); document.execCommand("cut"); } },
-          { label: "Copy", shortcut: "\u2318C", onAction: () => { ed.view.focus(); document.execCommand("copy"); } },
+          { label: "Cut", shortcut: "\u2318X", onAction: () => { view.focus(); document.execCommand("cut"); } },
+          { label: "Copy", shortcut: "\u2318C", onAction: () => { view.focus(); document.execCommand("copy"); } },
         );
       }
-      items.push({
-        label: "Paste",
-        shortcut: "\u2318V",
-        onAction: async () => {
-          ed.view.focus();
-          try {
-            const clipItems = await navigator.clipboard.read();
-            let html = "";
-            let text = "";
-            for (const item of clipItems) {
-              if (item.types.includes("text/html")) {
-                html = await (await item.getType("text/html")).text();
-              }
-              if (item.types.includes("text/plain")) {
-                text = await (await item.getType("text/plain")).text();
-              }
-            }
-            // Build a synthetic paste event with both HTML and plain text
-            const dt = new DataTransfer();
-            if (html) dt.setData("text/html", html);
-            if (text) dt.setData("text/plain", text);
-            const evt = new ClipboardEvent("paste", { clipboardData: dt, bubbles: true, cancelable: true });
-            ed.view.dom.dispatchEvent(evt);
-          } catch {
-            // Fallback: read plain text and insert
-            const text = await navigator.clipboard.readText();
-            if (text) document.execCommand("insertText", false, text);
-          }
-        },
-      });
-
-      if (ed.isEditable) {
+      if (!view.state.readOnly) {
+        // The editor holds Markdown text, so a paste is always the clipboard's text.
         items.push({
-          label: "Paste as Plain Text",
+          label: "Paste",
+          shortcut: "\u2318V",
           onAction: async () => {
-            if (ed.isDestroyed || !ed.isEditable) return;
             const stillOpen = openFileRef.capture();
-            const { doc, selection } = ed.state;
+            const { selection } = view.state;
             try {
               const hostClipboard = browserMode ? undefined : ctx.sdk?.clipboard;
-              const text = hostClipboard
-                ? await hostClipboard.read()
-                : await navigator.clipboard.readText();
-              if (!text || !stillOpen() || ed.isDestroyed || !ed.isEditable
-                || ed.state.doc !== doc || !ed.state.selection.eq(selection)) return;
-              ed.view.focus();
-              ed.view.pasteText(text);
+              const text = hostClipboard ? await hostClipboard.read() : await navigator.clipboard.readText();
+              if (!text || !stillOpen() || editorRef.current !== ed || !view.state.selection.eq(selection)) return;
+              view.focus();
+              view.dispatch(view.state.replaceSelection(text), { userEvent: "input.paste", scrollIntoView: true });
             } catch {
               if (stillOpen()) setOperationNotice("Could not read text from the clipboard.");
             }
@@ -3204,18 +3125,7 @@ export default function DocsEditorPanel({
         });
       }
 
-      // Separator + pane items (Split/Close)
-      if (ctxPaneId) {
-        items.push({ label: "", separator: true, onAction: () => {} });
-        items.push(
-          { label: "Split Right", shortcut: "⌘D", onAction: () => { splitPane(ctxPaneId, "right", "/", { title: "New Tab" }); } },
-          { label: "Split Down", shortcut: "⌘⇧D", onAction: () => { splitPane(ctxPaneId, "bottom", "/", { title: "New Tab" }); } },
-          { label: "", separator: true, onAction: () => {} },
-          { label: "Close Tab", shortcut: "⌘W", onAction: () => { if (ctxTabId) closeTab(ctxTabId, ctxPaneId); } },
-          { label: "Close Pane", shortcut: "⌘K W", danger: true, onAction: () => { closePane(ctxPaneId); } },
-        );
-      }
-
+      items.push(...paneItems());
       setCtxMenu({ x: e.clientX, y: e.clientY, items });
     },
     [browserMode, ctx.sdk?.clipboard, adapter, folderPath, projectId, openRel, ctxPaneId, ctxTabId, openFileRef, splitPane, closeTab, closePane],
@@ -4167,10 +4077,7 @@ export default function DocsEditorPanel({
               <div className="contents"
                 onPointerOver={showGraph ? event => setHoveredWikiLink((event.target as Element).closest<HTMLElement>("[data-wiki-link]")) : undefined}
                 onPointerLeave={showGraph ? () => setHoveredWikiLink(null) : undefined}>
-              <MarkdownEditor
-                markdownHighlights
-                collapsibleHeadings
-                headingStyleMenu
+              <LiveMarkdownEditor
                 ref={editorRef}
                 toolbarContainer={toolbarContainer}
                 stateId={
@@ -4178,15 +4085,14 @@ export default function DocsEditorPanel({
                     ? `docs:${folderPath}:${persistedOpenFilePath}`
                     : undefined
                 }
-                onChange={handleEditorChange}
+                sourceMode={showSource}
+                onChange={(body) => handleEditorChange(frontmatterRef.current + body, "text")}
                 onImageDrop={handleImageDrop}
                 onImagePaste={handleImagePaste}
                 onImageInsert={handleImageInsert}
                 captureImageInsertionGuard={captureImageInsertionGuard}
-                onStockImageInsert={openStockPicker}
                 resolveImageSrc={(src) => resolveImageSrc(src, folderPath)}
                 unresolveImageSrc={(src) => unresolveImageSrc(src, folderPath)}
-                clipboardTextSerializer={handleClipboardTextSerializer}
                 onStatsChange={(stats) => {
                   setWordCount(stats.wordCount);
                   setCharCount(stats.charCount);
@@ -4199,9 +4105,17 @@ export default function DocsEditorPanel({
                 onCreateLinkTarget={(target: string) => { void createLinkedNote(target); }}
                 onTagClick={handleTagClick}
                 onHeadingsChange={setDocHeadings}
-                externalSearch
                 toolbarExtra={
                   <div className="shrink-0 flex items-center gap-0.5">
+                    <button
+                      type="button"
+                      onClick={openStockPicker}
+                      className="comp-docs-stock-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
+                      title="Stock images"
+                      aria-label="Stock images"
+                    >
+                      <ImagePlus size={14} aria-hidden="true" />
+                    </button>
                     <button
                       type="button"
                       onClick={openMarkdownMediaLibrary}
@@ -4229,17 +4143,12 @@ export default function DocsEditorPanel({
                     </button>
                     <button
                       onClick={() => {
-                        const next = !sourcePanelOpen;
                         setReviewSourceFile(null);
-                        setShowSource(next);
-                        if (next && editorRef.current) {
-                          // The file's own text (or the latest edit), never the editor's normalized text.
-                          setSourceText(textToSave(guardRef.current) ?? savedMarkdownRef.current);
-                        }
+                        setShowSource(!showSource);
                       }}
-                      className={`comp-docs-source-toggle flex items-center justify-center w-7 h-7 rounded hover:opacity-100 hover:bg-foreground/[0.06] ${sourcePanelOpen ? "opacity-100 bg-foreground/[0.08]" : "opacity-70"}`}
-                      title="Toggle markdown source"
-                      aria-pressed={sourcePanelOpen}
+                      className={`comp-docs-source-toggle flex items-center justify-center w-7 h-7 rounded hover:opacity-100 hover:bg-foreground/[0.06] ${showSource ? "opacity-100 bg-foreground/[0.08]" : "opacity-70"}`}
+                      title="Show Markdown marks"
+                      aria-pressed={showSource}
                     >
                       <Code2 size={14} />
                     </button>
@@ -4247,11 +4156,6 @@ export default function DocsEditorPanel({
                 }
                 className={isFileLoaded ? "min-h-0 flex-1" : "min-h-0 flex-1 invisible"}
               />
-              {noteWarning && isFileLoaded && editorRef.current?.editor && (
-                <MarkdownWarningMarker key={openFileRef.current}
-                  editor={editorRef.current.editor} warning={noteWarning} unresolveImageSrc={unresolveWarningImageSrc}
-                  onShowSource={() => setReviewSourceFile(openFileRef.current)} />
-              )}
               </div>
             )}
             {hasTextEditor && mdFind.open && (
@@ -4260,41 +4164,34 @@ export default function DocsEditorPanel({
                 query={mdFind.query}
                 onQueryChange={(q) => {
                   setMdFind((f) => ({ ...f, query: q }));
-                  editorRef.current?.editor?.commands.setSearchTerm(q);
+                  editorRef.current?.search.set(q, mdFind.replace, mdFind.caseSensitive);
                   readMdMatches();
                 }}
                 matches={mdMatches}
                 onNext={() => {
-                  editorRef.current?.editor?.commands.nextMatch();
+                  editorRef.current?.search.next();
                   readMdMatches();
                 }}
                 onPrev={() => {
-                  editorRef.current?.editor?.commands.previousMatch();
+                  editorRef.current?.search.prev();
                   readMdMatches();
                 }}
                 replaceValue={mdFind.replace}
                 onReplaceValueChange={(v) => {
                   setMdFind((f) => ({ ...f, replace: v }));
-                  editorRef.current?.editor?.commands.setReplaceTerm(v);
                 }}
                 onReplaceOne={() => {
-                  const ed = editorRef.current?.editor;
-                  if (!ed) return;
-                  ed.commands.setReplaceTerm(mdFind.replace);
-                  ed.commands.replaceMatch();
+                  editorRef.current?.search.replaceOne(mdFind.replace);
                   readMdMatches();
                 }}
                 onReplaceAll={() => {
-                  const ed = editorRef.current?.editor;
-                  if (!ed) return;
-                  ed.commands.setReplaceTerm(mdFind.replace);
-                  ed.commands.replaceAll();
+                  editorRef.current?.search.replaceAll(mdFind.replace);
                   readMdMatches();
                 }}
                 caseSensitive={mdFind.caseSensitive}
                 onCaseSensitiveChange={(v) => {
                   setMdFind((f) => ({ ...f, caseSensitive: v }));
-                  editorRef.current?.editor?.commands.setCaseSensitive(v);
+                  editorRef.current?.search.set(mdFind.query, mdFind.replace, v);
                   readMdMatches();
                 }}
                 focusNonce={mdFind.focusNonce}
@@ -4307,10 +4204,18 @@ export default function DocsEditorPanel({
             {fileError && (!hasFile || !isFileLoaded) && (
               <div className="flex-1 flex flex-col items-center justify-center gap-2 text-sm">
                 <FileX size={32} className="opacity-30" />
-                <span className="opacity-70 text-center px-4">
-                  Unable to read file<br />
-                  <span className="font-medium break-all">{fileError}</span>
-                </span>
+                {fileTooLarge === openFileRef.current ? (
+                  <span className="comp-docs-file-too-large opacity-70 text-center px-4">
+                    This file is too large to open in Docs.<br />
+                    Docs opens files up to {DOCS_TEXT_LIMIT_BYTES / (1024 * 1024)} MB.<br />
+                    <span className="font-medium break-all">{fileError}</span>
+                  </span>
+                ) : (
+                  <span className="opacity-70 text-center px-4">
+                    Unable to read file<br />
+                    <span className="font-medium break-all">{fileError}</span>
+                  </span>
+                )}
                 <button
                   className="mt-1 text-xs opacity-70 hover:opacity-80 underline underline-offset-2"
                   onClick={() => setFileError(null)}
@@ -4337,40 +4242,7 @@ export default function DocsEditorPanel({
             )}
           </div>
 
-          {/* The source and graph columns share the space below the format toolbar. */}
-          {sourcePanelOpen && hasTextEditor && isFileLoaded && (
-            <>
-              <div className="relative shrink-0" style={{ width: 1 }}>
-                <ResizeHandle edge="left" {...sourceResizeProps} />
-              </div>
-              <div className="comp-docs-source-panel flex min-w-0 max-w-[45%] flex-col" style={{ width: sourcePanelWidth }}>
-                <div className="comp-docs-source-panel__header flex items-center h-8 px-3 border-b border-border/20 shrink-0">
-                  <span className="text-xs font-medium opacity-50">Markdown Source</span>
-                </div>
-                {reviewingSource && noteWarning ? (
-                  <MarkdownWarningSource line={noteWarning.sourceLine}
-                    text={textToSave(guardRef.current) ?? savedMarkdownRef.current}
-                    onEdit={() => {
-                      setSourceText(textToSave(guardRef.current) ?? savedMarkdownRef.current);
-                      setShowSource(true);
-                      setReviewSourceFile(null);
-                    }}
-                    onClose={() => setReviewSourceFile(null)} />
-                ) : (
-                  <div className="comp-docs-source-panel__editor flex-1 min-h-0">
-                    <CodeEditor value={sourceText} language="markdown" wordWrap="on" lineNumbers="on"
-                      minimap={false} fontSize={12.5} tabSize={2}
-                      onChange={(value) => {
-                        if (value === undefined) return;
-                        setSourceText(value);
-                        if (editorRef.current) setNoteContent(value);
-                        handleEditorChange(value, "source");
-                      }} />
-                  </div>
-                )}
-              </div>
-            </>
-          )}
+          {/* The graph column shares the space below the format toolbar. */}
           {showGraph && (
             <DocsGraphView
               key={resourceId ?? folderPath}
