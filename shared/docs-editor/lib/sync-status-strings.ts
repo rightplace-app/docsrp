@@ -61,6 +61,8 @@ export const SYNC_STRINGS = {
     progress: "Downloading {done} of {total}",
     starting: "Downloading this folder for the first time",
   },
+  /** Docs/0sync/105 7.3b, the sentence Core UI's Applets list uses (approved 2026-12-04). */
+  updateRequired: "Update RightPlace to keep syncing.",
   /** Docs/0sync/92 section 11, approved by the owner 2026-12-04. */
   historyUnreadable: {
     status: "Sync is paused on this device",

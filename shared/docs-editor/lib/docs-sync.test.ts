@@ -185,6 +185,19 @@ describe("sdk client", () => {
   });
 });
 
+describe("update required (docs/0sync/105 7.3b)", () => {
+  it("shows a blocked folder that needs a newer app as its own paused screen", () => {
+    const blocked = { enabled: true, state: "blocked" as const };
+    expect(statusView({ ...blocked, code: "sync_v4_update_required" }, EMPTY_FILE_STATES)).toMatchObject({
+      kind: "paused",
+      on: true,
+      screen: "updateRequired",
+    });
+    expect(statusView({ ...blocked, code: "resource_sync_follower_failed" }, EMPTY_FILE_STATES).screen).toBeNull();
+    expect(SYNC_STRINGS.updateRequired).toBe("Update RightPlace to keep syncing.");
+  });
+});
+
 describe("first sync and repair (docs/0sync/87 A3, 92 section 11)", () => {
   it("shows unreadable history as paused on this device, and a first sync as syncing", () => {
     const syncing = { enabled: true, state: "syncing" as const };

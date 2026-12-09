@@ -92,6 +92,8 @@ export const MASS_DELETE_HELD = "resource_sync_mass_delete_held";
 export const ROOT_UNAVAILABLE = "resource_sync_root_unavailable";
 export const TURNED_OFF_ELSEWHERE = "resource_sync_turned_off_elsewhere";
 export const FOLDER_TAKEN = "resource_sync_folder_taken";
+/** This app is older than the synced data (docs/0sync/105 7.3b); nothing is lost, updating resumes sync. */
+export const UPDATE_REQUIRED = "sync_v4_update_required";
 /** A joined folder is not attached yet: every resourceRoot op is refused with this until the first import ends. */
 export const JOIN_PENDING = "resource_sync_join_pending";
 export const FOLDER_OUTSIDE_PROJECT = "resource_sync_folder_outside_project";
@@ -230,7 +232,7 @@ export async function readFileStateChanges(client: DocsSyncClient, view: FileSta
 // ── What the screens show ──────────────────────────────────────
 
 export type StatusKind = "synced" | "syncing" | "off" | "paused" | "turnedOffElsewhere";
-export type SyncScreen = "massDelete" | "rootUnavailable" | "folderTaken" | "folderStopped" | "historyUnreadable" | null;
+export type SyncScreen = "massDelete" | "rootUnavailable" | "folderTaken" | "folderStopped" | "historyUnreadable" | "updateRequired" | null;
 
 export interface StatusView {
   kind: StatusKind;
@@ -253,6 +255,7 @@ export function statusView(status: SyncStatus, files: FileStatesView): StatusVie
   }
   if (status.state === "blocked") {
     if (status.code === FOLDER_TAKEN) return { kind: "paused", on: true, screen: "folderTaken", firstEnable: false };
+    if (status.code === UPDATE_REQUIRED) return { kind: "paused", on: true, screen: "updateRequired", firstEnable: false };
     if (status.code === FOLDER_OUTSIDE_PROJECT || status.code === FOLDER_MOVED) {
       return {
         kind: "paused",

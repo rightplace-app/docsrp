@@ -141,6 +141,9 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
           {view.kind === "paused" && view.screen === null && (
             <div className="comp-docs-sync__paused-body opacity-70">{S.status.blockedCommon}</div>
           )}
+          {view.screen === "updateRequired" && (
+            <div className="comp-docs-sync__update-required opacity-70">{S.updateRequired}</div>
+          )}
           {view.screen === "historyUnreadable" && (
             <div className="comp-docs-sync__history flex flex-col gap-1">
               <div className="comp-docs-sync__history-status font-medium">{S.historyUnreadable.status}</div>
