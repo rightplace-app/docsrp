@@ -2,10 +2,11 @@
 // "Files were removed from this folder" (mass-delete hold) and "Folder not available".
 
 import { useEffect, useState } from "react";
-import { AlertTriangle, Check, ChevronDown, ChevronRight, FolderX, Loader2 } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderX } from "lucide-react";
 import { Button, ConfirmDialog } from "@rightplace/ui";
 import { massDeleteDetails, type FileBadge, type FolderOccupancy, type MassDeleteDecision, type MergeOutcome, type MassDeleteHold } from "../lib/docs-sync.js";
 import { SYNC_STRINGS, fill } from "../lib/sync-status-strings.js";
+import { DocsSyncDot } from "./DocsSyncControl.js";
 
 const S = SYNC_STRINGS;
 
@@ -25,11 +26,12 @@ export function DocsSyncBadge({ badge }: { badge: FileBadge }) {
       </span>
     );
   }
-  const Icon = badge === "synced" ? Check : badge === "pending" ? Loader2 : AlertTriangle;
-  const label = badge === "conflict" ? "Sync conflict" : badge === "pending" ? S.header.syncing : S.header.synced;
+  // Design-system sync indicator: a synced file shows nothing; pending is a blue dot, a conflict an amber one.
+  if (badge === "synced") return null;
+  const label = badge === "conflict" ? "Sync conflict" : S.header.syncing;
   return (
-    <span className={`comp-docs-sync-badge comp-docs-sync-badge--${badge} shrink-0 flex items-center opacity-70`} role="img" aria-label={label} title={label}>
-      <Icon size={12} />
+    <span className={`comp-docs-sync-badge comp-docs-sync-badge--${badge} shrink-0 flex h-4 w-3 items-center justify-center`} role="img" aria-label={label} title={label}>
+      <DocsSyncDot dot={badge === "conflict" ? "attention" : "syncing"} />
     </span>
   );
 }

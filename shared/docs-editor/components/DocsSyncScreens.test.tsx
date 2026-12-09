@@ -33,5 +33,9 @@ describe("Docs sync screens", () => {
     expect(markup(createElement(DocsSyncBadge, { badge: "deviceOnly" }))).toContain(SYNC_STRINGS.tree.deviceOnlyTooltip);
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "conflictCopy" }))).toContain(SYNC_STRINGS.tree.conflictCopy);
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: null }))).toBe("");
+    // Design-system rule: a synced file draws nothing; pending and conflict draw a dot only.
+    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "synced" }))).toBe("");
+    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).toContain("comp-docs-sync-dot--syncing");
+    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "conflict" }))).toContain("comp-docs-sync-dot--attention");
   });
 });

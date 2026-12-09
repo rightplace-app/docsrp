@@ -2,7 +2,7 @@
 import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
-import DocsSyncControl, { headerText, statusText, triggerColorClass } from "./DocsSyncControl";
+import DocsSyncControl, { headerShowsText, headerText, statusText, syncDot } from "./DocsSyncControl";
 import { EMPTY_FILE_STATES, statusView, type FileStatesView, type SyncStatus } from "../lib/docs-sync";
 import { SYNC_STRINGS } from "../lib/sync-status-strings";
 import type { DocsSync } from "../lib/use-docs-sync";
@@ -66,7 +66,10 @@ describe("DocsSyncControl header", () => {
   it.each(CASES)("%s: header text, aria-label, data-rp-type", (_name, status, files, text, label) => {
     const { container, unmount } = mount(status, files);
     const trigger = container.querySelector<HTMLButtonElement>(".comp-docs-sync__trigger")!;
-    expect(trigger.querySelector(".comp-docs-sync__trigger-text")!.textContent).toBe(text);
+    // Design-system rule: the header shows a word only when the folder needs a look.
+    const shown = trigger.querySelector(".comp-docs-sync__trigger-text");
+    if (text === "Paused") expect(shown!.textContent).toBe(text);
+    else expect(shown).toBeNull();
     expect(trigger.getAttribute("aria-label")).toBe(label);
     expect(trigger.getAttribute("data-rp-type")).toBe("docs.sync-trigger");
     expect(trigger.getAttribute("data-rp-id")).toBe("docs-sync-trigger");
@@ -79,8 +82,12 @@ describe("DocsSyncControl header", () => {
       expect(headerText(kind).length).toBeGreaterThan(0);
       expect(statusText(kind).length).toBeGreaterThan(0);
     }
-    expect(triggerColorClass("off")).toContain("opacity-70");
-    expect(triggerColorClass("synced")).not.toBe(triggerColorClass("off"));
+    expect(syncDot("synced")).toBe("none");
+    expect(syncDot("off")).toBe("none");
+    expect(syncDot("syncing")).toBe("syncing");
+    expect(syncDot("paused")).toBe("attention");
+    expect(syncDot("turnedOffElsewhere")).toBe("attention");
+    expect(headerShowsText("synced")).toBe(false);
     const { container, unmount } = mount({ enabled: true, state: "syncing" }, settledFiles);
     const cls = container.querySelector(".comp-docs-sync__trigger")!.className;
     expect(cls).not.toMatch(/transition|text-xs|text-sm|text-\[/);

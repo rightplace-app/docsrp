@@ -30,18 +30,34 @@ export function headerText(kind: StatusKind): string {
   return S.header[kind];
 }
 
-/** Colour is a second cue only: the text above always names the state. */
-export function triggerColorClass(kind: StatusKind): string {
-  switch (kind) {
-    case "synced":
-      return "text-emerald-600";
-    case "syncing":
-      return "text-blue-600";
-    case "paused":
-      return "text-amber-600";
-    default:
-      return "text-foreground opacity-70";
-  }
+/**
+ * The design-system sync indicator (Core docs/design/frontend/ui-guidelines.md, "Sync Status Indicator"):
+ * quiet when synced or off, a blue dot while syncing, an amber dot when the folder needs a look.
+ */
+export type SyncDot = "none" | "syncing" | "attention";
+
+export function syncDot(kind: StatusKind): SyncDot {
+  if (kind === "syncing") return "syncing";
+  if (kind === "paused" || kind === "turnedOffElsewhere") return "attention";
+  return "none";
+}
+
+/** The header shows a word only when the folder needs a look; every other state is the icon alone. */
+export function headerShowsText(kind: StatusKind): boolean {
+  return syncDot(kind) === "attention";
+}
+
+/** The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. */
+export function DocsSyncDot({ dot, className = "" }: { dot: SyncDot; className?: string }) {
+  if (dot === "none") return null;
+  return (
+    <span
+      className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none rounded-full h-1.5 w-1.5 ${
+        dot === "syncing" ? "bg-blue-500" : "bg-amber-500"
+      }`}
+      aria-hidden="true"
+    />
+  );
 }
 
 /** A byte count as the progress line shows it ("12 MB"). */
@@ -105,15 +121,18 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
       <DropdownMenuTrigger asChild>
       <button
         type="button"
-        className={`comp-docs-nav__action comp-docs-nav__action--sync comp-docs-sync__trigger comp-docs-sync__trigger--${view.kind} ${triggerColorClass(view.kind)} inline-flex h-6 items-center gap-1.5 rounded px-1.5 whitespace-nowrap bg-transparent hover:bg-foreground/[0.06]`}
+        className={`comp-docs-nav__action comp-docs-nav__action--sync comp-docs-sync__trigger comp-docs-sync__trigger--${view.kind} text-foreground inline-flex h-6 items-center gap-1.5 rounded px-1.5 whitespace-nowrap bg-transparent opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]`}
         title={statusText(view.kind)}
         aria-label={statusText(view.kind)}
         data-rp-type="docs.sync-trigger"
         data-rp-id="docs-sync-trigger"
         data-rp-label="Folder sync"
       >
-        {view.on ? <Cloud size={14} /> : <CloudOff size={14} />}
-        <span className="comp-docs-sync__trigger-text">{headerText(view.kind)}</span>
+        <span className="comp-docs-sync__trigger-icon relative inline-flex">
+          {view.on ? <Cloud size={14} /> : <CloudOff size={14} />}
+          <DocsSyncDot dot={syncDot(view.kind)} className="absolute -bottom-px -right-px" />
+        </span>
+        {headerShowsText(view.kind) && <span className="comp-docs-sync__trigger-text">{headerText(view.kind)}</span>}
       </button>
       </DropdownMenuTrigger>
         <DropdownMenuContent
