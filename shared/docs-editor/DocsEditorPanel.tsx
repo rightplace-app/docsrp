@@ -1683,6 +1683,8 @@ export default function DocsEditorPanel({
   // Mirror or Finder, or on another device), found through the file id in the folder's file states.
   // HTML and DBML stay mounted (they read the path from a ref); the other panels open at the new path.
   const followedToRef = useRef<string | null>(null);
+  // A followed rename of the open CSV: DocsSheetHost moves its unsaved edits to the new path.
+  const sheetRenamedFromRef = useRef<{ from: string; to: string } | null>(null);
   const goneCheckRef = useRef<string | null>(null);
   const panelSessionRef = useRef<{ path: string | null; key: number }>({ path: null, key: 0 });
   // The HTML and DBML panels read with the base recorded and save through the guarded writer.
@@ -1731,6 +1733,7 @@ export default function DocsEditorPanel({
     }
     const name = pathBasename(to);
     followedToRef.current = to;
+    if (isCsvPath(from) && isCsvPath(to)) sheetRenamedFromRef.current = { from, to };
     openFileRef.current = to;
     if (lastOpenIdRef.current?.path === from) lastOpenIdRef.current = { ...lastOpenIdRef.current, path: to };
     setWarningEntry((entry) => entry?.path === from ? { ...entry, path: to } : entry);
@@ -3441,6 +3444,11 @@ export default function DocsEditorPanel({
         if (newPath !== id) {
           await renameEntry(id, newPath, folderPath);
           relocateFavorites([{ from: id, to: newPath }]);
+          if (isCsvPath(id) && isCsvPath(newPath)) {
+            if (openFileRef.current === id) sheetRenamedFromRef.current = { from: id, to: newPath };
+            // A CSV that is not open: its unsaved edits from an earlier session follow it now.
+            else await adapter.runSheetCommand({ path: newPath, basePath: folderPath, command: "docs_csv_follow_rename", args: { from: id } }).catch(console.error);
+          }
         }
         if ((isCsvPath(id) || isCanvasPath(id)) && newPath !== id && ctx.sdk?.viewState) {
           const kind = isCsvPath(id) ? "csv" : "canvas";
@@ -4100,6 +4108,7 @@ export default function DocsEditorPanel({
                 ctx={ctx}
                 adapter={adapter}
                 filePath={openFileRef.current as string}
+                renamedFrom={sheetRenamedFromRef.current?.to === openFileRef.current ? sheetRenamedFromRef.current.from : undefined}
                 folderPath={folderPath}
                 onSaved={() => {
                   if (resourceId) {

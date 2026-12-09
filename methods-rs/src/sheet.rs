@@ -51,6 +51,10 @@ const MIN_ROWS: u64 = 100;
 const MIN_COLS: u64 = 26;
 const HISTORY_LIMIT: usize = 200;
 const HISTORY_CELL_WINDOW: usize = 200;
+/// The Applet KV families kept per CSV path (`<family>:<rel>` and its parts):
+/// the edit journal and its blocks, unreadable and kept-aside journals, the
+/// undo history and its entries, unsaved formatting and the last stamp seen.
+const PATH_KEY_FAMILIES: [&str; 8] = ["csvj", "csvj-corrupt", "csvj-corrupt-seen", "csvj-kept", "csvh", "csvh-entry", "csvl", "csvseen"];
 const CHANGED_ON_DISK: &str = "csv_changed_on_disk: This file changed on disk. Reload it to see the latest version.";
 
 fn coded(message: &str) -> MethodError {
@@ -1332,6 +1336,47 @@ impl<'a> CsvSheet<'a> {
     }
 
     /// `{pending: {cells, since}?, corrupt: bool}` for the host's banner.
+    /// The open file was renamed (outside Docs, by sync or in Docs): the
+    /// per-device keys of `from` move to this path, so unsaved edits, undo
+    /// history and unsaved formatting follow the file. Nothing moves while a
+    /// file is still at `from` (a copy, not a rename) or when this path
+    /// already has a journal of its own. The journal header is written last
+    /// and the old keys are deleted after every new key is in place, so an
+    /// interruption leaves the old journal whole.
+    fn follow_rename(&self, args: &Value) -> R {
+        let from = root_relative(&self.base, &text(args, "from")?)?;
+        if from == self.rel || !from.to_ascii_lowercase().ends_with(".csv") {
+            return Ok(json!({ "moved": 0 }));
+        }
+        // A case-only rename finds the file at `from` on a case-insensitive disk.
+        if !from.eq_ignore_ascii_case(&self.rel) && self.root.stat_if_present(&from)?.is_some() {
+            return Ok(json!({ "moved": 0, "reason": "source_present" }));
+        }
+        if self.kv_get(&self.key())?.is_some() {
+            return Ok(json!({ "moved": 0, "reason": "target_has_journal" }));
+        }
+        let header = format!("csvj:{from}");
+        let mut moves = Vec::new();
+        for family in PATH_KEY_FAMILIES {
+            let keys = self.ctx.op("storage.list", json!({ "prefix": format!("{family}:{from}") }))?;
+            for key in keys.as_array().into_iter().flatten().filter_map(Value::as_str) {
+                if let Some(rest) = path_key_rest(key, family, &from) {
+                    moves.push((key.to_owned(), format!("{family}:{}{rest}", self.rel)));
+                }
+            }
+        }
+        moves.sort_by_key(|(old, _)| *old == header);
+        for (old, new) in &moves {
+            if let Some(value) = self.kv_get(old)? {
+                self.ctx.op("storage.set", json!({ "key": new, "value": value }))?;
+            }
+        }
+        for (old, _) in &moves {
+            self.kv_delete(old)?;
+        }
+        Ok(json!({ "moved": moves.len() }))
+    }
+
     fn status(&self) -> R {
         let corrupt = self.ctx.op("storage.list", json!({ "prefix": format!("csvj-corrupt:{}:", self.rel) }))?
             .as_array().map(|keys| !keys.is_empty()).unwrap_or(false);
@@ -1473,6 +1518,15 @@ enum JournalState {
     Corrupt,
 }
 
+/// The part of `key` after `<family>:<rel>` when the key belongs to the CSV
+/// at `rel`: nothing, or `:`/`#` and a block, revision, id or part number.
+/// Every CSV path ends in `.csv`, so a key of another file whose path starts
+/// with `rel` keeps a dot after it and is not matched.
+fn path_key_rest<'k>(key: &'k str, family: &str, rel: &str) -> Option<&'k str> {
+    let rest = key.strip_prefix(family)?.strip_prefix(':')?.strip_prefix(rel)?;
+    (rest.is_empty() || (rest.starts_with([':', '#']) && !rest.contains('.'))).then_some(rest)
+}
+
 fn now_ms() -> i64 {
     rp_applet_guest::now_ms() as i64
 }
@@ -1495,6 +1549,17 @@ fn cell_edits(command: &str, args: &Value) -> Result<Vec<(u64, u64, String)>, Me
 
 pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
     let command = text(&params, "command")?;
+    let result = run_sheet_command_inner(ctx, &command, params);
+    if let Err(error) = &result {
+        // Passive diagnostic: the command and the error code only (no path, no cell values).
+        let prefix = error.message.split(':').next().filter(|c| !c.contains(' ')).unwrap_or("-");
+        ctx.log(&format!("[docs-sheet] {command} failed code={} prefix={prefix}", error.code.as_deref().unwrap_or("-")));
+    }
+    result
+}
+
+fn run_sheet_command_inner(ctx: &Ctx, command: &str, params: Value) -> R {
+    let command = command.to_owned();
     let args = params.get("args").cloned().unwrap_or_else(|| json!({}));
     let sheet = CsvSheet::new(ctx, &params)?;
     let resource = sheet.resource.clone();
@@ -1551,6 +1616,11 @@ pub fn run_sheet_command(ctx: &Ctx, params: Value) -> R {
             "cmd_sheet_export_csv_chunk" => sheet.export_chunk(&args)?,
             "docs_csv_status" => sheet.status()?,
             "docs_csv_recover" => sheet.recover(args["decision"].as_str().unwrap_or_default())?,
+            "docs_csv_follow_rename" => {
+                let moved = sheet.follow_rename(&args)?;
+                ctx.log(&format!("[docs-sheet] follow_rename moved={} reason={}", moved["moved"], moved["reason"].as_str().unwrap_or("-")));
+                moved
+            }
             other => {
                 let feature = other.trim_start_matches("cmd_sheet_").replace('_', " ");
                 return Err(coded(&format!("not_available: {feature} is not available for CSV sheets yet.")));
@@ -1904,6 +1974,65 @@ mod tests {
 
     fn call(command: &str, args: Value) -> R {
         run_sheet_command(&ctx(), json!({ "path": "/p/rightplace/docs/r1/Budget.csv", "basePath": "/p/rightplace/docs/r1", "command": command, "args": args }))
+    }
+
+    /// The per-device keys of a CSV that was saved under `Old.csv`.
+    fn old_keys(w: &Rc<RefCell<World>>) {
+        let mut w = w.borrow_mut();
+        for (key, value) in [
+            ("csvj:Old.csv", json!({ "base": "23:1", "version": 2, "blocks": [0], "blockRevisions": { "0": 1 } }).to_string()),
+            ("csvj:Old.csv:0:v1", json!({ "cells": { "0:1": "edited" } }).to_string()),
+            ("csvh:Old.csv", json!({ "base": "23:1", "undo": ["e1"], "redo": [] }).to_string()),
+            ("csvh-entry:Old.csv:0b6c0f1e-1d2a-4c3b-9a8e-111111111111", "{}".to_owned()),
+            ("csvl:Old.csv", json!({ "parts": 1 }).to_string()),
+            ("csvl:Old.csv#0", "{}".to_owned()),
+            ("csvj-kept:Old.csv:1796800000000", "{}".to_owned()),
+            ("csvseen:Old.csv", json!("23:1").to_string()),
+            // Another file whose name starts with this one's.
+            ("csvj:Old.csv:copy.csv", "{}".to_owned()),
+            ("csvj:Old.csv.csv", "{}".to_owned()),
+        ] {
+            w.kv.insert(key.into(), value);
+        }
+    }
+
+    #[test]
+    fn a_renamed_csv_keeps_its_unsaved_edits_history_and_formatting() {
+        let w = world(&["23:1"]);
+        old_keys(&w);
+        let reply = call("docs_csv_follow_rename", json!({ "from": "/p/rightplace/docs/r1/Old.csv" })).unwrap();
+        assert_eq!(reply["result"]["moved"], 8);
+        let kv = w.borrow().kv.clone();
+        for key in ["csvj:Budget.csv", "csvj:Budget.csv:0:v1", "csvh:Budget.csv", "csvh-entry:Budget.csv:0b6c0f1e-1d2a-4c3b-9a8e-111111111111",
+                    "csvl:Budget.csv", "csvl:Budget.csv#0", "csvj-kept:Budget.csv:1796800000000", "csvseen:Budget.csv"] {
+            assert!(kv.contains_key(key), "{key} moved");
+        }
+        assert!(!kv.keys().any(|k| k.contains("Old.csv") && !k.starts_with("csvj:Old.csv:copy") && k != "csvj:Old.csv.csv"), "old keys removed: {kv:?}");
+        assert!(kv.contains_key("csvj:Old.csv:copy.csv") && kv.contains_key("csvj:Old.csv.csv"), "other files untouched");
+        // The moved journal is this file's: the stamp still matches, so it is unsaved, not held.
+        let status = call("docs_csv_status", json!({})).unwrap();
+        assert_eq!(status["result"]["unsaved"]["cells"], 1);
+        // The header goes last among the writes, the deletes after every write.
+        let ops: Vec<String> = w.borrow().ops.iter().filter(|o| o.starts_with("storage.set") || o.starts_with("storage.delete")).cloned().collect();
+        let last_set = ops.iter().rposition(|o| o == "storage.set").unwrap();
+        let first_delete = ops.iter().position(|o| o == "storage.delete").unwrap();
+        assert!(last_set < first_delete);
+    }
+
+    #[test]
+    fn nothing_moves_while_the_old_file_exists_or_the_new_path_has_its_own_journal() {
+        let w = world(&["23:1"]);
+        old_keys(&w);
+        w.borrow_mut().files.insert("Old.csv".into(), "a,b\n".into());
+        let reply = call("docs_csv_follow_rename", json!({ "from": "/p/rightplace/docs/r1/Old.csv" })).unwrap();
+        assert_eq!(reply["result"], json!({ "moved": 0, "reason": "source_present" }));
+        assert!(w.borrow().kv.contains_key("csvj:Old.csv"));
+
+        w.borrow_mut().files.remove("Old.csv");
+        w.borrow_mut().kv.insert("csvj:Budget.csv".into(), json!({ "base": "23:1", "version": 1, "blocks": [] }).to_string());
+        let reply = call("docs_csv_follow_rename", json!({ "from": "/p/rightplace/docs/r1/Old.csv" })).unwrap();
+        assert_eq!(reply["result"], json!({ "moved": 0, "reason": "target_has_journal" }));
+        assert!(w.borrow().kv.contains_key("csvj:Old.csv:0:v1"));
     }
 
     #[test]

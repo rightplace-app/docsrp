@@ -23,7 +23,7 @@ import { docsRelativePath } from "../lib/docs-nav.js";
 import { createDataSource, type GridWindow, type ViewRowOrder, type ViewRowWindow } from "./adapter/index.js";
 import { SpreadsheetModel } from "./lib/SpreadsheetModel.js";
 import ResourceSpreadsheetPage from "./pages/SpreadsheetPage.js";
-import { createSheetMethods, editedInThisRun, releaseSession, sessionFor } from "./sheet-methods.js";
+import { createSheetMethods, editedInThisRun, followSheetRename, releaseSession, sessionFor } from "./sheet-methods.js";
 import { SHEET_STRINGS } from "./sheet-strings.js";
 
 type Hook = (params: Record<string, unknown>) => Promise<unknown>;
@@ -41,6 +41,9 @@ interface Props {
   folderPath: string;
   /** Called after a save or import rewrote the CSV. */
   onSaved: () => void;
+  /** The path this file had before a rename Docs followed: its unsaved edits,
+   *  history and formatting move to `filePath` before the sheet loads. */
+  renamedFrom?: string;
 }
 
 class SheetErrorBoundary extends Component<{ children: ReactNode }, { error: unknown }> {
@@ -79,6 +82,8 @@ interface CachedSheet {
   /** The current view's recovery re-check (a save stopped on a conflict). */
   statusChanged: { current: () => void };
   ctx: AppletCtx;
+  /** Settles when the keys of a followed rename have moved (sheet.rs `follow_rename`). */
+  ready: Promise<void>;
 }
 const MAX_CACHED_SHEETS = 4;
 const sheetCache = new Map<string, CachedSheet>();
@@ -100,7 +105,7 @@ function evictSheets() {
   }
 }
 
-export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSaved }: Props) {
+export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSaved, renamedFrom }: Props) {
   const key = JSON.stringify([ctx.resourceId, filePath]);
   const title = filePath.split(/[\\/]/).pop()?.replace(/\.csv$/i, "") ?? "Sheet 1";
   const [generation, setGeneration] = useState(0);
@@ -118,6 +123,18 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
       return hit;
     }
     if (hit) dropCached(key, hit);
+    // A followed rename: the keys of the old path move first, so the sheet
+    // loads with its unsaved edits. A failed move leaves them at the old path.
+    let ready = Promise.resolve();
+    if (renamedFrom && renamedFrom !== filePath) {
+      const fromKey = JSON.stringify([ctx.resourceId, renamedFrom]);
+      const old = sheetCache.get(fromKey);
+      if (old && old.mounts === 0) dropCached(fromKey, old);
+      ready = adapter
+        .runSheetCommand({ path: filePath, basePath: folderPath, command: "docs_csv_follow_rename", args: { from: renamedFrom } })
+        .then(() => followSheetRename(fromKey, key, filePath))
+        .catch((error: unknown) => console.error("[docs-sheet] unsaved edits did not follow the rename:", error));
+    }
     const saved = { current: () => {} };
     const statusChanged = { current: () => {} };
     const methods = createSheetMethods({
@@ -144,12 +161,12 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
       (await (methods.getViewRows as Hook)({ sheetId, from, count, view })) as ViewRowWindow;
     ds.getViewOrder = async (sheetId, from, count, view) =>
       (await (methods.getViewRows as Hook)({ sheetId, from, count, view, orderOnly: true })) as ViewRowOrder;
-    const promise = SpreadsheetModel.load({
+    const promise = ready.then(() => SpreadsheetModel.load({
       ds, resourceId: ctx.resourceId ?? "", events: ctx.sdk.events,
       relativePath: docsRelativePath(filePath, folderPath),
       onDiskChange: () => statusChanged.current(),
       updateCapabilities: () => methods.getCapabilities({}),
-    });
+    }));
     const entry: CachedSheet = {
       state: { kind: "loading", promise },
       listeners: new Set(),
@@ -159,6 +176,7 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
       saved,
       statusChanged,
       ctx: sheetCtx,
+      ready,
     };
     sessionFor(key).users++; // the cache keeps the file's store image too
     promise.then(
@@ -225,7 +243,7 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
 
   return (
     <SheetErrorBoundary key={key}>
-      <SheetRecovery adapter={adapter} filePath={filePath} folderPath={folderPath} changed={cached.statusChanged} sessionKey={key}
+      <SheetRecovery adapter={adapter} filePath={filePath} folderPath={folderPath} changed={cached.statusChanged} sessionKey={key} ready={cached.ready}
         onResolved={() => setGeneration((n) => n + 1)} />
       <AppletCtxProvider ctx={providerCtx}>
         <ResourceSpreadsheetPage ctx={providerCtx} docsFilePath={filePath} />
@@ -249,9 +267,11 @@ type Decision = "restore" | "discard" | "apply" | "keep_aside" | "dismiss_corrup
 
 /** The recovery dialogs of design section 5, copy from `sheet-strings.ts`;
  *  layout as the app's confirm dialogs (two flex-1 size="lg" buttons). */
-function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, onResolved }: {
+function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, ready, onResolved }: {
   adapter: DocsDataSource;
   sessionKey: string;
+  /** The status is read after a followed rename moved the file's keys. */
+  ready: Promise<void>;
   filePath: string;
   folderPath: string;
   /** Set to a re-check; the methods call it when a save stopped on a conflict. */
@@ -263,14 +283,15 @@ function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, onR
   useEffect(() => {
     let live = true;
     const check = () => {
-      void adapter.runSheetCommand({ path: filePath, basePath: folderPath, command: "docs_csv_status" })
+      void ready
+        .then(() => adapter.runSheetCommand({ path: filePath, basePath: folderPath, command: "docs_csv_status" }))
         .then((reply) => { if (live) setStatus(reply.result as SheetStatus); })
         .catch(() => undefined);
     };
     changed.current = check;
     check();
     return () => { live = false; changed.current = () => {}; };
-  }, [adapter, filePath, folderPath, changed]);
+  }, [adapter, filePath, folderPath, changed, ready]);
 
   const decide = async (decision: Decision) => {
     setBusy(true);

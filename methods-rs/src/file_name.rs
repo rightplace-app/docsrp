@@ -235,7 +235,7 @@ mod tests {
     /// The same vectors the TypeScript rule runs (lib/file-name.test.ts).
     #[test]
     fn the_shared_vectors_hold() {
-        let vectors: Value = serde_json::from_str(include_str!("../../../../shared/docs-editor/lib/file-name-vectors.json")).unwrap();
+        let vectors: Value = serde_json::from_str(include_str!("../../shared/docs-editor/lib/file-name-vectors.json")).unwrap();
         let cases = vectors["cases"].as_array().unwrap();
         assert!(cases.len() > 100);
         for case in cases {
@@ -284,7 +284,7 @@ mod tests {
     /// The 0Sync table (a copy, `lib/portable-names.json`): the cases the Mirror and the TypeScript copy run.
     #[test]
     fn the_portable_table_holds() {
-        let copy = include_str!("../../../../shared/docs-editor/lib/portable-names.json");
+        let copy = include_str!("../../shared/docs-editor/lib/portable-names.json");
         let table: Value = serde_json::from_str(copy).unwrap();
         for case in table["component_cases"].as_array().unwrap() {
             let (input, output) = (case["in"].as_str().unwrap(), case["out"].as_str().unwrap());
@@ -296,8 +296,8 @@ mod tests {
             assert_eq!(numbered_name(case["name"].as_str().unwrap(), n), case["out"].as_str().unwrap());
         }
         // Drift: the sibling rightplace-project checkout's source must equal the copy.
-        let source: Value = serde_json::from_str(include_str!("../../../../shared/docs-editor/lib/portable-names.source.json")).unwrap();
-        let sibling = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../../../rightplace-project").join(source["path"].as_str().unwrap());
+        let source: Value = serde_json::from_str(include_str!("../../shared/docs-editor/lib/portable-names.source.json")).unwrap();
+        let sibling = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../rightplace-project").join(source["path"].as_str().unwrap());
         if let Ok(text) = std::fs::read_to_string(&sibling) {
             assert_eq!(text, copy, "portable-names.json differs from {}", sibling.display());
         }

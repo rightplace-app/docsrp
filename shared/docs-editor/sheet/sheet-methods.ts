@@ -61,6 +61,52 @@ export function editedInThisRun(key: string): boolean {
   return editedThisRun.has(key);
 }
 
+/** Files whose rename Docs followed while a view of them was open: the old
+ *  view's key → the file's key and path now. Its later commands (the timed
+ *  save, the save on close, a late edit) go to the file where it is now. */
+const followed = new Map<string, { key: string; path: string }>();
+const renameWaiters = new Map<string, Set<() => void>>();
+
+/** The file of key `from` was renamed to `toPath` (key `to`), after its
+ *  per-device keys moved (sheet.rs `follow_rename`). */
+export function followSheetRename(from: string, to: string, toPath: string): void {
+  if (editedThisRun.delete(from)) editedThisRun.add(to);
+  for (const [key, target] of followed) {
+    if (target.key === from) followed.set(key, { key: to, path: toPath });
+  }
+  followed.set(from, { key: to, path: toPath });
+  for (const wake of renameWaiters.get(from) ?? []) wake();
+  renameWaiters.delete(from);
+}
+
+/** True when the file of `key` was followed to a new path within `ms`. */
+function renameFollowed(key: string, ms: number): Promise<boolean> {
+  if (followed.has(key)) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const waiters = renameWaiters.get(key) ?? new Set<() => void>();
+    renameWaiters.set(key, waiters);
+    const wake = () => { clearTimeout(timer); resolve(true); };
+    const timer = setTimeout(() => { waiters.delete(wake); resolve(false); }, ms);
+    waiters.add(wake);
+  });
+}
+
+/** The file was not found: it may have been renamed a moment ago. */
+function fileMissing(error: unknown): boolean {
+  // The method error arrives as an Error, a string or `{ error: { code, message } }`.
+  let text: string;
+  if (error instanceof Error) text = error.message;
+  else if (typeof error === "string") text = error;
+  else {
+    try { text = JSON.stringify(error) ?? String(error); } catch { text = String(error); }
+  }
+  return text.includes("resource root entry is unavailable") || text.includes("not_found");
+}
+
+/** How long a save or edit that found its file missing waits for Docs to
+ *  follow a rename (Docs waits as long for an open document, DocsEditorPanel). */
+const RENAME_WAIT_MS = 5000;
+
 export function releaseSession(key: string): void {
   const session = sessions.get(key);
   if (session && session.users === 0) sessions.delete(key);
@@ -99,9 +145,9 @@ export function createSheetMethods(options: SheetMethodsOptions): Record<string,
   const { adapter, filePath, folderPath, manifestId, key, title, real, onSaved, onConflict, onFormatting } = options;
 
   const run = (verb: string, params: Record<string, unknown>) => {
-    if (WRITE_VERBS.has(verb)) editedThisRun.add(key);
+    if (WRITE_VERBS.has(verb)) editedThisRun.add(followed.get(key)?.key ?? key);
     return enqueue(async () => {
-      const reply = await invoke(verb, params);
+      const reply = await invokeFollowing(verb, params);
       if ((verb === "undo" || verb === "redo") && reply.result === true) editedThisRun.add(key);
       if (reply.csvChanged) onSaved();
       const formatting = (reply.result as { formatting?: unknown } | null)?.formatting;
@@ -117,16 +163,32 @@ export function createSheetMethods(options: SheetMethodsOptions): Record<string,
     });
   };
 
-  function invoke(verb: string, params: Record<string, unknown>) {
+  function invoke(verb: string, params: Record<string, unknown>, options?: { errorPresentation: "caller" }) {
     const { resourceId: _resourceId, ...args } = params;
     return adapter.runSheetCommand({
-      path: filePath,
+      path: followed.get(key)?.path ?? filePath,
       basePath: folderPath,
       command: commandFor(verb),
       args,
       title,
       // A failed `init` is shown by DocsSheetHost's own error screen.
-    }, verb === "init" ? { errorPresentation: "caller" } : undefined);
+    }, options ?? (verb === "init" ? { errorPresentation: "caller" } : undefined));
+  }
+
+  /** A save or edit that finds the file missing because it was just renamed
+   *  runs again at the new path once Docs follows the rename. The timed save
+   *  reports nothing on its first try; it is safe to repeat, so any other
+   *  failure runs it again and that failure is shown as before. */
+  async function invokeFollowing(verb: string, params: Record<string, unknown>) {
+    if (verb !== "flush" && !WRITE_VERBS.has(verb)) return invoke(verb, params);
+    const quiet = verb === "flush";
+    try {
+      return await invoke(verb, params, quiet ? { errorPresentation: "caller" } : undefined);
+    } catch (error) {
+      if (fileMissing(error) && await renameFollowed(key, RENAME_WAIT_MS)) return invoke(verb, params);
+      if (quiet) return invoke(verb, params);
+      throw error;
+    }
   }
 
   function enqueue<T>(operation: () => Promise<T>): Promise<T> {

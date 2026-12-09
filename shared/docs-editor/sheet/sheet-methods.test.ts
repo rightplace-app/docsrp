@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { createSheetMethods } from "./sheet-methods";
+import { createSheetMethods, editedInThisRun, followSheetRename } from "./sheet-methods";
 import type { DocsDataSource } from "../adapter/types";
 
 const invoke = vi.hoisted(() => vi.fn());
@@ -127,4 +127,76 @@ it("reports the committed CSV column layout through the normal Docs sheet method
   expect(calls).toEqual([{ command: "cmd_sheet_configure_column", args }]);
   expect(onSaved).toHaveBeenCalledOnce();
   expect(onFormatting).toHaveBeenCalledWith(true);
+});
+
+describe("Docs sheet methods: a rename Docs followed", () => {
+  // The followed renames are module state: each test uses its own file names.
+  function renamed(name: string) {
+    const oldPath = `/p/docs/${name}-old.csv`;
+    const newPath = `/p/docs/${name}-new.csv`;
+    const seen: { command: string; path: string; caller: boolean }[] = [];
+    let missing = new Set([oldPath]);
+    const adapter = {
+      runSheetCommand: vi.fn(async (input: { command: string; path: string }, options?: { errorPresentation?: string }) => {
+        seen.push({ command: input.command, path: input.path, caller: options?.errorPresentation === "caller" });
+        // The shape the runner gives a page (seen on RightPlace Core Internal, 2026-12-09).
+        if (missing.has(input.path)) throw { error: { code: "failed", message: "resource root entry is unavailable" } };
+        return { result: null, csvChanged: input.command === "cmd_sheet_flush" };
+      }),
+    } as unknown as DocsDataSource;
+    const from = JSON.stringify(["r", oldPath]);
+    const to = JSON.stringify(["r", newPath]);
+    const onSaved = vi.fn();
+    const methods = createSheetMethods({
+      adapter, filePath: oldPath, folderPath: "/p/docs", manifestId: "@rightplace/docs", key: from, title: name,
+      real: {}, onSaved,
+    });
+    return { seen, methods, from, to, oldPath, newPath, onSaved, setMissing: (paths: string[]) => { missing = new Set(paths); } };
+  }
+
+  it("a save that finds the file missing runs again at the new path once the rename is followed, without an error toast", async () => {
+    const { seen, methods, from, to, oldPath, newPath, onSaved } = renamed("save");
+    const saving = methods.flush({});
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    followSheetRename(from, to, newPath);
+    await saving;
+    expect(seen).toEqual([
+      { command: "cmd_sheet_flush", path: oldPath, caller: true },
+      { command: "cmd_sheet_flush", path: newPath, caller: false },
+    ]);
+    expect(onSaved).toHaveBeenCalledOnce();
+  });
+
+  it("an edit that finds the file missing runs again at the new path once the rename is followed", async () => {
+    const { seen, methods, from, to, oldPath, newPath } = renamed("late-edit");
+    const editing = methods.setCell({ sheetId: "csv", row: 0, col: 0, value: "x" });
+    await vi.waitFor(() => expect(seen).toHaveLength(1));
+    followSheetRename(from, to, newPath);
+    await editing;
+    expect(seen.map((call) => [call.command, call.path])).toEqual([
+      ["cmd_sheet_set_cell", oldPath],
+      ["cmd_sheet_set_cell", newPath],
+    ]);
+  });
+
+  it("after the rename the old view's edits go to the new path and count as this run's", async () => {
+    const { seen, methods, from, to, newPath } = renamed("edit");
+    followSheetRename(from, to, newPath);
+    await methods.setCell({ sheetId: "csv", row: 0, col: 0, value: "x" });
+    expect(seen.at(-1)).toMatchObject({ command: "cmd_sheet_set_cell", path: newPath });
+    expect(editedInThisRun(to)).toBe(true);
+  });
+
+  it("a deleted file still fails as before: the save runs again and its error is shown", async () => {
+    vi.useFakeTimers();
+    try {
+      const { seen, methods } = renamed("deleted");
+      const saving = methods.flush({}).catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(5000);
+      expect(JSON.stringify(await saving)).toContain("resource root entry is unavailable");
+      expect(seen.map((call) => call.caller)).toEqual([true, false]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
