@@ -4,6 +4,7 @@
 // hidden and the content is styled.
 
 import { syntaxTree } from "@codemirror/language";
+import { cachedDiagram, renderDiagram } from "./mermaid";
 import { type EditorState, type Range, RangeSetBuilder, StateEffect, StateField, type Extension, Facet } from "@codemirror/state";
 import {
   Decoration,
@@ -448,6 +449,58 @@ class TableWidget extends WidgetType {
   ignoreEvent() { return false; }
 }
 
+// ── Mermaid: a fenced ```mermaid block shows its diagram; a click shows its Markdown ────────────
+
+class MermaidWidget extends WidgetType {
+  constructor(readonly code: string, readonly from: number, readonly editAt: number) { super(); }
+  eq(other: MermaidWidget) { return other.code === this.code && other.from === this.from; }
+  get estimatedHeight() { return 160; }
+  toDOM(view: EditorView) {
+    const wrap = document.createElement("div");
+    wrap.className = "cm-rp-mermaid mermaid-container";
+    wrap.dataset.rpMermaidFrom = String(this.from);
+    const show = (result: { svg?: string; error?: string }) => {
+      wrap.replaceChildren();
+      if (result.svg) {
+        const diagram = document.createElement("div");
+        diagram.className = "cm-rp-mermaid__diagram mermaid-diagram";
+        diagram.innerHTML = result.svg;
+        wrap.appendChild(diagram);
+      } else {
+        const error = document.createElement("div");
+        error.className = "cm-rp-mermaid__error mermaid-error";
+        const label = document.createElement("span");
+        label.className = "mermaid-error__label";
+        label.textContent = "Syntax Error";
+        const message = document.createElement("span");
+        message.className = "mermaid-error__message";
+        message.textContent = (result.error ?? "").split("\n")[0];
+        error.append(label, message);
+        wrap.appendChild(error);
+      }
+      view.requestMeasure();
+    };
+    const cached = cachedDiagram(this.code);
+    if (cached) show(cached);
+    else {
+      const loading = document.createElement("div");
+      loading.className = "cm-rp-mermaid__loading mermaid-loading";
+      loading.textContent = "Rendering diagram…";
+      wrap.appendChild(loading);
+      void renderDiagram(this.code).then((result) => { if (wrap.isConnected) show(result); });
+    }
+    // A click shows the diagram's Markdown for editing.
+    wrap.addEventListener("mousedown", (event) => {
+      if (event.button !== 0) return;
+      event.preventDefault();
+      view.dispatch({ selection: { anchor: this.editAt }, scrollIntoView: false });
+      view.focus();
+    });
+    return wrap;
+  }
+  ignoreEvent() { return false; }
+}
+
 const regionEffect = StateEffect.define<{ from: number; to: number }>();
 
 /** Whether the editor has focus, kept in state so the table field (state-only) can read it. */
@@ -486,6 +539,20 @@ function buildTables(state: EditorState, region: { from: number; to: number }): 
     from,
     to,
     enter: (node) => {
+      if (node.name === "FencedCode") {
+        const info = node.node.getChild("CodeInfo");
+        if (!info || state.sliceDoc(info.from, info.to).trim().toLowerCase() !== "mermaid") return false;
+        const first = state.doc.lineAt(node.from);
+        const last = state.doc.lineAt(node.to);
+        const closed = last.number > first.number && /^\s{0,3}(`{3,}|~{3,})\s*$/.test(last.text);
+        if (!closed) return false;
+        if (!state.field(focusField, false) || !touches(state, first.from, last.to)) {
+          const code = state.sliceDoc(Math.min(first.to + 1, last.from), Math.max(first.to + 1, last.from - 1));
+          const editAt = Math.min(first.to + 1, last.from);
+          builder.add(first.from, last.to, Decoration.replace({ widget: new MermaidWidget(code, first.from, editAt), block: true }));
+        }
+        return false;
+      }
       if (node.name !== "Table") return;
       const start = state.doc.lineAt(node.from).from;
       const end = state.doc.lineAt(node.to).to;

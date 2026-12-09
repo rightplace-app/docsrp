@@ -56,6 +56,7 @@ import {
   toggleList,
   toggleQuote,
 } from "./commands.js";
+import { headingFolds } from "./headingFolds";
 import { livePreview, livePreviewHost, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
 import { countText, type LiveHeading, scanHeadings } from "./outline.js";
 import {
@@ -154,6 +155,8 @@ export interface LiveMarkdownEditorRef {
   replaceSelection(text: string): void;
   searchInDoc(query: string, opts?: { regex?: boolean; caseSensitive?: boolean }): Array<{ from: number; to: number }>;
   search: LiveSearch;
+  /** The agent view's extension (APP14.AgentViewBridge); kept across documents. null removes it. */
+  setAgentExtension(ext: Extension | null): void;
 }
 
 const FENCE_LANGUAGES = [
@@ -212,6 +215,8 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
   const [headingLevel, setHeadingLevel] = useState(0);
   const editableCompartment = useRef(new Compartment()).current;
   const separatorCompartment = useRef(new Compartment()).current;
+  const agentCompartment = useRef(new Compartment()).current;
+  const agentExtensionRef = useRef<Extension | null>(null);
   const bridge = useAppletStateBridge();
   const bridgeRef = useRef(bridge);
   bridgeRef.current = bridge;
@@ -386,6 +391,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       syntaxHighlighting(classHighlighter),
       livePreviewHost.of(hostRef),
       livePreview(),
+      headingFolds(),
       liveFind(),
       autocompletion({ override: [slashSource, linkSource], icons: false, activateOnTyping: true }),
       keymap.of([
@@ -445,14 +451,29 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       ...extensionsRef.current!,
       editableCompartment.of([EditorState.readOnly.of(readOnlyRef.current), EditorView.editable.of(!readOnlyRef.current)]),
       separatorCompartment.of(separator ? EditorState.lineSeparator.of(separator) : []),
+      agentCompartment.of(agentExtensionRef.current ?? []),
     ],
-  }), [editableCompartment, separatorCompartment]);
+  }), [editableCompartment, separatorCompartment, agentCompartment]);
 
   useLayoutEffect(() => {
     const parent = parentRef.current;
     if (!parent) return;
     const view = new EditorView({ state: createState(""), parent });
     viewRef.current = view;
+    // A classic (non-overlay) scrollbar narrows the column on one side; the stylesheet pads the
+    // other side by the same width so the body stays centred under the title.
+    let scrollbar = -1;
+    const measureScrollbar = () => {
+      // offsetWidth - clientWidth is the scrollbar alone (padding is in both).
+      const next = Math.max(0, view.scrollDOM.offsetWidth - view.scrollDOM.clientWidth);
+      if (next === scrollbar) return;
+      scrollbar = next;
+      parent.style.setProperty("--rp-live-scrollbar", `${next}px`);
+    };
+    const scrollbarObserver = new ResizeObserver(measureScrollbar);
+    scrollbarObserver.observe(view.scrollDOM);
+    scrollbarObserver.observe(view.contentDOM);
+    measureScrollbar();
     if (sourceModeRef.current) view.dispatch({ effects: sourceModeEffect.of(true) });
     return () => {
       saveViewState();
@@ -460,6 +481,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current);
       if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
       viewRef.current = null;
+      scrollbarObserver.disconnect();
       view.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -595,8 +617,12 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
           return v ? findCount(v.state) : { current: 0, total: 0 };
         },
       },
+      setAgentExtension: (ext) => {
+        agentExtensionRef.current = ext;
+        view()?.dispatch({ effects: agentCompartment.reconfigure(ext ?? []) });
+      },
     };
-  }, [createState, flushChange, restoreViewState, runOutline, toMarkdownSrc]);
+  }, [createState, flushChange, restoreViewState, runOutline, toMarkdownSrc, agentCompartment]);
 
   const run = (command: (view: EditorView) => unknown) => () => {
     const view = viewRef.current;

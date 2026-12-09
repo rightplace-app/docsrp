@@ -1,41 +1,33 @@
-// Wires the Docs editor to ctx.agent (agent view contract, APP14.AgentViewBridge).
-// Registers the Docs view actions, keeps block ids current, and reports the
+// Wires the live Markdown editor to ctx.agent (agent view contract, APP14.AgentViewBridge).
+// Registers the Docs view actions, keeps block ids current, draws the agent's
+// marks (Collaboration UI, APP16.CollaborationPresence), and reports the
 // person's edits, selection and file switches as change events.
 
 import { useEffect, useRef, type RefObject } from "react";
-import { markdownToHtml } from "@rightplace/markdown-editor";
-// Namespace imports: on an older host these modules lack the Collaboration UI
-// (APP16.CollaborationPresence) and the agent's marks are simply not drawn.
-import * as MarkdownEditorPkg from "@rightplace/markdown-editor";
+// Namespace import: on an older host the Collaboration UI is missing and the
+// agent's marks are simply not drawn.
 import * as RPUI from "@rightplace/ui";
+import type { Extension } from "@codemirror/state";
+import { ViewPlugin, type EditorView, type ViewUpdate } from "@codemirror/view";
 import type { AgentStatus, AppletAgent } from "@rightplace/applet-sdk/v2";
 import { createBlockIdTracker } from "./blockIds";
-import { AGENT_META, createDocsRegistration, type DocsEditorLike } from "./docsAgent";
+import { agentEdit, createDocsRegistration } from "./docsAgent";
+import { presenceExtension } from "./presence";
 
 const DEBOUNCE_MS = 300;
 const ATTACH_POLL_MS = 250;
 
-interface TransactionLike {
-  docChanged: boolean;
-  selectionSet?: boolean;
-  steps: { getMap(): { forEach(fn: (oldStart: number, oldEnd: number, newStart: number, newEnd: number) => void): void } }[];
-  mapping: { slice(from: number): { map(pos: number, assoc?: number): number }; mapResult(pos: number): { pos: number; deleted: boolean } };
-  getMeta(key: string): unknown;
+/** What the hook needs of the live editor's ref. */
+export interface AgentEditorRef {
+  view: EditorView | null;
+  getMarkdown(): string;
+  /** Installs an extension that stays across documents (null removes it). */
+  setAgentExtension?(ext: Extension | null): void;
 }
-
-type LiveEditor = DocsEditorLike & {
-  registerPlugin?(plugin: unknown): unknown;
-  unregisterPlugin?(key: unknown): unknown;
-  on(event: "transaction", fn: (p: { transaction: TransactionLike }) => void): void;
-  off(event: "transaction", fn: (p: { transaction: TransactionLike }) => void): void;
-  isDestroyed?: boolean;
-};
 
 export interface UseDocsAgentOptions {
   agent: AppletAgent | undefined;
-  /** `editor` is the TipTap editor the block actions use; the live Markdown editor has none, so
-   *  the block actions report that no editor is attached (port pending). */
-  editorRef: RefObject<{ editor?: unknown; getMarkdown(): string } | null>;
+  editorRef: RefObject<AgentEditorRef | null>;
   getFilePath(): string | null;
   openFile(path: string): Promise<void>;
   getStatus(): AgentStatus;
@@ -49,15 +41,11 @@ export function useDocsAgent(options: UseDocsAgentOptions): void {
   useEffect(() => {
     if (!agent) return;
     const tracker = createBlockIdTracker();
-    const live = (): LiveEditor | null => {
-      const e = opts.current.editorRef.current?.editor as unknown as LiveEditor | null;
-      return e && !e.isDestroyed ? e : null;
-    };
+    let view: EditorView | null = null;
     const unregister = agent.register(
       createDocsRegistration({
-        getEditor: live,
+        getView: () => view,
         tracker,
-        toHtml: markdownToHtml,
         getMarkdown: () => opts.current.editorRef.current?.getMarkdown() ?? "",
         getFile: () => ({ path: opts.current.getFilePath() }),
         openFile: (p) => opts.current.openFile(p),
@@ -66,82 +54,57 @@ export function useDocsAgent(options: UseDocsAgentOptions): void {
       }),
     );
 
-    // Collaboration UI: the agent's caret, selection and highlights are drawn
-    // in the editor from the room the host's agent bridge writes.
-    const collab = (RPUI as { collaboration?: typeof RPUI.collaboration }).collaboration;
-    const pkg = MarkdownEditorPkg as Partial<typeof MarkdownEditorPkg>;
-    const room = collab && agent.roomKey ? collab.room(agent.roomKey) : null;
-    const makePlugin = () =>
-      room && pkg.createPresencePlugin
-        ? pkg.createPresencePlugin(room, {
-            resolveBlock: (id) => tracker.rangeOf(id),
-            colorVar: collab!.colorVar,
-            ensureStyles: collab!.ensureCollabStyles,
-            idleAfterMs: collab!.IDLE_AFTER_MS,
-          })
-        : null;
-    let pluginOn: LiveEditor | null = null;
-    const detachPresence = () => {
-      if (pluginOn && !pluginOn.isDestroyed && pkg.presencePluginKey) pluginOn.unregisterPlugin?.(pkg.presencePluginKey);
-      pluginOn = null;
-    };
-    const attachPresence = (e: LiveEditor) => {
-      detachPresence();
-      const plugin = makePlugin();
-      if (!plugin || !e.registerPlugin) return;
-      e.registerPlugin(plugin);
-      pluginOn = e;
-    };
-
-    let attached: LiveEditor | null = null;
-    let lastPath: string | null = null;
-    const editedIds = new Set<string>();
+    let lastPath: string | null = opts.current.getFilePath();
+    const edited: number[] = [];
     let editTimer: ReturnType<typeof setTimeout> | null = null;
     let selectionTimer: ReturnType<typeof setTimeout> | null = null;
 
-    const flushEdits = () => {
+    const fileCheck = () => {
+      const path = opts.current.getFilePath();
+      if (path === lastPath) return false;
+      lastPath = path;
+      if (editTimer) clearTimeout(editTimer);
       editTimer = null;
-      if (!editedIds.size) return;
-      const ids = [...editedIds];
-      editedIds.clear();
-      agent.emit({ kind: "doc.edited", actor: "human", summary: `${ids.length} block(s) edited`, ids });
+      edited.length = 0;
+      // Marks name positions in the previous file.
+      agent.presence.clear();
+      agent.emit({ kind: "doc.file.opened", actor: "human", summary: path ?? "(none)" });
+      return true;
     };
 
-    const onTransaction = ({ transaction: tr }: { transaction: TransactionLike }) => {
-      const e = attached;
-      if (!e) return;
-      const path = opts.current.getFilePath();
-      if (path !== lastPath) {
-        lastPath = path;
-        tracker.reset(e.state.doc);
-        // Marks name positions in the previous file.
-        agent.presence.clear();
-        agent.emit({ kind: "doc.file.opened", actor: "human", summary: path ?? "(none)" });
-        return;
+    const flushEdits = () => {
+      editTimer = null;
+      if (!edited.length) return;
+      const ids = new Set<string>();
+      for (const p of edited) {
+        const id = tracker.idAt(p);
+        if (id) ids.add(id);
       }
-      if (tr.docChanged) {
-        tracker.apply(tr.mapping, e.state.doc);
-        if (!tr.getMeta(AGENT_META) && !tr.getMeta("preventUpdate")) {
-          tr.steps.forEach((step, i) => {
-            const rest = tr.mapping.slice(i + 1);
-            step.getMap().forEach((_os, _oe, ns, ne) => {
-              for (const p of [rest.map(ns), rest.map(ne, -1)]) {
-                const id = tracker.idAt(p);
-                if (id) editedIds.add(id);
-              }
-            });
-          });
-          if (editTimer) clearTimeout(editTimer);
-          editTimer = setTimeout(flushEdits, DEBOUNCE_MS);
-        }
+      edited.length = 0;
+      if (!ids.size) return;
+      agent.emit({ kind: "doc.edited", actor: "human", summary: `${ids.size} block(s) edited`, ids: [...ids] });
+    };
+
+    const onUpdate = (u: ViewUpdate) => {
+      if (u.docChanged) tracker.apply(u.changes, u.state.doc);
+      if (fileCheck()) return;
+      const byAgent = u.transactions.some((tr) => tr.annotation(agentEdit));
+      if (u.docChanged && !byAgent) {
+        // Keep the edited places current with this change, then add its own.
+        for (let i = 0; i < edited.length; i++) edited[i] = u.changes.mapPos(edited[i], -1);
+        u.changes.iterChangedRanges((_fA, _tA, fromB, toB) => {
+          if (edited.length < 200) edited.push(fromB, toB);
+        });
+        if (editTimer) clearTimeout(editTimer);
+        editTimer = setTimeout(flushEdits, DEBOUNCE_MS);
       }
-      if (tr.selectionSet && !tr.getMeta(AGENT_META)) {
+      if (u.selectionSet && !byAgent) {
         if (selectionTimer) clearTimeout(selectionTimer);
         selectionTimer = setTimeout(() => {
           selectionTimer = null;
-          const cur = attached;
-          if (!cur) return;
-          const { from, to } = cur.state.selection;
+          const v = view;
+          if (!v) return;
+          const { from, to } = v.state.selection.main;
           const id = tracker.idAt(from);
           agent.emit({
             kind: "doc.selection",
@@ -153,29 +116,50 @@ export function useDocsAgent(options: UseDocsAgentOptions): void {
       }
     };
 
-    // The editor instance appears after mount and can be replaced; follow it.
-    const attach = () => {
-      const e = live();
-      if (e === attached) return;
-      attached?.off("transaction", onTransaction);
-      attached = e;
-      if (!e) {
-        detachPresence();
-        return;
-      }
-      lastPath = opts.current.getFilePath();
-      tracker.reset(e.state.doc);
-      e.on("transaction", onTransaction);
-      attachPresence(e);
+    // Constructed again for every document the editor shows (setState).
+    const bridge = ViewPlugin.define((v) => {
+      view = v;
+      tracker.reset(v.state.doc);
+      fileCheck();
+      return {
+        update: onUpdate,
+        destroy() {
+          if (view === v) view = null;
+        },
+      };
+    });
+
+    const collab = (RPUI as { collaboration?: typeof RPUI.collaboration }).collaboration;
+    const room = collab && agent.roomKey ? collab.room(agent.roomKey) : null;
+    const extension: Extension = [
+      bridge,
+      room
+        ? presenceExtension(room, {
+            resolveBlock: (id) => tracker.rangeOf(id),
+            colorVar: collab!.colorVar,
+            ensureStyles: collab!.ensureCollabStyles,
+            idleAfterMs: collab!.IDLE_AFTER_MS,
+          })
+        : [],
+    ];
+
+    // The editor mounts after this page and can be replaced; follow its view.
+    // (The ref object itself is rebuilt on every render.)
+    let installedView: EditorView | null = null;
+    const install = () => {
+      const ref = opts.current.editorRef.current;
+      if (!ref?.setAgentExtension || !ref.view || ref.view === installedView) return;
+      ref.setAgentExtension(extension);
+      installedView = ref.view;
     };
-    attach();
-    const poll = setInterval(attach, ATTACH_POLL_MS);
+    install();
+    const poll = setInterval(install, ATTACH_POLL_MS);
 
     return () => {
       clearInterval(poll);
-      attached?.off("transaction", onTransaction);
-      attached = null;
-      detachPresence();
+      opts.current.editorRef.current?.setAgentExtension?.(null);
+      installedView = null;
+      view = null;
       if (editTimer) clearTimeout(editTimer);
       if (selectionTimer) clearTimeout(selectionTimer);
       unregister();

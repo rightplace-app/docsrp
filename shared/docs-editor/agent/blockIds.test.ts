@@ -1,70 +1,52 @@
 import { describe, expect, it } from "vitest";
-import { createBlockIdTracker, type DocLike, type MappingLike } from "./blockIds";
+import { EditorState } from "@codemirror/state";
+import { createBlockIdTracker } from "./blockIds";
 
-// A doc of top-level blocks, each `size` long, laid out from position 0.
-function doc(sizes: number[], texts?: string[]): DocLike {
-  return {
-    forEach(fn) {
-      let offset = 0;
-      sizes.forEach((size, i) => {
-        fn({ nodeSize: size, textContent: texts?.[i] ?? "", type: { name: "paragraph" } }, offset);
-        offset += size;
-      });
-    },
+function setup(md: string) {
+  let state = EditorState.create({ doc: md });
+  const tracker = createBlockIdTracker();
+  tracker.reset(state.doc);
+  const edit = (spec: { from: number; to?: number; insert?: string }) => {
+    const tr = state.update({ changes: spec });
+    state = tr.state;
+    tracker.apply(tr.changes, state.doc);
   };
-}
-
-// Mapping for an insertion of `len` at `at` (positions >= at shift).
-function insertAt(at: number, len: number): MappingLike {
-  return { mapResult: (pos) => ({ pos: pos >= at ? pos + len : pos, deleted: false }) };
-}
-
-// Mapping for deleting [from, to).
-function deleteRange(from: number, to: number): MappingLike {
-  return {
-    mapResult: (pos) => {
-      if (pos >= from && pos < to) return { pos: from, deleted: true };
-      return { pos: pos >= to ? pos - (to - from) : pos, deleted: false };
-    },
-  };
+  const ids = () => tracker.list().map((b) => `${b.id}:${state.doc.sliceString(b.from, b.to)}`);
+  return { tracker, edit, ids };
 }
 
 describe("createBlockIdTracker", () => {
-  it("assigns b1..bN on reset", () => {
-    const t = createBlockIdTracker();
-    t.reset(doc([5, 7, 3]));
-    expect(t.list().map((b) => b.id)).toEqual(["b1", "b2", "b3"]);
-    expect(t.rangeOf("b2")).toEqual({ from: 5, to: 12 });
+  it("numbers blocks from b1 and finds them by position", () => {
+    const { tracker, ids } = setup("# A\n\nPara\n\nEnd");
+    expect(ids()).toEqual(["b1:# A", "b2:Para", "b3:End"]);
+    expect(tracker.rangeOf("b2")).toEqual({ from: 5, to: 9 });
+    expect(tracker.idAt(9)).toBe("b2");
+    expect(tracker.idAt(10)).toBeNull();
   });
 
-  it("keeps ids of untouched blocks when typing inside a block", () => {
-    const t = createBlockIdTracker();
-    t.reset(doc([5, 7, 3]));
-    t.apply(insertAt(8, 2), doc([5, 9, 3])); // typing inside b2
-    expect(t.list().map((b) => b.id)).toEqual(["b1", "b2", "b3"]);
-    expect(t.rangeOf("b3")).toEqual({ from: 14, to: 17 });
+  it("keeps ids through typing, including at a block's start", () => {
+    const { edit, ids } = setup("# A\n\nPara\n\nEnd");
+    edit({ from: 5, insert: "New " });
+    edit({ from: 0, insert: "X" });
+    expect(ids()).toEqual(["b1:X# A", "b2:New Para", "b3:End"]);
   });
 
-  it("gives a new id to a block inserted above and keeps the others", () => {
-    const t = createBlockIdTracker();
-    t.reset(doc([5, 7]));
-    t.apply(insertAt(0, 4), doc([4, 5, 7]));
-    expect(t.list().map((b) => b.id)).toEqual(["b3", "b1", "b2"]);
+  it("gives an inserted block a new id and keeps the one after it", () => {
+    const { edit, ids } = setup("# A\n\nPara\n\nEnd");
+    edit({ from: 5, insert: "Inserted\n\n" });
+    expect(ids()).toEqual(["b1:# A", "b4:Inserted", "b2:Para", "b3:End"]);
   });
 
   it("drops the id of a deleted block", () => {
-    const t = createBlockIdTracker();
-    t.reset(doc([5, 7, 3]));
-    t.apply(deleteRange(5, 12), doc([5, 3]));
-    expect(t.rangeOf("b2")).toBeNull();
-    expect(t.list().map((b) => b.id)).toEqual(["b1", "b3"]);
+    const { edit, ids } = setup("# A\n\nPara\n\nEnd");
+    edit({ from: 5, to: 11 });
+    expect(ids()).toEqual(["b1:# A", "b3:End"]);
   });
 
-  it("idAt finds the block that contains a position", () => {
-    const t = createBlockIdTracker();
-    t.reset(doc([5, 7, 3]));
-    expect(t.idAt(0)).toBe("b1");
-    expect(t.idAt(6)).toBe("b2");
-    expect(t.idAt(99)).toBeNull();
+  it("a new document starts again from b1", () => {
+    const { tracker, ids } = setup("One\n\nTwo");
+    tracker.reset(EditorState.create({ doc: "Other" }).doc);
+    expect(tracker.list().map((b) => b.id)).toEqual(["b1"]);
+    expect(ids()).toHaveLength(1);
   });
 });

@@ -1,6 +1,20 @@
 /* The Docs live Markdown editor (CodeMirror 6). Sizes follow the former TipTap editor so notes look
    the same; every size is relative to the Docs text size. No monospace (repository rule 13). */
 
+/* The column width is resolved here, at the unscaled Docs text size, exactly as the inline title
+   resolves it (lib/docs-content-width.css), so the title and the body share one left edge at every
+   text size. A registered length property carries the computed width, not the em expression. */
+@property --rp-live-line-width {
+  syntax: "<length>";
+  inherits: true;
+  /* Must not depend on font size (an em here makes the whole rule invalid). */
+  initial-value: 736px;
+}
+
+.comp-docs-live-editor {
+  --rp-live-line-width: var(--rp-doc-line-width, 46em);
+}
+
 .comp-docs-live-editor__body {
   position: relative;
   overflow: hidden;
@@ -18,6 +32,9 @@
 }
 
 .comp-docs-live-editor .cm-scroller {
+  /* A classic scrollbar takes width on the right only; the same width on the left keeps the column
+     centred exactly under the title (LiveMarkdownEditor measures it into --rp-live-scrollbar). */
+  padding-inline-start: var(--rp-live-scrollbar, 0px);
   font-family: inherit;
   line-height: 1.7;
   overflow: auto;
@@ -26,9 +43,10 @@
 .comp-docs-live-editor .cm-content {
   box-sizing: border-box;
   width: 100%;
-  max-width: var(--rp-doc-line-width, 48rem);
+  max-width: var(--rp-live-line-width);
   margin-inline: auto;
-  padding: 0.5rem 1.5rem 40vh;
+  /* Same inline padding as the title (px-4). */
+  padding: 0.5rem 1rem 40vh;
   caret-color: var(--foreground);
   font-family: inherit;
 }
@@ -199,6 +217,114 @@
 .comp-docs-live-editor .cm-rp-table th {
   font-weight: 600;
   background: color-mix(in srgb, var(--foreground) 4%, transparent);
+}
+
+/* Mermaid diagrams */
+.comp-docs-live-editor .cm-rp-mermaid {
+  display: flex;
+  justify-content: center;
+  overflow-x: auto;
+  padding: 0.75em;
+  margin: 0.25em 0;
+  border: 1px solid color-mix(in srgb, var(--foreground) 12%, transparent);
+  border-radius: 0.5rem;
+  cursor: text;
+}
+.comp-docs-live-editor .cm-rp-mermaid__diagram svg {
+  display: block;
+  max-width: 100%;
+  height: auto;
+}
+.comp-docs-live-editor .cm-rp-mermaid__loading {
+  opacity: 0.7;
+}
+.comp-docs-live-editor .cm-rp-mermaid__error {
+  display: flex;
+  flex-direction: column;
+  gap: 0.25em;
+  width: 100%;
+}
+.comp-docs-live-editor .cm-rp-mermaid__error .mermaid-error__label {
+  font-weight: 600;
+  color: var(--destructive, #dc2626);
+}
+
+/* Heading folds (as the former editor's .markdown-editor__heading-toggle) */
+.comp-docs-live-editor .cm-rp-h1 { --rp-h-pad: 0.6em; }
+.comp-docs-live-editor .cm-rp-h2 { --rp-h-pad: 0.5em; }
+.comp-docs-live-editor .cm-rp-h3 { --rp-h-pad: 0.4em; }
+.comp-docs-live-editor .cm-rp-h4 { --rp-h-pad: 0.3em; }
+.comp-docs-live-editor .cm-rp-h5,
+.comp-docs-live-editor .cm-rp-h6 { --rp-h-pad: 0.2em; }
+.comp-docs-live-editor .cm-rp-foldable-heading {
+  --heading-toggle-gap: 4px;
+  position: relative;
+}
+.comp-docs-live-editor .markdown-editor__heading-toggle {
+  position: absolute;
+  inset-inline-start: calc(-1.2rem - var(--heading-toggle-gap));
+  inset-block-start: calc(var(--rp-h-pad, 0px) + 0.65em);
+  transform: translateY(-50%);
+  display: inline-grid;
+  place-items: center;
+  inline-size: 1.2rem;
+  block-size: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+.comp-docs-live-editor .markdown-editor__heading-toggle::before {
+  content: "";
+  inline-size: 6px;
+  block-size: 6px;
+  border: solid currentColor;
+  border-width: 0 1.5px 1.5px 0;
+  transform: rotate(45deg);
+}
+.comp-docs-live-editor .markdown-editor__heading-toggle[aria-expanded="false"]::before {
+  transform: rotate(-45deg);
+}
+@media (hover: hover) {
+  /* Keep hover active as the pointer crosses the gap to the arrow. */
+  .comp-docs-live-editor .cm-rp-foldable-heading::before {
+    content: "";
+    position: absolute;
+    inset-inline-start: calc(-1.2rem - var(--heading-toggle-gap));
+    inset-block: 0;
+    inline-size: calc(1.2rem + var(--heading-toggle-gap));
+  }
+  .comp-docs-live-editor .markdown-editor__heading-toggle {
+    opacity: 0;
+    pointer-events: none;
+  }
+  .comp-docs-live-editor .cm-rp-foldable-heading:hover .markdown-editor__heading-toggle,
+  .comp-docs-live-editor .markdown-editor__heading-toggle:focus-visible {
+    opacity: 1;
+    pointer-events: auto;
+  }
+}
+.comp-docs-live-editor .markdown-editor__heading-show-more {
+  display: inline-block;
+  vertical-align: middle;
+  margin-inline-start: 0.5rem;
+  padding: 2px 7px;
+  border: 1px solid color-mix(in srgb, var(--foreground) 16%, transparent);
+  border-radius: 999px;
+  color: var(--muted-foreground);
+  background: color-mix(in srgb, var(--foreground) 5%, transparent);
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.comp-docs-live-editor .markdown-editor__heading-toggle:is(:hover, :focus-visible),
+.comp-docs-live-editor .markdown-editor__heading-show-more:is(:hover, :focus-visible) {
+  color: var(--foreground);
+  background: color-mix(in srgb, var(--foreground) 10%, transparent);
 }
 
 /* Find */
