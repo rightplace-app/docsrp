@@ -32,7 +32,7 @@ export function headerText(kind: StatusKind): string {
 
 /**
  * The design-system sync indicator (Core docs/design/frontend/ui-guidelines.md, "Sync Status Indicator"):
- * quiet when synced or off, a blue dot while syncing, an amber dot when the folder needs a look.
+ * quiet when synced or off, a dot in the text colour while syncing, an amber dot when the folder needs a look.
  */
 export type SyncDot = "none" | "syncing" | "attention";
 
@@ -48,18 +48,24 @@ export function headerShowsText(kind: StatusKind): boolean {
 }
 
 /**
- * The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. The syncing dot pulses
- * slowly everywhere; the attention dot stays still.
+ * The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. While syncing it is a
+ * dot in the theme's text colour with a ring that grows and fades around it; the attention dot is amber and
+ * still. A corner dot (`className` places it) is ringed in the background colour so it reads round on the icon.
  */
 export function DocsSyncDot({ dot, className = "" }: { dot: SyncDot; className?: string }) {
   if (dot === "none") return null;
   return (
     <span
-      className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none rounded-full h-1.5 w-1.5 ${
-        dot === "syncing" ? "bg-blue-500 animate-pulse motion-reduce:animate-none" : "bg-amber-500"
+      className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none inline-flex shrink-0 rounded-full h-2 w-2 ${
+        className.includes("absolute") ? "" : "relative"
       }`}
       aria-hidden="true"
-    />
+    >
+      {dot === "syncing" && (
+        <span className="comp-docs-sync-dot__wave absolute inset-0 rounded-full bg-foreground opacity-70 animate-ping motion-reduce:hidden" />
+      )}
+      <span className={`comp-docs-sync-dot__core relative h-2 w-2 rounded-full ${dot === "syncing" ? "bg-foreground" : "bg-amber-500"}`} />
+    </span>
   );
 }
 
@@ -140,7 +146,7 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
       >
         <span className="comp-docs-sync__trigger-icon relative inline-flex">
           {view.on ? <Cloud size={14} /> : <CloudOff size={14} />}
-          <DocsSyncDot dot={syncDot(view.kind)} className="absolute -bottom-px -right-px" />
+          <DocsSyncDot dot={syncDot(view.kind)} className="absolute -bottom-0.5 -right-0.5 ring-2 ring-background" />
         </span>
         {headerShowsText(view.kind) && <span className="comp-docs-sync__trigger-text">{headerText(view.kind)}</span>}
       </button>

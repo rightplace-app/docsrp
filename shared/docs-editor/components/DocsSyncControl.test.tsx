@@ -86,8 +86,8 @@ describe("DocsSyncControl header", () => {
     expect(syncDot("synced")).toBe("none");
     expect(syncDot("off")).toBe("none");
     expect(syncDot("syncing")).toBe("syncing");
-    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "syncing" }))).toContain("animate-pulse");
-    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "syncing" }))).toContain("motion-reduce:animate-none");
+    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "syncing" }))).toContain("animate-ping");
+    expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "syncing" }))).toContain("motion-reduce:hidden");
     expect(renderToStaticMarkup(createElement(DocsSyncDot, { dot: "attention" }))).not.toContain("animate-");
     expect(syncDot("paused")).toBe("attention");
     expect(syncDot("turnedOffElsewhere")).toBe("attention");

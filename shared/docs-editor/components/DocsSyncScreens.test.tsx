@@ -37,7 +37,7 @@ describe("Docs sync screens", () => {
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "synced" }))).toBe("");
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).toContain("comp-docs-sync-dot--syncing");
     // A file still syncing pulses like every syncing mark; a synced file shows nothing.
-    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).toContain("animate-pulse");
+    expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "pending" }))).toContain("animate-ping");
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "synced" }))).toBe("");
     expect(renderToStaticMarkup(createElement(DocsSyncBadge, { badge: "conflict" }))).toContain("comp-docs-sync-dot--attention");
   });
