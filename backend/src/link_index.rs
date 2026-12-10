@@ -409,7 +409,7 @@ mod tests {
     fn install(world: &Shared) {
         let w = world.clone();
         set_realm(Realm::Shared);
-        set_op_handler(move |op, params| {
+        set_op_handler(crate::shared::via_commands("/d", move |op, params| {
             let mut w = w.borrow_mut();
             match op {
                 "lock.acquire" => Ok(json!({ "lockRef": "L" })),
@@ -464,7 +464,7 @@ mod tests {
                 }
                 other => panic!("unexpected op {other}"),
             }
-        });
+        }));
     }
 
     fn put(world: &Shared, path: &str, text: &str, modified: u64) {

@@ -16,7 +16,6 @@ use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 
 use crate::root::{text, R};
-use crate::shared::invoke;
 
 const DOCUMENT_PART: &str = "word/document.xml";
 
@@ -272,19 +271,18 @@ fn load(bytes: &[u8]) -> Result<Doc, MethodError> {
 
 /// `readFileBytes` of `_io.ts`: `cmd_fs_read_file_base64`, decoded.
 fn read_bytes(ctx: &Ctx, path: &str, base_path: &str) -> Result<Vec<u8>, MethodError> {
-    let encoded = invoke(ctx, "cmd_fs_read_file_base64", json!({ "path": path, "basePath": base_path }))?;
+    let encoded = crate::shared::read_base64(ctx, path, base_path)?;
     base64::engine::general_purpose::STANDARD.decode(encoded.as_str().unwrap_or_default()).map_err(|_| error("DOCX_INVALID: file could not be read"))
 }
 
 /// `writeFileBytes`: `cmd_fs_write_file_base64`.
 fn write_bytes(ctx: &Ctx, path: &str, base_path: &str, bytes: &[u8]) -> Result<(), MethodError> {
-    invoke(ctx, "cmd_fs_write_file_base64", json!({ "path": path, "basePath": base_path, "base64": base64::engine::general_purpose::STANDARD.encode(bytes) }))?;
-    Ok(())
+    crate::shared::write_base64(ctx, path, base_path, &base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 /// `fileExists`: the read primitive succeeds.
 fn file_exists(ctx: &Ctx, path: &str, base_path: &str) -> bool {
-    invoke(ctx, "cmd_fs_read_file_base64", json!({ "path": path, "basePath": base_path })).is_ok()
+    crate::shared::read_base64(ctx, path, base_path).is_ok()
 }
 
 fn path_and_base(params: &Value) -> Result<(String, String), MethodError> {

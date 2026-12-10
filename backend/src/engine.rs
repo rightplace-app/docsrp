@@ -21,7 +21,7 @@ use serde_json::{json, Value};
 
 use crate::lock::with_lock;
 use crate::root::{compare_unicode, R};
-use crate::shared::{invoke, AbsPath};
+use crate::shared::AbsPath;
 
 pub struct ScannedFile {
     pub relative: String,
@@ -85,17 +85,19 @@ pub(crate) struct Found {
 /// `listDirectory`: `cmd_fs_list_entries` at depth 1, every entry checked.
 pub(crate) fn list_directory(ctx: &Ctx, root: &AbsPath, directory: &AbsPath) -> Result<Vec<Entry>, MethodError> {
     inside(root, directory)?;
-    let value = invoke(ctx, "cmd_fs_list_entries", json!({ "path": directory.render(), "basePath": root.render(), "depth": 1 }))?;
+    let rel = crate::root::root_relative(&root.render(), &directory.render())?;
+    let value = crate::root::Root::open(ctx)?.call("listEntries", &rel, json!({}))?;
     let invalid = || MethodError::new("docs_fs_list_entries_invalid_result");
     let entries = value.as_array().ok_or_else(invalid)?;
     entries
         .iter()
+        .filter(|entry| matches!(entry.get("type").and_then(Value::as_str), Some("file" | "directory")))
         .map(|entry| {
             let name = entry.get("name").and_then(Value::as_str).filter(|n| !n.is_empty());
-            match (entry.is_object(), entry.get("id").and_then(Value::as_str), name, entry.get("type").and_then(Value::as_str)) {
-                (true, Some(_), Some(name), Some(kind @ ("file" | "folder"))) => Ok(Entry {
+            match (entry.is_object(), name, entry.get("type").and_then(Value::as_str)) {
+                (true, Some(name), Some(kind)) => Ok(Entry {
                     name: name.to_owned(),
-                    folder: kind == "folder",
+                    folder: kind == "directory",
                     size: entry.get("size").and_then(Value::as_u64),
                     modified: entry.get("modifiedAt").and_then(Value::as_u64),
                 }),
@@ -108,11 +110,7 @@ pub(crate) fn list_directory(ctx: &Ctx, root: &AbsPath, directory: &AbsPath) -> 
 /// `readText`: `cmd_fs_read_file`, whose reply must carry string `content`.
 pub(crate) fn read_text(ctx: &Ctx, root: &AbsPath, file: &AbsPath) -> Result<String, MethodError> {
     inside(root, file)?;
-    let value = invoke(ctx, "cmd_fs_read_file", json!({ "path": file.render(), "basePath": root.render() }))?;
-    if !value.is_object() {
-        return Err(MethodError::new("docs_fs_read_file_result_invalid"));
-    }
-    value.get("content").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| MethodError::new("docs_fs_read_file_invalid_result"))
+    crate::root::Root::open(ctx)?.read_text(&crate::root::root_relative(&root.render(), &file.render())?)
 }
 
 /// `collectMarkdownFiles`: depth ≤ 5, subfolders (sorted) before files,
@@ -262,16 +260,10 @@ fn configured_root(resource: &Value, project_folder: &str) -> Option<AbsPath> {
 /// the selected Docs Resource in `projectId`; `None` on any failure.
 fn implicit_root(ctx: &Ctx, project_id: &str) -> Option<AbsPath> {
     let selected = ctx.resource_id.as_deref()?;
-    let project = invoke(ctx, "cmd_get_project", json!({ "id": project_id })).ok()?;
-    if !project.is_object() || project["id"].as_str() != Some(project_id) {
-        return None;
-    }
-    let project_folder = project["folderPath"].as_str()?.to_owned();
-    let rows = invoke(ctx, "cmd_list_resources_by_type", json!({ "resourceType": "docs" })).ok()?;
-    rows.as_array()?
-        .iter()
-        .filter(|row| row.is_object() && row["projectId"].as_str() == Some(project_id) && row["id"].as_str() == Some(selected))
-        .find_map(|row| configured_root(row, &project_folder))
+    let project_folder = crate::shared::project_folder(ctx, project_id)?;
+    let row = ctx.op("resources.get", json!({ "id": selected })).ok()?;
+    (row.is_object() && row["projectId"].as_str() == Some(project_id)).then_some(())?;
+    configured_root(&row, &project_folder)
 }
 
 /// `resolveIndexRoot`: `folderPath` when given, else the implicit root.
@@ -449,22 +441,24 @@ mod tests {
         let sink = seen.clone();
         set_op_handler(move |op, params| {
             sink.borrow_mut().push(json!({ "op": op, "params": params }));
-            Ok(match params["cmd"].as_str() {
-                Some("cmd_get_project") => json!({ "id": "P1", "folderPath": "/proj" }),
-                Some("cmd_list_resources_by_type") => json!([
-                    { "id": "R0", "projectId": "P1", "resourceType": "docs", "configJson": "{\"folderPath\":\"other\"}" },
-                    { "id": "R1", "projectId": "P2", "resourceType": "docs", "configJson": "{\"folderPath\":\"wrong\"}" },
-                    { "id": "R1", "projectId": "P1", "resourceType": "docs", "configJson": "{\"folderPath\":\"rightplace/docs/r1\"}" },
-                ]),
-                Some("cmd_fs_list_entries") => json!([]),
+            Ok(match op {
+                "projects.list" => json!([{ "id": "P0", "folderPath": "/elsewhere" }, { "id": "P1", "folderPath": "/proj" }]),
+                "resources.get" => json!({ "id": "R1", "projectId": "P1", "resourceType": "docs", "configJson": "{\"folderPath\":\"rightplace/docs/r1\"}" }),
+                "localFs.openResourceRoot" => json!({ "rootGrantId": "g" }),
+                "localFs.resourceRoot.listEntries" => json!([]),
                 _ => json!({ "lockRef": "L" }),
             })
         });
         let ctx = Ctx { applet_id: "@rightplace/docs".into(), resource_id: Some("R1".into()) };
         assert_eq!(get_tags(&ctx, json!({ "projectId": "P1" })).unwrap(), json!([]));
-        let list = seen.borrow().iter().find(|c| c["params"]["cmd"] == "cmd_fs_list_entries").cloned().unwrap();
-        assert_eq!(list["params"]["args"], json!({ "path": "/proj/rightplace/docs/r1", "basePath": "/proj/rightplace/docs/r1", "depth": 1 }));
-        assert_eq!(seen.borrow()[0]["params"], json!({ "cmd": "cmd_get_project", "args": { "id": "P1" } }));
+        // The selected Resource's folder (relative to its project) is listed from the root's top.
+        let list = seen.borrow().iter().find(|c| c["op"] == "localFs.resourceRoot.listEntries").cloned().unwrap();
+        assert_eq!(list["params"]["path"], json!(""));
+        assert_eq!(seen.borrow()[0]["op"], json!("projects.list"));
+        // Another project's id gives no root and no listing.
+        seen.borrow_mut().clear();
+        assert_eq!(get_tags(&ctx, json!({ "projectId": "P0" })).unwrap(), json!([]));
+        assert!(!seen.borrow().iter().any(|c| c["op"] == "localFs.resourceRoot.listEntries"));
         assert!(configured_root(&json!({ "resourceType": "docs", "configJson": "{\"folderPath\":\"../x\"}" }), "/proj").is_none());
         assert!(configured_root(&json!({ "resourceType": "docs", "configJson": "{\"folderPath\":\"\"}" }), "/proj").is_none());
         assert_eq!(configured_root(&json!({ "resourceType": "docs", "configJson": "{\"folderPath\":\"/abs/d\"}" }), "/proj").unwrap().render(), "/abs/d");

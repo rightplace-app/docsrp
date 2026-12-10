@@ -29,7 +29,6 @@ use std::collections::BTreeMap;
 
 use crate::lock::with_lock;
 use crate::root::{bind, root_relative, text, Root, R};
-use crate::shared::invoke;
 
 #[path = "sheet_structure.rs"]
 mod structure;
@@ -336,8 +335,7 @@ impl<'a> CsvSheet<'a> {
         let binding = bind(ctx)?;
         let row = ctx.op("resources.get", json!({ "id": resource, "bindingRef": binding }))?;
         let project_id = row["projectId"].as_str().ok_or_else(|| MethodError::new("Docs resource has no project"))?.to_owned();
-        let project = invoke(ctx, "cmd_get_project", json!({ "id": project_id }))?;
-        let project_root = project["folderPath"].as_str().unwrap_or_default().to_owned();
+        let project_root = crate::shared::project_folder(ctx, &project_id).unwrap_or_default();
         let input = project_relative(&path, &project_root)?;
         let title = params.get("title").and_then(Value::as_str).map(str::to_owned)
             .unwrap_or_else(|| rel.rsplit('/').next().unwrap_or("Sheet 1").trim_end_matches(".csv").to_owned());
@@ -1817,7 +1815,7 @@ mod tests {
                 "session.bindCurrent" => Ok(json!({ "bindingRef": "B" })),
                 "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "g" })),
                 "resources.get" => Ok(json!({ "id": "r1", "projectId": "p1" })),
-                "core.invoke" => Ok(json!({ "id": "p1", "folderPath": w.project })),
+                "projects.list" => Ok(json!([{ "id": "p1", "folderPath": w.project }])),
                 "localFs.resourceRoot.stat" => {
                     if w.stat_unavailable {
                         return Err(("failed".into(), "metadata unavailable".into(), Some(json!({ "kind": "native-capability", "code": "permission_denied" }))));

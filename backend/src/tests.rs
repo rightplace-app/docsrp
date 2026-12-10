@@ -49,16 +49,16 @@ fn desktop_init_adopts_existing_notes_using_the_selected_resource_name() {
     assert_eq!(marker["name"], "Project notes");
 }
 
-/// The docx writes go to `cmd_fs_write_file_base64` with the caller's
-/// absolute `path` / `basePath` (`_io.ts::writeFileBytes`); the rewritten
+/// The docx writes replace the file inside the Docs folder (the caller's absolute `path` under
+/// `basePath`); the rewritten
 /// document carries the edit. Byte-for-byte parity with jszip's re-zip is not
 /// expected.
 #[test]
-fn docx_writes_use_the_base64_command() {
+fn docx_writes_replace_the_file_in_the_folder() {
     let fixture = parity_docx();
     let writes: Rc<RefCell<Vec<Value>>> = Rc::default();
     let sink = writes.clone();
-    set_op_handler(move |op, params| {
+    set_op_handler(crate::shared::via_commands("/p/docs", move |op, params| {
         assert_eq!(op, "core.invoke");
         match params["cmd"].as_str().unwrap() {
             "cmd_fs_read_file_base64" if params["args"]["path"] == "/p/docs/r.docx" => Ok(json!(fixture)),
@@ -69,7 +69,7 @@ fn docx_writes_use_the_base64_command() {
             }
             other => panic!("unexpected {other}"),
         }
-    });
+    }));
     set_realm(rp_applet_guest::Realm::Shared);
     let base = json!({ "path": "/p/docs/r.docx", "basePath": "/p/docs" });
     let replaced = docx::replace_text(&ctx(), json!({ "path": "/p/docs/r.docx", "basePath": "/p/docs", "find": "Roadmap", "replace": "Plan" })).unwrap();
@@ -88,7 +88,7 @@ fn docx_writes_use_the_base64_command() {
     // The rewritten documents read back through docxExtractText.
     for (write, expected) in [(&writes[0], "Hello Plan\nSecond line"), (&writes[1], "Hello Roadmap\nOnly")] {
         let encoded = base64::engine::general_purpose::STANDARD.encode(decode(write));
-        set_op_handler(move |_, _| Ok(json!(encoded)));
+        set_op_handler(crate::shared::via_commands("/p/docs", move |_, _| Ok(json!(encoded))));
         assert_eq!(docx::extract_text(&ctx(), base.clone()).unwrap()["text"], expected);
     }
     assert!(String::from_utf8(decode(&writes[2])).unwrap().contains("Hello Roadmap"));
@@ -134,7 +134,7 @@ fn excel_reads_fall_back_to_the_docs_worker_on_an_older_core() {
     let seen = Rc::new(RefCell::new(Vec::<String>::new()));
     let log = seen.clone();
     set_realm(rp_applet_guest::Realm::Shared);
-    set_op_handler(move |op, args| {
+    set_op_handler(crate::shared::via_commands("/p/docs", move |op, args| {
         log.borrow_mut().push(op.to_owned());
         match op {
             "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "G1" })),
@@ -148,7 +148,7 @@ fn excel_reads_fall_back_to_the_docs_worker_on_an_older_core() {
             }
             other => panic!("unexpected operation {other}"),
         }
-    });
+    }));
     let info = read::excel(&ctx(), "cmd_excel_workbook_info", json!({ "inputPath": "/p/docs/Book.xlsx", "basePath": "/p/docs" })).unwrap();
     assert_eq!(info["format"], "xlsx");
     assert!(seen.borrow().contains(&"nativeJobs.start".to_owned()));

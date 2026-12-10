@@ -88,7 +88,7 @@ mod tests {
                 _ => crate::engine::get_unlinked_mentions(&ctx(), params),
             };
             out.unwrap();
-            assert_eq!(names(&log), ["lock.acquire", "core.invoke", "lock.release"], "{verb}");
+            assert_eq!(names(&log), ["lock.acquire", "localFs.openResourceRoot", "localFs.resourceRoot.listEntries", "lock.release"], "{verb}");
             assert_eq!(log.borrow()[0].1, json!({ "key": "project-scan:p1" }), "{verb}");
         }
     }
@@ -97,6 +97,6 @@ mod tests {
     fn scan_releases_when_the_scan_fails() {
         let log = record(true, true);
         assert!(crate::engine::scan_links(&ctx(), json!({ "projectId": "p1", "folderPath": "/x" })).is_err());
-        assert_eq!(names(&log), ["lock.acquire", "core.invoke", "lock.release"]);
+        assert_eq!(names(&log), ["lock.acquire", "localFs.openResourceRoot", "lock.release"]);
     }
 }

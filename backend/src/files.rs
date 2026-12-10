@@ -1,21 +1,13 @@
-//! `fs-ops.ts`, `clipboard-ops.ts`, `notify-ops.ts`, `publish-ops.ts` and
-//! `initResource` of `docs-ops.ts`.
-//!
-//! `listEntries`, `readFile` and `writeFile` branched on the realm on Node:
-//! isolated over the `docs-root` resource root, shared through
-//! `cmd_fs_list_entries` / `cmd_fs_read_file` / `cmd_fs_write_file`. The other
-//! file, clipboard and change-notice methods always called their command
-//! (they are not in `browserIsolatedMethods`, so Node ran them shared).
-//! `initResource`'s shared branch (`docs-engine.ts::initResource`) used
-//! `node:fs` directly (realpath pinning, `O_EXCL` creates); no operation or
-//! command reproduces it, so both realms keep the resource-root branch.
+//! The file methods of Docs: every one works inside the Resource's `docs-root` folder through the
+//! `localFs.resourceRoot.*` rows (callers pass absolute paths with their `basePath`), plus the
+//! clipboard, change-notice and publish rows.
 
 use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 
 use crate::root::{absolute, relative, root_relative, text, Root, R};
 use crate::csv_files::{transfer, Operation};
-use crate::shared::{invalid_returns, invoke, is_shared, pick};
+use crate::shared::invalid_returns;
 
 const SKIP: &[&str] = &["node_modules", ".git", ".DS_Store", "__pycache__", ".next", "dist", ".turbo"];
 pub const HOME_TEMPLATE: &str = include_str!("home.md");
@@ -41,12 +33,7 @@ fn list(root: &Root, base: &str, rel: &str, depth: u32, folders_only: bool) -> R
     Ok(out)
 }
 
-const PATH_KEYS: &[&str] = &["path", "basePath"];
-
 pub fn list_entries(ctx: &Ctx, params: Value) -> R {
-    if is_shared(ctx) {
-        return invoke(ctx, "cmd_fs_list_entries", pick(&params, &["path", "basePath", "depth", "foldersOnly"]));
-    }
     let rel = relative(&params, "path")?;
     let base = text(&params, "basePath")?;
     let depth = params.get("depth").and_then(Value::as_f64).map(|d| d.trunc().clamp(1.0, 10.0) as u32).unwrap_or(1);
@@ -55,9 +42,6 @@ pub fn list_entries(ctx: &Ctx, params: Value) -> R {
 }
 
 pub fn read_file(ctx: &Ctx, params: Value) -> R {
-    if is_shared(ctx) {
-        return invoke(ctx, "cmd_fs_read_file", pick(&params, PATH_KEYS));
-    }
     let rel = relative(&params, "path")?;
     Ok(json!({ "content": Root::open(ctx)?.call("readText", &rel, json!({}))? }))
 }
@@ -95,11 +79,10 @@ fn refuse_new_non_portable(ctx: &Ctx, params: &Value) -> Result<(), MethodError>
     Ok(())
 }
 
-/// Above this many bytes the desktop (shared realm) writes text through Core's write stream in
-/// pieces: one bridged request is capped at 12 MiB (rp-applet-portable `max_op_payload_bytes`), and
-/// JSON escaping adds to the text. A piece is at most `STREAM_PIECE_BYTES`, the largest chunk
-/// `cmd_fs_stream_append_text` accepts (fs_api `MAX_STREAM_WRITE_CHUNK`, 1 MiB).
-pub const BRIDGED_WRITE_BYTES: usize = 8 << 20;
+/// Above this many bytes text is written through Core's write stream in pieces: one request is
+/// capped at 12 MiB (rp-applet-portable `max_op_payload_bytes`), and JSON escaping adds to the
+/// text. A piece is at most `STREAM_PIECE_BYTES`, the largest chunk `localFs.appendText` accepts.
+pub const STREAM_WRITE_BYTES: usize = 8 << 20;
 const STREAM_PIECE_BYTES: usize = 1 << 20;
 
 pub fn write_file(ctx: &Ctx, params: Value) -> R {
@@ -114,114 +97,126 @@ pub fn write_file(ctx: &Ctx, params: Value) -> R {
         }))?;
         return Ok(Value::Null);
     }
-    if is_shared(ctx) {
-        let content = text(&params, "content")?;
-        if content.len() > BRIDGED_WRITE_BYTES {
-            match stream_bridged(ctx, &params, &content) {
-                Ok(()) => return Ok(Value::Null),
-                // A Core without the bridged write stream: one request, as before.
-                Err(error) if error.message.contains("no arm for command") => {}
-                Err(error) => return Err(error),
-            }
-        }
-        return invoke(ctx, "cmd_fs_write_file", pick(&params, &["path", "basePath", "content"]));
+    let content = text(&params, "content")?;
+    if content.len() > STREAM_WRITE_BYTES {
+        return stream_write(ctx, &params, &content).map(|()| Value::Null);
     }
     let rel = relative(&params, "path")?;
-    Root::open(ctx)?.write_text(&rel, &text(&params, "content")?, true)?;
+    Root::open(ctx)?.write_text(&rel, &content, true)?;
     Ok(Value::Null)
 }
 
-/// `cmd_fs_stream_begin_write` / `append_text` / `commit_write` through the command bridge; Core names
-/// the stream's owner. The target is replaced only by the commit; a failure aborts the stream.
-fn stream_bridged(ctx: &Ctx, params: &Value, content: &str) -> Result<(), MethodError> {
-    let mut begin = pick(params, &["path", "basePath"]);
-    begin["overwrite"] = Value::Bool(true);
-    let opened = invoke(ctx, "cmd_fs_stream_begin_write", begin)?;
+/// `localFs.beginWrite` / `appendText` / `commitWrite`; the target is replaced only by the
+/// commit, and a failure aborts the stream.
+fn stream_write(ctx: &Ctx, params: &Value, content: &str) -> Result<(), MethodError> {
+    let opened = ctx.op("localFs.beginWrite", json!({ "path": params["path"], "basePath": params["basePath"], "overwrite": true }))?;
     let session = opened["sessionId"]
         .as_str()
         .ok_or_else(|| MethodError::new("File save could not start"))?
         .to_owned();
-    let written = (|| {
+    let written = (|| -> Result<(), MethodError> {
         for piece in crate::root::text_pieces(content, STREAM_PIECE_BYTES) {
-            invoke(ctx, "cmd_fs_stream_append_text", json!({ "sessionId": session, "content": piece }))?;
+            ctx.op("localFs.appendText", json!({ "sessionId": session, "content": piece }))?;
         }
-        invoke(ctx, "cmd_fs_stream_commit_write", json!({ "sessionId": session }))?;
+        ctx.op("localFs.commitWrite", json!({ "sessionId": session }))?;
         Ok(())
     })();
     if written.is_err() {
-        let _ = invoke(ctx, "cmd_fs_stream_abort_write", json!({ "sessionId": session }));
+        let _ = ctx.op("localFs.abortWrite", json!({ "sessionId": session }));
     }
     written
 }
 
 pub fn read_file_base64(ctx: &Ctx, params: Value) -> R {
-    if !is_shared(ctx) {
-        let rel = relative(&params, "path")?;
-        if rel.split('/').any(|part| part.to_ascii_lowercase().ends_with(".rpcanvas")) {
-            return Root::open(ctx)?.call("readBinaryBase64", &rel, json!({}));
-        }
-    }
-    invoke(ctx, "cmd_fs_read_file_base64", pick(&params, PATH_KEYS))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.call("readBinaryBase64", &rel, json!({}))
 }
 
 pub fn stat(ctx: &Ctx, params: Value) -> R {
-    invoke(ctx, "cmd_fs_stat", pick(&params, PATH_KEYS))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.call("stat", &rel, json!({}))
+}
+
+/// Bytes (an array of numbers) as base64.
+fn bytes_base64(params: &Value) -> Result<String, MethodError> {
+    use base64::Engine;
+    let data = params["data"].as_array().ok_or_else(|| MethodError::invalid("Expected data"))?;
+    let bytes = data
+        .iter()
+        .map(|v| v.as_u64().filter(|b| *b <= 255).map(|b| b as u8).ok_or_else(|| MethodError::invalid("Expected bytes")))
+        .collect::<Result<Vec<u8>, _>>()?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
 }
 
 pub fn write_binary(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
-    invoke(ctx, "cmd_fs_write_binary", pick(&params, &["path", "basePath", "data"]))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.call("writeBinary", &rel, json!({ "dataBase64": bytes_base64(&params)?, "overwrite": true }))?;
+    Ok(Value::Null)
 }
 
-/// `@rightplace/canvas.fetchRemoteToTemp`, copied from the Canvas Applet's
-/// `fetch_remote_to_temp` (RightPlace-core-applet `applets/canvas/methods-rs/src/lib.rs`)
-/// for the Canvas editor restored into Docs. The isolated realm refused raw
-/// commands (`RAW_TAURI_INVOKE_DENIED`), so it fails the same way here.
+/// `@rightplace/canvas.fetchRemoteToTemp` for the Canvas editor inside Docs: the remote file is
+/// downloaded into an artifact (`http.requestToArtifact`) and its id is returned as `artifact:<id>`.
 pub fn fetch_remote_to_temp(ctx: &Ctx, params: Value) -> R {
-    if !params.get("url").is_some_and(Value::is_string) {
-        return Err(MethodError::invalid("Validation failed for params"));
-    }
-    if !is_shared(ctx) {
-        return Err(MethodError::new("RAW_TAURI_INVOKE_DENIED"));
-    }
-    let saved = invoke(ctx, "cmd_download_to_temp", pick(&params, &["url"]))?;
-    if saved.is_string() { Ok(saved) } else { Err(invalid_returns()) }
+    let url = params.get("url").and_then(Value::as_str).ok_or_else(|| MethodError::invalid("Validation failed for params"))?;
+    let saved = ctx.op("http.requestToArtifact", json!({ "method": "GET", "url": url }))?;
+    let id = saved["artifactId"].as_str().ok_or_else(invalid_returns)?;
+    Ok(json!(format!("artifact:{id}")))
 }
 
-/// `returns: z.string()`.
+/// A binary file under the first free name (`name (2).ext`, ...); returns its path.
 pub fn write_new_binary(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
-    let saved = invoke(ctx, "cmd_fs_write_binary_unique", pick(&params, &["path", "basePath", "data"]))?;
-    if saved.is_string() { Ok(saved) } else { Err(invalid_returns()) }
+    let base = text(&params, "basePath")?;
+    let rel = relative(&params, "path")?;
+    let root = Root::open(ctx)?;
+    let data = bytes_base64(&params)?;
+    let (stem, ext) = match rel.rfind('.') {
+        Some(dot) if dot > rel.rfind('/').map_or(0, |s| s + 1) => (&rel[..dot], &rel[dot..]),
+        _ => (rel.as_str(), ""),
+    };
+    for n in 1u32..10_000 {
+        let candidate = if n == 1 { rel.clone() } else { format!("{stem} ({n}){ext}") };
+        if root.exists(&candidate)? {
+            continue;
+        }
+        match root.call("writeBinary", &candidate, json!({ "dataBase64": data, "overwrite": false })) {
+            Ok(_) => return Ok(json!(absolute(&base, &candidate))),
+            Err(error) if error.code.as_deref() == Some("conflict") => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Err(MethodError::new("no free file name"))
 }
 
 pub fn write_base64(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
-    if !is_shared(ctx) {
-        let rel = relative(&params, "path")?;
-        if rel.split('/').any(|part| part.to_ascii_lowercase().ends_with(".rpcanvas")) {
-            Root::open(ctx)?.call("writeBinary", &rel, json!({ "dataBase64": text(&params, "base64")?, "overwrite": true }))?;
-            return Ok(Value::Null);
-        }
-    }
-    invoke(ctx, "cmd_fs_write_file_base64", pick(&params, &["path", "basePath", "base64"]))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.call("writeBinary", &rel, json!({ "dataBase64": text(&params, "base64")?, "overwrite": true }))?;
+    Ok(Value::Null)
 }
 
 pub fn create_file(ctx: &Ctx, mut params: Value) -> R {
     crate::file_name::compose_last_component(&mut params, "path");
     crate::file_name::check_path(&text(&params, "path")?, false)?;
-    invoke(ctx, "cmd_fs_create_file", pick(&params, PATH_KEYS))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.write_text(&rel, "", false)?;
+    Ok(Value::Null)
 }
 
 pub fn create_folder(ctx: &Ctx, mut params: Value) -> R {
     crate::file_name::compose_last_component(&mut params, "path");
     crate::file_name::check_path(&text(&params, "path")?, true)?;
-    invoke(ctx, "cmd_fs_create_folder", pick(&params, PATH_KEYS))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.call("mkdir", &rel, json!({}))?;
+    Ok(Value::Null)
 }
 
 pub fn delete(ctx: &Ctx, params: Value) -> R {
     if transfer(ctx, &params, "path", None, Operation::Delete)? { return Ok(Value::Null); }
-    invoke(ctx, "cmd_fs_delete", pick(&params, PATH_KEYS))
+    let rel = relative(&params, "path")?;
+    Root::open(ctx)?.call("delete", &rel, json!({}))?;
+    Ok(Value::Null)
 }
 
 pub fn trash(ctx: &Ctx, params: Value) -> R {
@@ -238,15 +233,18 @@ pub fn rename(ctx: &Ctx, mut params: Value) -> R {
     // told apart here, so a name that looks like a Docs file keeps the stricter file rules.
     crate::file_name::check_path(&text(&params, "newPath")?, false)?;
     if transfer(ctx, &params, "oldPath", params["newPath"].as_str(), Operation::Move)? { return Ok(Value::Null); }
-    invoke(ctx, "cmd_fs_rename", pick(&params, &["oldPath", "newPath", "basePath"]))
+    rename_in_root(ctx, &text(&params, "oldPath")?, &text(&params, "newPath")?, &text(&params, "basePath")?)
+}
+
+/// Rename (move) one entry inside the root; both paths absolute under `base`.
+fn rename_in_root(ctx: &Ctx, from: &str, to: &str, base: &str) -> R {
+    Root::open(ctx)?.call("rename", &root_relative(base, from)?, json!({ "to": root_relative(base, to)? }))?;
+    Ok(Value::Null)
 }
 
 /// Names in `dir` as (name, is folder), from Core's listing.
 fn list_names(ctx: &Ctx, dir: &str, base: &str) -> Result<Vec<(String, bool)>, MethodError> {
-    let entries = invoke(ctx, "cmd_fs_list_entries", json!({"path": dir, "basePath": base, "depth": 1}))?;
-    Ok(entries.as_array().into_iter().flatten().filter_map(|entry| {
-        Some((entry["name"].as_str()?.to_owned(), entry["type"].as_str() == Some("folder")))
-    }).collect())
+    Root::open(ctx)?.list_entries(&root_relative(base, dir)?, json!({}))
 }
 
 /// The first free portable name for `name` in `taken` (lower-cased names, as the Mirror compares).
@@ -281,7 +279,7 @@ fn settle_portable(ctx: &Ctx, path: &str, base: &str, is_dir: Option<bool>, dept
         loop {
             let candidate = free_portable(&name, &taken);
             let next = absolute(&parent, &candidate);
-            match invoke(ctx, "cmd_fs_rename", json!({"oldPath": path, "newPath": next, "basePath": base})) {
+            match rename_in_root(ctx, path, &next, base) {
                 Ok(_) => {
                     target = next;
                     break;
@@ -327,19 +325,31 @@ fn portable_csv_target(ctx: &Ctx, base: &str, dest: &str, name: &str) -> Result<
     Ok(absolute(dest, &free_portable(name, &taken)))
 }
 
-fn transfer_files(ctx: &Ctx, params: Value, op: Operation, command: &str) -> R {
-    let keys = &["sourcePaths", "destDir", "basePath"];
-    let base = params["basePath"].as_str().unwrap_or_default().to_owned();
-    let Some(paths) = params["sourcePaths"].as_array() else { return invoke(ctx, command, pick(&params, keys)); };
-    if !paths.iter().any(|p| p.as_str().is_some_and(|s| s.to_ascii_lowercase().ends_with(".csv"))) {
-        let results = invoke(ctx, command, pick(&params, keys))?;
-        return portable_results(ctx, &base, results);
-    }
+/// `copyInto` / `moveInto` of entries inside the root; the created paths, absolute.
+fn root_transfer(ctx: &Ctx, sources: &[&str], dest: &str, base: &str, op: Operation) -> R {
+    let rel_sources = sources.iter().map(|s| root_relative(base, s)).collect::<Result<Vec<_>, _>>()?;
+    let operation = if matches!(op, Operation::Move) { "moveInto" } else { "copyInto" };
+    let created = Root::open(ctx)?.call(operation, &root_relative(base, dest)?, json!({ "sources": rel_sources }))?;
+    Ok(Value::Array(
+        created.as_array().into_iter().flatten().filter_map(Value::as_str).map(|rel| json!(absolute(base, rel))).collect(),
+    ))
+}
+
+fn transfer_files(ctx: &Ctx, params: Value, op: Operation) -> R {
     let base = text(&params, "basePath")?;
     let dest = text(&params, "destDir")?;
+    let paths: Vec<&str> = params["sourcePaths"]
+        .as_array()
+        .ok_or_else(|| MethodError::invalid("Expected file paths"))?
+        .iter()
+        .map(|p| p.as_str().ok_or_else(|| MethodError::invalid("Expected file path")))
+        .collect::<Result<_, _>>()?;
+    if !paths.iter().any(|p| p.to_ascii_lowercase().ends_with(".csv")) {
+        let results = root_transfer(ctx, &paths, &dest, &base, op)?;
+        return portable_results(ctx, &base, results);
+    }
     let mut created = Vec::new();
-    for path in paths {
-        let source = path.as_str().ok_or_else(|| MethodError::invalid("Expected file path"))?;
+    for source in paths {
         let name = source.rsplit(['/', '\\']).next().unwrap_or("");
         let args = json!({"path":source,"basePath":base});
         let inside = root_relative(&base, source).is_ok() && source.to_ascii_lowercase().ends_with(".csv");
@@ -347,7 +357,7 @@ fn transfer_files(ctx: &Ctx, params: Value, op: Operation, command: &str) -> R {
         if root_relative(&base, source).is_ok() && transfer(ctx, &args, "path", Some(&target), op)? {
             created.push(json!(target));
         } else {
-            let results = invoke(ctx, command, json!({"sourcePaths":[source],"destDir":dest,"basePath":base}))?;
+            let results = root_transfer(ctx, &[source], &dest, &base, op)?;
             if let Value::Array(results) = portable_results(ctx, &base, results)? {
                 created.extend(results);
             }
@@ -357,27 +367,62 @@ fn transfer_files(ctx: &Ctx, params: Value, op: Operation, command: &str) -> R {
 }
 
 pub fn copy_files(ctx: &Ctx, params: Value) -> R {
-    transfer_files(ctx, params, Operation::Copy, "cmd_fs_copy_files")
+    transfer_files(ctx, params, Operation::Copy)
 }
 
 pub fn move_files(ctx: &Ctx, params: Value) -> R {
-    transfer_files(ctx, params, Operation::Move, "cmd_fs_move_files")
+    transfer_files(ctx, params, Operation::Move)
+}
+
+/// Files the page copied in from outside (a drop), settled to portable names like a copy inside
+/// the folder: `{ paths, basePath }` -> the final paths.
+pub fn settle_imported(ctx: &Ctx, params: Value) -> R {
+    let base = text(&params, "basePath")?;
+    let paths = params.get("paths").cloned().filter(Value::is_array).ok_or_else(|| MethodError::invalid("Expected paths"))?;
+    for path in paths.as_array().into_iter().flatten() {
+        root_relative(&base, path.as_str().ok_or_else(|| MethodError::invalid("Expected path"))?)?;
+    }
+    portable_results(ctx, &base, paths)
 }
 
 pub fn git_ignored_paths(ctx: &Ctx, params: Value) -> R {
-    invoke(ctx, "cmd_git_ignored_paths", pick(&params, PATH_KEYS))
+    Ok(ctx.op("git.ignoredPaths", json!({ "folderPath": text(&params, "basePath")?, "path": text(&params, "path")? }))?)
 }
 
+/// Entries of this folder (absolute paths under `basePath`) on the system clipboard.
 pub fn copy_files_to_clipboard(ctx: &Ctx, params: Value) -> R {
-    invoke(ctx, "cmd_clipboard_copy_files", pick(&params, &["paths"]))
+    let base = text(&params, "basePath")?;
+    let paths = params["paths"]
+        .as_array()
+        .ok_or_else(|| MethodError::invalid("Expected paths"))?
+        .iter()
+        .map(|p| p.as_str().ok_or_else(|| MethodError::invalid("Expected path")).and_then(|p| root_relative(&base, p)))
+        .collect::<Result<Vec<_>, _>>()?;
+    Root::open(ctx)?.call("copyToClipboard", "", json!({ "paths": paths }))?;
+    Ok(Value::Null)
 }
 
 pub fn read_clipboard_files(ctx: &Ctx, _: Value) -> R {
-    invoke(ctx, "cmd_clipboard_read_files", json!({}))
+    Root::open(ctx)?.call("listClipboardFiles", "", json!({}))
+}
+
+/// Paste the files on the clipboard into a folder of this Resource; the created paths, absolute.
+pub fn paste_clipboard_files(ctx: &Ctx, params: Value) -> R {
+    let base = text(&params, "basePath")?;
+    let dest = text(&params, "destDir")?;
+    let mut extra = json!({});
+    if let Some(sources) = params.get("sourcePaths").filter(|v| v.is_array()) {
+        extra["sources"] = sources.clone();
+    }
+    let created = Root::open(ctx)?.call("copyFromClipboard", &root_relative(&base, &dest)?, extra)?;
+    let created = Value::Array(
+        created.as_array().into_iter().flatten().filter_map(Value::as_str).map(|rel| json!(absolute(&base, rel))).collect(),
+    );
+    portable_results(ctx, &base, created)
 }
 
 pub fn resource_content_changed(ctx: &Ctx, params: Value) -> R {
-    invoke(ctx, "cmd_notify_resource_content_changed", pick(&params, &["resourceId"]))
+    Ok(ctx.op("resource.notifyContentChanged", json!({ "resourceId": params["resourceId"] }))?)
 }
 
 pub fn create_site(ctx: &Ctx, params: Value) -> R {
@@ -417,14 +462,15 @@ fn init_resource_locked(ctx: &Ctx, params: &Value, resource_id: &str) -> R {
     if !root.exists(".rightplacedoc")? {
         // The browser host supplies the selected name. Desktop callers supply
         // only the ID, so read the selected Docs row through its owner.
-        let name = if is_shared(ctx) {
-            let resource = ctx.op("resources.get", json!({ "id": resource_id }))?;
-            if resource["id"].as_str() != Some(resource_id) || resource["resourceType"] != "docs" {
-                return Err(MethodError::new("docs_resource_identity_changed"));
+        let name = match text(params, "resourceName") {
+            Ok(name) => name,
+            Err(_) => {
+                let resource = ctx.op("resources.get", json!({ "id": resource_id }))?;
+                if resource["id"].as_str() != Some(resource_id) || resource["resourceType"] != "docs" {
+                    return Err(MethodError::new("docs_resource_identity_changed"));
+                }
+                text(&resource, "name")?
             }
-            text(&resource, "name")?
-        } else {
-            text(params, "resourceName").map_err(|_| MethodError::new("docs_browser_root_initialization_required"))?
         };
         let create = |file: &str, content: &str| -> Result<(), MethodError> {
             match root.write_text(file, content, false) {
@@ -462,14 +508,14 @@ mod portable_import_tests {
         json!({"id": format!("/d/{name}"), "name": name, "type": if folder { "folder" } else { "file" }})
     }
 
-    /// An imported foreign name gets the first free lower-cased portable name; a name another
+    /// A dropped (imported) foreign name gets the first free lower-cased portable name; a name another
     /// import took meanwhile is refused by the no-replace rename and the next number is used.
     #[test]
     fn copy_files_settles_imported_names_by_the_numbered_rule() {
         set_realm(Realm::Shared);
         let renames: Rc<RefCell<Vec<String>>> = Rc::default();
         let seen = renames.clone();
-        set_op_handler(move |op, params| {
+        set_op_handler(crate::shared::via_commands("/d", move |op, params| {
             assert_eq!(op, "core.invoke");
             let args = &params["args"];
             match params["cmd"].as_str().unwrap() {
@@ -487,8 +533,8 @@ mod portable_import_tests {
                 }
                 other => panic!("unexpected {other}"),
             }
-        });
-        let out = crate::files::copy_files(&ctx(), json!({"sourcePaths": ["/x/Budget: 2026?.md", "/x/Plan.md"], "destDir": "/d", "basePath": "/d"})).unwrap();
+        }));
+        let out = crate::files::settle_imported(&ctx(), json!({"paths": ["/d/Budget: 2026?.md", "/d/Plan.md"], "basePath": "/d"})).unwrap();
         assert_eq!(out, json!(["/d/Budget_ 2026_ (3).md", "/d/Plan.md"]));
         assert_eq!(*renames.borrow(), vec!["/d/Budget_ 2026_ (2).md", "/d/Budget_ 2026_ (3).md"]);
     }
@@ -499,7 +545,7 @@ mod portable_import_tests {
         set_realm(Realm::Shared);
         let renames: Rc<RefCell<Vec<(String, String)>>> = Rc::default();
         let seen = renames.clone();
-        set_op_handler(move |_, params| {
+        set_op_handler(crate::shared::via_commands("/d", move |_, params| {
             let args = &params["args"];
             match params["cmd"].as_str().unwrap() {
                 "cmd_fs_copy_files" => Ok(json!(["/d/Q1: plan"])),
@@ -514,8 +560,8 @@ mod portable_import_tests {
                 }
                 other => panic!("unexpected {other}"),
             }
-        });
-        let out = crate::files::copy_files(&ctx(), json!({"sourcePaths": ["/x/Q1: plan"], "destDir": "/d", "basePath": "/d"})).unwrap();
+        }));
+        let out = crate::files::settle_imported(&ctx(), json!({"paths": ["/d/Q1: plan"], "basePath": "/d"})).unwrap();
         assert_eq!(out, json!(["/d/Q1_ plan"]));
         assert_eq!(*renames.borrow(), vec![
             ("/d/Q1: plan".to_owned(), "/d/Q1_ plan".to_owned()),
@@ -531,12 +577,12 @@ mod portable_import_tests {
         let state = exists.clone();
         let wrote = Rc::new(RefCell::new(false));
         let w = wrote.clone();
-        set_op_handler(move |op, params| match op {
+        set_op_handler(crate::shared::via_commands("/d", move |op, params| match op {
             "localFs.openResourceRoot" => Ok(json!({"rootGrantId": "g"})),
             "localFs.resourceRoot.exists" => Ok(json!(*state.borrow())),
             "core.invoke" if params["cmd"] == "cmd_fs_write_file" => { *w.borrow_mut() = true; Ok(Value::Null) }
             other => panic!("unexpected {other} {params}"),
-        });
+        }));
         let error = crate::files::write_file(&ctx(), json!({"path": "/d/a:b.md", "basePath": "/d", "content": "x"})).unwrap_err();
         assert_eq!(error.message, "That file name can't be used: \"a:b.md\". Use \"a_b.md\" instead.");
         assert!(!*wrote.borrow());
@@ -550,12 +596,12 @@ mod portable_import_tests {
     #[test]
     fn a_new_file_in_an_existing_legacy_folder_writes() {
         set_realm(Realm::Shared);
-        set_op_handler(|op, params| match op {
+        set_op_handler(crate::shared::via_commands("/d", |op, params| match op {
             "localFs.openResourceRoot" => Ok(json!({"rootGrantId": "g"})),
             "localFs.resourceRoot.exists" => Ok(json!(params["path"] == "old:folder")),
             "core.invoke" if params["cmd"] == "cmd_fs_write_file" => Ok(Value::Null),
             other => panic!("unexpected {other} {params}"),
-        });
+        }));
         crate::files::write_file(&ctx(), json!({"path": "/d/old:folder/new.md", "basePath": "/d", "content": "x"})).unwrap();
         let error = crate::files::write_file(&ctx(), json!({"path": "/d/old:folder/a?.md", "basePath": "/d", "content": "x"})).unwrap_err();
         assert_eq!(error.message, "That file name can't be used: \"a?.md\". Use \"a_.md\" instead.");
@@ -565,10 +611,10 @@ mod portable_import_tests {
     #[test]
     fn create_file_composes_the_requested_name() {
         set_realm(Realm::Shared);
-        set_op_handler(|_, params| {
+        set_op_handler(crate::shared::via_commands("/d", |_, params| {
             assert_eq!(params["args"]["path"], "/d/Caf\u{e9}.md");
             Ok(Value::Null)
-        });
+        }));
         crate::files::create_file(&ctx(), json!({"path": "/d/Cafe\u{301}.md", "basePath": "/d"})).unwrap();
     }
 
@@ -576,12 +622,12 @@ mod portable_import_tests {
     #[test]
     fn a_failed_portable_rename_is_reported() {
         set_realm(Realm::Shared);
-        set_op_handler(|_, params| match params["cmd"].as_str().unwrap() {
+        set_op_handler(crate::shared::via_commands("/d", |_, params| match params["cmd"].as_str().unwrap() {
             "cmd_fs_copy_files" => Ok(json!(["/d/a:b.md"])),
             "cmd_fs_list_entries" => Ok(json!([entry("a:b.md", false)])),
             _ => Err(("internal".to_owned(), "Cannot rename: denied".to_owned())),
-        });
-        let error = crate::files::copy_files(&ctx(), json!({"sourcePaths": ["/x/a:b.md"], "destDir": "/d", "basePath": "/d"})).unwrap_err();
+        }));
+        let error = crate::files::settle_imported(&ctx(), json!({"paths": ["/d/a:b.md"], "basePath": "/d"})).unwrap_err();
         assert!(error.message.contains("denied"), "{}", error.message);
     }
 }

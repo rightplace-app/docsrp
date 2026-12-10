@@ -1,39 +1,34 @@
-//! The Node shared realm: `ctx.invoke(cmd, args)` through the `core.invoke`
-//! command bridge (desktop-design.md §23.1), and the `node:path` helpers the
-//! shared code used on absolute paths.
-//!
-//! On Node, `listEntries`, `readFile`, `writeFile` and `initResource` branched
-//! on the realm (`surfaces.includes("sdk.localFs.resourceRoot")`); every other
-//! file, clipboard, change-notice, docs-engine and docx method always called
-//! `cmd_*`. Only those four are in `browserIsolatedMethods`, so the others
-//! always ran shared on Node and run shared here.
+//! Files by absolute path under a `basePath` (the Docs folder), over the Resource's
+//! `docs-root` rows, and the `node:path` helpers the module uses on absolute paths.
 
-use rp_applet_guest::{Ctx, MethodError, Realm};
-use serde_json::{json, Map, Value};
+use rp_applet_guest::{Ctx, MethodError};
+use serde_json::json;
 
 use crate::root::R;
 
-/// The Node shared realm (no `sdk.localFs.resourceRoot` surface).
-pub fn is_shared(ctx: &Ctx) -> bool {
-    ctx.realm() == Realm::Shared
+/// A file's bytes as base64, by absolute path under `base`.
+pub fn read_base64(ctx: &Ctx, path: &str, base: &str) -> R {
+    crate::root::Root::open(ctx)?.call("readBinaryBase64", &crate::root::root_relative(base, path)?, json!({}))
 }
 
-/// `ctx.invoke(cmd, args)`.
-pub fn invoke(ctx: &Ctx, cmd: &str, args: Value) -> R {
-    Ok(ctx.op("core.invoke", json!({ "cmd": cmd, "args": args }))?)
+/// Replace a file with base64 bytes, by absolute path under `base`.
+pub fn write_base64(ctx: &Ctx, path: &str, base: &str, encoded: &str) -> Result<(), MethodError> {
+    crate::root::Root::open(ctx)?.call("writeBinary", &crate::root::root_relative(base, path)?, json!({ "dataBase64": encoded, "overwrite": true }))?;
+    Ok(())
 }
 
-/// The keys the method's Zod `params` schema declared, in schema order (Zod
-/// dropped every other key before `run`).
-pub fn pick(params: &Value, keys: &[&str]) -> Value {
-    let mut out = Map::new();
-    for key in keys {
-        if let Some(value) = params.get(*key) {
-            out.insert((*key).to_owned(), value.clone());
-        }
-    }
-    Value::Object(out)
+/// A read lease on a file, by absolute path under `base` (for rows that take `leaseId`).
+pub fn read_lease(ctx: &Ctx, path: &str, base: &str) -> R {
+    let lease = crate::root::Root::open(ctx)?.call("leaseFile", &crate::root::root_relative(base, path)?, json!({ "access": "read" }))?;
+    Ok(lease["leaseId"].clone())
 }
+
+/// A project's folder (`projects.list`), or `None`.
+pub fn project_folder(ctx: &Ctx, project_id: &str) -> Option<String> {
+    let projects = ctx.op("projects.list", json!({})).ok()?;
+    projects.as_array()?.iter().find(|p| p["id"].as_str() == Some(project_id))?["folderPath"].as_str().map(str::to_owned)
+}
+
 
 /// A failed `config.returns.parse(result)` of `defineMethod`.
 pub fn invalid_returns() -> MethodError {
@@ -113,6 +108,52 @@ mod tests {
         assert!(root.contains(&root));
         assert!(!root.contains(&AbsPath::parse("/p/docsx").unwrap()));
         assert!(!root.contains(&root.join("../x")));
-        assert_eq!(pick(&json!({ "b": 1, "a": 2, "z": 3 }), &["a", "b", "c"]), json!({ "a": 2, "b": 1 }));
+    }
+}
+
+/// Tests: answer the `docs-root` rows with a fake written for the former file commands
+/// (`core.invoke` + `cmd_fs_*` on absolute paths under `base`), so the fakes keep their world.
+#[cfg(test)]
+pub fn via_commands(
+    base: &'static str,
+    mut inner: impl FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, (String, String)> + 'static,
+) -> impl FnMut(&str, &serde_json::Value) -> Result<serde_json::Value, (String, String)> + 'static {
+    use serde_json::Value;
+    let abs = move |rel: &str| if rel.is_empty() { base.to_owned() } else { format!("{base}/{rel}") };
+    let rel_of = move |p: &str| p.strip_prefix(base).map(|r| r.trim_start_matches('/').to_owned()).unwrap_or_else(|| p.to_owned());
+    move |op, params| {
+        let Some(row) = op.strip_prefix("localFs.resourceRoot.") else {
+            return match op {
+                "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "g" })),
+                _ => inner(op, params),
+            };
+        };
+        let path = abs(params["path"].as_str().unwrap_or_default());
+        let mut cmd = |name: &str, args: Value| inner("core.invoke", &json!({ "cmd": name, "args": args }));
+        match row {
+            "listEntries" => {
+                let listed = cmd("cmd_fs_list_entries", json!({ "path": path, "basePath": base, "depth": 1 }))?;
+                Ok(Value::Array(listed.as_array().cloned().unwrap_or_default().into_iter().map(|mut e| {
+                    if e["type"] == "folder" { e["type"] = json!("directory"); }
+                    e
+                }).collect()))
+            }
+            "readText" => Ok(cmd("cmd_fs_read_file", json!({ "path": path, "basePath": base }))?["content"].clone()),
+            "readBinaryBase64" => cmd("cmd_fs_read_file_base64", json!({ "path": path, "basePath": base })),
+            "writeBinary" => cmd("cmd_fs_write_file_base64", json!({ "path": path, "basePath": base, "base64": params["dataBase64"] })),
+            "writeText" => cmd("cmd_fs_write_file", json!({ "path": path, "basePath": base, "content": params["content"] })),
+            "stat" => cmd("cmd_fs_stat", json!({ "path": path, "basePath": base })),
+            "mkdir" => cmd("cmd_fs_create_folder", json!({ "path": path, "basePath": base })),
+            "delete" => cmd("cmd_fs_delete", json!({ "path": path, "basePath": base })),
+            "rename" => cmd("cmd_fs_rename", json!({ "oldPath": path, "newPath": abs(params["to"].as_str().unwrap_or_default()), "basePath": base })),
+            "leaseFile" => Ok(json!({ "leaseId": format!("lease:{path}"), "path": path })),
+            "copyInto" | "moveInto" => {
+                let sources: Vec<String> = params["sources"].as_array().into_iter().flatten().filter_map(Value::as_str).map(|s| abs(s)).collect();
+                let name = if row == "copyInto" { "cmd_fs_copy_files" } else { "cmd_fs_move_files" };
+                let created = cmd(name, json!({ "sourcePaths": sources, "destDir": path, "basePath": base }))?;
+                Ok(Value::Array(created.as_array().into_iter().flatten().filter_map(Value::as_str).map(|p| json!(rel_of(p))).collect()))
+            }
+            _ => inner(op, params),
+        }
     }
 }

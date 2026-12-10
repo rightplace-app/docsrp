@@ -3,37 +3,7 @@
   "runtime": "portable",
   "portable": {
     "profile": "portable-wasm-v1",
-    "methodsEntry": "dist/methods.wasm",
-    "commands": [
-      "cmd_clipboard_copy_files",
-      "cmd_clipboard_read_files",
-      "cmd_download_to_temp",
-      "cmd_fs_copy_files",
-      "cmd_fs_create_file",
-      "cmd_fs_create_folder",
-      "cmd_fs_delete",
-      "cmd_fs_list_entries",
-      "cmd_fs_move_files",
-      "cmd_fs_read_file",
-      "cmd_fs_read_file_base64",
-      "cmd_fs_rename",
-      "cmd_fs_stat",
-      "cmd_fs_stream_abort_write",
-      "cmd_fs_stream_append_text",
-      "cmd_fs_stream_begin_write",
-      "cmd_fs_stream_commit_write",
-      "cmd_fs_write_binary",
-      "cmd_fs_write_binary_unique",
-      "cmd_fs_write_file",
-      "cmd_fs_write_file_base64",
-      "cmd_get_project",
-      "cmd_git_ignored_paths",
-      "cmd_list_resources_by_type",
-      "cmd_notify_resource_content_changed",
-      "cmd_pdf_page_count",
-      "cmd_pdf_render_page",
-      "cmd_pdf_rotate_pages"
-    ]
+    "methodsEntry": "dist/methods.wasm"
   },
   "id": "@rightplace/docs",
   "version": "0.10.88",
@@ -61,10 +31,21 @@
     "docs"
   ],
   "tabs": [
-    { "id": "content", "label": "Browse" },
-    { "id": "agent" },
-    { "id": "settings" },
-    { "id": "appearance", "label": "Appearance", "mountApplet": true }
+    {
+      "id": "content",
+      "label": "Browse"
+    },
+    {
+      "id": "agent"
+    },
+    {
+      "id": "settings"
+    },
+    {
+      "id": "appearance",
+      "label": "Appearance",
+      "mountApplet": true
+    }
   ],
   "widgetPanels": [
     {
@@ -114,7 +95,8 @@
     "stock_images:read",
     "stock_images:write",
     "resource_sync:read",
-    "resource_sync:manage"
+    "resource_sync:manage",
+    "network:http"
   ],
   "nativeCapabilities": {
     "browserIsolatedMethods": [
@@ -795,8 +777,14 @@
           "projectId": {
             "type": "string"
           },
-          "linkSource": { "type": "string", "description": "Relative source note path. Enables up to 20 nearby link suggestions excluding this note." },
-          "query": { "type": "string", "description": "Search note names and paths when linkSource is supplied." },
+          "linkSource": {
+            "type": "string",
+            "description": "Relative source note path. Enables up to 20 nearby link suggestions excluding this note."
+          },
+          "query": {
+            "type": "string",
+            "description": "Search note names and paths when linkSource is supplied."
+          },
           "folderPath": {
             "type": "string"
           }
@@ -1517,6 +1505,71 @@
           "basePath"
         ],
         "additionalProperties": false
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.pasteClipboardFiles",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Pastes the files on the system clipboard into a folder of this Docs Resource; returns the created paths.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "destDir": {
+            "type": "string"
+          },
+          "basePath": {
+            "type": "string"
+          },
+          "sourcePaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "destDir",
+          "basePath"
+        ]
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.settleImported",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Gives files just copied into this Docs folder from outside (a drop) portable names; returns their final paths.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "paths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "basePath": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "paths",
+          "basePath"
+        ]
       },
       "returnsSchema": {},
       "tags": [

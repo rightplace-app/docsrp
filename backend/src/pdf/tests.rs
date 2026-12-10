@@ -141,7 +141,7 @@ fn replay(files: &Map<String, Value>, case: &Value) -> (Vec<Value>, Result<Value
     let sink = calls.clone();
     let files = files.clone();
     let commands = case["commands"].clone();
-    set_op_handler(move |op, params| {
+    set_op_handler(crate::shared::via_commands("/d", move |op, params| {
         assert_eq!(op, "core.invoke");
         let cmd = params["cmd"].as_str().unwrap().to_owned();
         let args = params["args"].clone();
@@ -162,7 +162,7 @@ fn replay(files: &Map<String, Value>, case: &Value) -> (Vec<Value>, Result<Value
             Some(reply) => Ok(reply["ok"].clone()),
             None => panic!("unexpected {cmd}"),
         }
-    });
+    }));
     set_realm(rp_applet_guest::Realm::Shared);
     let verb = case["verb"].as_str().unwrap();
     let handler = crate::RP_METHODS.iter().find(|(v, _)| *v == verb).unwrap_or_else(|| panic!("{verb} is not exported")).1;
@@ -176,8 +176,12 @@ fn replays_every_recorded_pdf_case() {
     let parity = parity();
     let files = parity["files"].as_object().unwrap();
     let cases = parity["cases"].as_array().unwrap();
+    // renderPage, pageCount and rotatePages called Core commands when recorded; they are
+    // covered by `page_ops_use_the_module_and_the_render_row` instead.
+    let moved = ["renderPage", "pageCount", "rotatePages"];
+    let cases: Vec<&Value> = cases.iter().filter(|c| !moved.contains(&c["verb"].as_str().unwrap())).collect();
     let verbs: std::collections::BTreeSet<&str> = cases.iter().map(|c| c["verb"].as_str().unwrap()).collect();
-    assert_eq!(verbs.len(), 14, "every PDF method has a recorded case");
+    assert_eq!(verbs.len(), 11, "every other PDF method has a recorded case");
     for case in cases {
         let name = case["name"].as_str().unwrap();
         let (calls, outcome) = replay(files, case);
@@ -196,23 +200,40 @@ fn replays_every_recorded_pdf_case() {
     }
 }
 
-/// Argument shaping of the three command wrappers: `JSON.stringify` drops an
-/// absent `scale` and prints integral numbers as integers; `pages` defaults
-/// to `[]`; the refine error carries Zod's issue in its details.
+/// renderPage leases the file and calls `pdf.renderPage`; pageCount and rotatePages run in the
+/// module (rotation sets /Rotate on the chosen 0-based pages, or on every page); a degree that is
+/// not a multiple of 90 is refused with Zod's issue in the details.
 #[test]
-fn command_wrappers_shape_arguments() {
-    let seen: Rc<RefCell<Vec<Value>>> = Rc::default();
+fn page_ops_use_the_module_and_the_render_row() {
+    let parity = parity();
+    let source = parity["files"]["/d/base.pdf"].clone();
+    let seen: Rc<RefCell<Vec<(String, Value)>>> = Rc::default();
     let sink = seen.clone();
-    set_op_handler(move |_, params| {
-        sink.borrow_mut().push(params["args"].clone());
-        Ok(json!({ "ok": true, "output_path": "/d/o.pdf", "pages": 2, "png_base64": "x", "width": 4, "height": 5 }))
-    });
-    let p = json!({ "inputPath": "/d/a.pdf", "outputPath": "/d/o.pdf", "basePath": "/d", "degrees": 180.0, "page": 1.0 });
-    super::rotate_pages(&ctx(), p.clone()).unwrap();
-    super::render_page(&ctx(), p.clone()).unwrap();
-    let seen = seen.borrow();
-    assert_eq!(serde_json::to_string(&seen[0]).unwrap(), r#"{"inputPath":"/d/a.pdf","outputPath":"/d/o.pdf","basePath":"/d","pages":[],"degrees":180}"#);
-    assert_eq!(serde_json::to_string(&seen[1]).unwrap(), r#"{"inputPath":"/d/a.pdf","basePath":"/d","page":1}"#);
+    set_op_handler(crate::shared::via_commands("/d", move |op, params| {
+        sink.borrow_mut().push((op.to_owned(), params.clone()));
+        match (op, params["cmd"].as_str()) {
+            ("pdf.renderPage", _) => Ok(json!({ "ok": true, "pngBase64": "x", "width": 4, "height": 5 })),
+            ("core.invoke", Some("cmd_fs_read_file_base64")) => Ok(source.clone()),
+            ("core.invoke", Some("cmd_fs_write_file_base64")) => Ok(Value::Null),
+            other => panic!("unexpected {other:?}"),
+        }
+    }));
+    let rendered = super::render_page(&ctx(), json!({ "inputPath": "/d/base.pdf", "basePath": "/d", "page": 1 })).unwrap();
+    assert_eq!(rendered, json!({ "ok": true, "pngBase64": "x", "width": 4, "height": 5 }));
+    let render = seen.borrow().iter().find(|(op, _)| op == "pdf.renderPage").cloned().unwrap();
+    assert_eq!(render.1, json!({ "leaseId": "lease:/d/base.pdf", "page": 1 }));
+
+    let counted = super::page_count(&ctx(), json!({ "inputPath": "/d/base.pdf", "basePath": "/d" })).unwrap();
+    let pages = counted["pages"].as_u64().unwrap();
+    assert!(pages >= 1);
+
+    let rotated = super::rotate_pages(&ctx(), json!({ "inputPath": "/d/base.pdf", "outputPath": "/d/o.pdf", "basePath": "/d", "degrees": -90, "pages": [0] })).unwrap();
+    assert_eq!(rotated, json!({ "ok": true, "outputPath": "/d/o.pdf", "pages": pages }));
+    let written = seen.borrow().iter().rev().find(|(_, p)| p["cmd"] == "cmd_fs_write_file_base64").cloned().unwrap();
+    let doc = lopdf::Document::load_mem(&b64(written.1["args"]["base64"].as_str().unwrap())).unwrap();
+    let first = *doc.get_pages().get(&1).unwrap();
+    assert_eq!(doc.get_object(first).unwrap().as_dict().unwrap().get(b"Rotate").unwrap().as_i64().unwrap(), 270);
+
     let err = super::rotate_pages(&ctx(), json!({ "inputPath": "a", "outputPath": "b", "basePath": "c", "degrees": 30 })).unwrap_err();
     assert_eq!(err.code.as_deref(), Some("METHOD_VALIDATION_FAILED"));
     assert_eq!(err.details.as_ref().unwrap()["message"], "degrees must be a multiple of 90");
@@ -228,7 +249,7 @@ fn structural_ops_keep_pages_rotation_and_boxes() {
     let written: Rc<RefCell<Map<String, Value>>> = Rc::default();
     let sink = written.clone();
     let source = files.clone();
-    set_op_handler(move |_, params| {
+    set_op_handler(crate::shared::via_commands("/d", move |_, params| {
         let args = &params["args"];
         let path = args["path"].as_str().unwrap().to_owned();
         match params["cmd"].as_str().unwrap() {
@@ -238,7 +259,7 @@ fn structural_ops_keep_pages_rotation_and_boxes() {
             }
             _ => Ok(sink.borrow().get(&path).or_else(|| source.get(&path)).cloned().unwrap()),
         }
-    });
+    }));
     let c = ctx();
     let base = |extra: Value| {
         let mut p = json!({ "basePath": "/d" });

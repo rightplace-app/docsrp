@@ -33,7 +33,7 @@ use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 
 use crate::root::R;
-use crate::shared::{invalid_returns, invoke};
+use crate::shared::invalid_returns;
 use doc::{Editor, NewDoc};
 use draw::TextOptions;
 use fonts::StandardFont;
@@ -109,31 +109,7 @@ fn paths(params: &Value, key: &str) -> Result<Vec<String>, MethodError> {
     items.iter().map(|item| item.get("path").and_then(Value::as_str).map(str::to_owned).ok_or_else(|| invalid_params(key, "Required"))).collect()
 }
 
-/// A number as `JSON.stringify` sent it to `ctx.invoke` (`2.0` is `2`), so
-/// Core's integer arguments deserialize.
-fn js_json(value: &Value) -> Value {
-    match value {
-        Value::Number(n) if n.is_f64() => match n.as_f64() {
-            Some(f) if f.fract() == 0.0 && f.abs() < 9.0e15 => json!(f as i64),
-            _ => value.clone(),
-        },
-        Value::Array(items) => Value::Array(items.iter().map(js_json).collect()),
-        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), js_json(v))).collect()),
-        other => other.clone(),
-    }
-}
 
-/// The listed keys that are present, in order (`undefined` values were
-/// dropped by `JSON.stringify`).
-fn args(params: &Value, keys: &[&str]) -> Value {
-    let mut out = serde_json::Map::new();
-    for key in keys {
-        if let Some(value) = params.get(*key) {
-            out.insert((*key).to_owned(), js_json(value));
-        }
-    }
-    Value::Object(out)
-}
 
 fn is_int(value: &Value) -> bool {
     value.as_f64().is_some_and(|v| v.fract() == 0.0)
@@ -142,9 +118,9 @@ fn is_int(value: &Value) -> bool {
 // ── _io.ts ──
 
 fn read_bytes(ctx: &Ctx, path: &str, base_path: &str) -> Result<Vec<u8>, MethodError> {
-    let reply = invoke(ctx, "cmd_fs_read_file_base64", json!({ "path": path, "basePath": base_path }))?;
-    let text = reply.as_str().ok_or_else(|| MethodError::new("cmd_fs_read_file_base64 returned no base64 text"))?;
-    base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).map_err(|e| MethodError::new(format!("invalid base64 from cmd_fs_read_file_base64: {e}")))
+    let reply = crate::shared::read_base64(ctx, path, base_path)?;
+    let text = reply.as_str().ok_or_else(|| MethodError::new("the file read returned no base64 text"))?;
+    base64::engine::general_purpose::STANDARD.decode(text.as_bytes()).map_err(|e| MethodError::new(format!("invalid base64 from the file read: {e}")))
 }
 
 /// Takes the bytes so they are freed before the request is built (the
@@ -152,8 +128,7 @@ fn read_bytes(ctx: &Ctx, path: &str, base_path: &str) -> Result<Vec<u8>, MethodE
 fn write_bytes(ctx: &Ctx, path: &str, base_path: &str, bytes: Vec<u8>) -> Result<(), MethodError> {
     let encoded = base64::engine::general_purpose::STANDARD.encode(&bytes);
     drop(bytes);
-    invoke(ctx, "cmd_fs_write_file_base64", json!({ "path": path, "basePath": base_path, "base64": encoded }))?;
-    Ok(())
+    crate::shared::write_base64(ctx, path, base_path, &encoded)
 }
 
 fn load_doc(ctx: &Ctx, path: &str, base_path: &str) -> Result<lopdf::Document, MethodError> {
@@ -189,9 +164,13 @@ fn save_edited(ctx: &Ctx, params: &Value, mut pdf: lopdf::Document, editor: Edit
 // ── render.ts ──
 
 pub fn render_page(ctx: &Ctx, params: Value) -> R {
-    let r = invoke(ctx, "cmd_pdf_render_page", args(&params, &["inputPath", "basePath", "page", "scale"]))?;
-    // `RenderPageResult` crosses as snake_case `png_base64`.
-    let (png, width, height) = (&r["png_base64"], &r["width"], &r["height"]);
+    let lease = crate::shared::read_lease(ctx, &string(&params, "inputPath")?, &string(&params, "basePath")?)?;
+    let mut request = json!({ "leaseId": lease, "page": params["page"] });
+    if let Some(scale) = params.get("scale").filter(|v| v.is_number()) {
+        request["scale"] = scale.clone();
+    }
+    let r = ctx.op("pdf.renderPage", request)?;
+    let (png, width, height) = (&r["pngBase64"], &r["width"], &r["height"]);
     if !png.is_string() || !is_int(width) || !is_int(height) {
         return Err(invalid_returns());
     }
@@ -199,11 +178,8 @@ pub fn render_page(ctx: &Ctx, params: Value) -> R {
 }
 
 pub fn page_count(ctx: &Ctx, params: Value) -> R {
-    let r = invoke(ctx, "cmd_pdf_page_count", args(&params, &["inputPath", "basePath"]))?;
-    if !is_int(&r["pages"]) {
-        return Err(invalid_returns());
-    }
-    Ok(json!({ "ok": true, "pages": r["pages"] }))
+    let pdf = load_doc(ctx, &string(&params, "inputPath")?, &string(&params, "basePath")?)?;
+    Ok(json!({ "ok": true, "pages": pdf.get_pages().len() }))
 }
 
 // ── organize.ts ──
@@ -216,12 +192,32 @@ pub fn rotate_pages(ctx: &Ctx, mut params: Value) -> R {
     if params.get("pages").is_none() {
         params["pages"] = json!([]);
     }
-    let r = invoke(ctx, "cmd_pdf_rotate_pages", args(&params, &["inputPath", "outputPath", "basePath", "pages", "degrees"]))?;
-    // `PdfPageOpResult` crosses as snake_case `output_path`.
-    if !r["output_path"].is_string() || !is_int(&r["pages"]) {
-        return Err(invalid_returns());
+    // Sets /Rotate on the chosen pages (0-based; none = every page), as Core's former command did.
+    let output_path = string(&params, "outputPath")?;
+    let base_path = string(&params, "basePath")?;
+    let mut pdf = load_doc(ctx, &string(&params, "inputPath")?, &base_path)?;
+    let rotation = ((degrees as i64 % 360) + 360) % 360;
+    let page_map = pdf.get_pages();
+    let total = page_map.len();
+    let targets: Vec<u32> = match params["pages"].as_array() {
+        Some(list) if !list.is_empty() => list
+            .iter()
+            .map(|v| v.as_u64().map(|i| i as u32 + 1).ok_or_else(|| invalid_params("pages", "pages must be page indexes")))
+            .collect::<Result<_, _>>()?,
+        _ => page_map.keys().copied().collect(),
+    };
+    for number in targets {
+        let id = *page_map.get(&number).ok_or_else(|| MethodError::new(format!("Page {number} not found")))?;
+        let dict = pdf
+            .get_object_mut(id)
+            .and_then(|object| object.as_dict_mut())
+            .map_err(|_| MethodError::new("Page object is not a dictionary"))?;
+        dict.set("Rotate", lopdf::Object::Integer(rotation));
     }
-    Ok(json!({ "ok": true, "outputPath": r["output_path"], "pages": r["pages"] }))
+    let bytes = doc::save_loaded(&mut pdf)?;
+    drop(pdf);
+    write_bytes(ctx, &output_path, &base_path, bytes)?;
+    Ok(json!({ "ok": true, "outputPath": output_path, "pages": total }))
 }
 
 pub fn merge(ctx: &Ctx, params: Value) -> R {
