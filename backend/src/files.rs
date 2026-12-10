@@ -438,6 +438,38 @@ pub fn save_text_as(ctx: &Ctx, params: Value) -> R {
     Ok(json!({ "name": picked["name"], "path": path }))
 }
 
+/// The system Save dialog, then base64 bytes written there (a canvas exported as PNG):
+/// `{ name, path }`, or null when the user cancelled.
+pub fn save_bytes_as(ctx: &Ctx, params: Value) -> R {
+    use base64::Engine;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(text(&params, "base64")?.as_bytes())
+        .map_err(|_| MethodError::invalid("base64 is not valid"))?;
+    let mut request = json!({});
+    if let Some(name) = params.get("defaultFileName").and_then(Value::as_str) {
+        request["defaultFileName"] = json!(name);
+    }
+    if let Some(filters) = params.get("filters").filter(|v| v.is_array()) {
+        request["filters"] = filters.clone();
+    }
+    let picked = ctx.op("localFs.saveFile", request)?;
+    let (Some(lease), Some(path)) = (picked["leaseId"].as_str(), picked["path"].as_str()) else { return Ok(Value::Null) };
+    let opened = ctx.op("localFs.beginWrite", json!({ "leaseId": lease, "path": path, "basePath": parent_of(path), "overwrite": true }))?;
+    let session = opened["sessionId"].as_str().ok_or_else(|| MethodError::new("File save could not start"))?.to_owned();
+    let written = (|| -> Result<(), MethodError> {
+        for piece in bytes.chunks(STREAM_PIECE_BYTES) {
+            ctx.op("localFs.appendBytes", json!({ "sessionId": session, "bytes": piece }))?;
+        }
+        ctx.op("localFs.commitWrite", json!({ "sessionId": session }))?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = ctx.op("localFs.abortWrite", json!({ "sessionId": session }));
+        return Err(error);
+    }
+    Ok(json!({ "name": picked["name"], "path": path }))
+}
+
 pub fn git_ignored_paths(ctx: &Ctx, params: Value) -> R {
     Ok(ctx.op("git.ignoredPaths", json!({ "folderPath": text(&params, "basePath")?, "path": text(&params, "path")? }))?)
 }

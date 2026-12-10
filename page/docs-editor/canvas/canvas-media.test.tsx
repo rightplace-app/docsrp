@@ -26,7 +26,7 @@ const surface = vi.hoisted(() => ({
   drop: undefined as ((event: { payload: { type: string; paths: string[] } }) => Promise<void>) | undefined,
 }));
 
-vi.mock("@rightplace/applet-host-compat/canvas/CanvasSurface", () => ({
+vi.mock("./engine/CanvasSurface", () => ({
   CanvasSurface: ({ excalidrawAPI, renderTopRightUI }: {
     excalidrawAPI: (api: typeof surface.api) => void; renderTopRightUI: () => React.ReactNode;
   }) => { excalidrawAPI(surface.api); return renderTopRightUI(); },
@@ -36,10 +36,13 @@ vi.mock("@excalidraw/excalidraw", () => ({
   MainMenu: Object.assign(() => null, { Item: () => null, Separator: () => null,
     DefaultItems: { ClearCanvas: () => null, ChangeCanvasBackground: () => null, ToggleTheme: () => null } }),
 }));
-vi.mock("@tauri-apps/api/webview", () => ({ getCurrentWebview: () => ({
-  onDragDropEvent: async (handler: NonNullable<typeof surface.drop>) => { surface.drop = handler; return () => {}; },
-}) }));
-vi.mock("@tauri-apps/api/event", () => ({ listen: async () => () => {} }));
+vi.mock("../../host.js", () => ({
+  getCurrentWebview: () => ({
+    onDragDropEvent: async (handler: NonNullable<typeof surface.drop>) => { surface.drop = handler; return () => {}; },
+  }),
+  listen: async () => () => {},
+  callMethod: async () => null,
+}));
 vi.mock("@rightplace/stock-images-picker", () => ({
   StockImageDetailModal: () => null, StockImagesPicker: () => null, StockImagesAlphaBadge: () => null,
   STOCK_IMAGES_PICKER_MODAL: {}, useDesignBundleAccess: () => false,

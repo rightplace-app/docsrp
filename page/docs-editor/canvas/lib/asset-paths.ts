@@ -1,4 +1,4 @@
-import { assetName } from "@rightplace/applet-host-compat/canvas/document";
+import { assetName } from "../engine/document";
 import { MEDIA_DIR, isDocsMediaPath } from "../../lib/docs-media.js";
 import { pathJoin } from "../../lib/path-utils.js";
 import type { FileMeta } from "../components/canvas-types.js";

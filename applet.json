@@ -1615,6 +1615,36 @@
       ]
     },
     {
+      "name": "@rightplace/docs.saveBytesAs",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Shows the system Save dialog and writes the given bytes (base64) there; returns the saved name and path, or null when cancelled.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "base64": {
+            "type": "string"
+          },
+          "defaultFileName": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "base64"
+        ]
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
       "name": "@rightplace/docs.openTextFile",
       "category": "files",
       "permission": "docs:write",

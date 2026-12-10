@@ -3,13 +3,11 @@
 // adapter (host-registered fs.* / notify.* / canvas.bootstrap hooks).
 
 import { useState, useEffect, useLayoutEffect, useRef, useCallback, useMemo } from "react";
-import { getCurrentWebview } from "@tauri-apps/api/webview";
-import { listen } from "@tauri-apps/api/event";
-import { CanvasSurface } from "@rightplace/applet-host-compat/canvas/CanvasSurface";
-import { referencedImages } from "@rightplace/applet-host-compat/canvas/document";
+import { callMethod, getCurrentWebview, listen } from "../../host.js";
+import { CanvasSurface } from "./engine/CanvasSurface";
+import { referencedImages } from "./engine/document";
 import { THEME, MainMenu, exportToBlob, exportToSvg } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
-import { save as saveDialog } from "@tauri-apps/plugin-dialog";
 import { HelpCircle, Download, FileImage, ImagePlus, Images } from "lucide-react";
 import { Button, Modal, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@rightplace/ui";
 import {
@@ -1019,19 +1017,14 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       const ext = format;
       const defaultName = `${slug}.${ext}`;
 
-      const targetPath = await saveDialog({
-        defaultPath: defaultName,
-        filters: [
-          format === "png"
-            ? { name: "PNG Image", extensions: ["png"] }
-            : { name: "SVG Image", extensions: ["svg"] },
-        ],
-      });
-      if (!targetPath) return;
-
-      const fileDir = targetPath.substring(0, Math.max(targetPath.lastIndexOf("/"), targetPath.lastIndexOf("\\")));
-
+      // The export goes where the user chooses (the system Save dialog, backend saveBytesAs).
+      const filters = [
+        format === "png"
+          ? { name: "PNG Image", extensions: ["png"] }
+          : { name: "SVG Image", extensions: ["svg"] },
+      ];
       try {
+        let bytes: Uint8Array;
         if (format === "png") {
           const blob = await exportToBlob({
             elements: elements as any,
@@ -1039,25 +1032,18 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
             files: filesObj,
             mimeType: "image/png",
           });
-          const buf = await blob.arrayBuffer();
-          await adapter.saveAssetBytes({
-            path: targetPath,
-            basePath: fileDir,
-            data: Array.from(new Uint8Array(buf)),
-          });
+          bytes = new Uint8Array(await blob.arrayBuffer());
         } else {
           const svg = await exportToSvg({
             elements: elements as any,
             appState: { ...appState, exportBackground: true } as any,
             files: filesObj,
           });
-          const xml = new XMLSerializer().serializeToString(svg);
-          await adapter.saveDocument({
-            path: targetPath,
-            basePath: fileDir,
-            content: xml,
-          });
+          bytes = new TextEncoder().encode(new XMLSerializer().serializeToString(svg));
         }
+        let binary = "";
+        for (let i = 0; i < bytes.length; i += 0x8000) binary += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+        await callMethod("@rightplace/docs.saveBytesAs", { base64: btoa(binary), defaultFileName: defaultName, filters });
       } catch (e) {
         console.error(`[canvas] export ${format} failed:`, e);
       }

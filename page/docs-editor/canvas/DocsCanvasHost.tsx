@@ -2,7 +2,7 @@
 
 import { useMemo, useRef } from "react";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
-import { assetName } from "@rightplace/applet-host-compat/canvas/document";
+import { assetName } from "./engine/document";
 
 import type { DocsDataSource } from "../adapter/types.js";
 import { docsRelativePath } from "../lib/docs-nav.js";
