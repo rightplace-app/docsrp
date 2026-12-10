@@ -1,7 +1,7 @@
 // The folder's sync switch: a header button that opens a small panel with the switch, the status
 // line and a collapsed Details section. Copy: lib/sync-status-strings.ts.
 
-import { useState } from "react";
+import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, ChevronDown, ChevronRight, Cloud, CloudOff, PauseCircle } from "lucide-react";
 import { Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, Switch } from "@rightplace/ui";
 import { HISTORY_UNREADABLE, statusView, type FileStatesView, type RepairOutcome, type StatusKind } from "../lib/docs-sync.js";
@@ -32,7 +32,7 @@ export function headerText(kind: StatusKind): string {
 
 /**
  * The design-system sync indicator (Core docs/design/frontend/ui-guidelines.md, "Sync Status Indicator"):
- * quiet when synced or off, a dot in the text colour while syncing, an amber dot when the folder needs a look.
+ * quiet when synced or off, a text-coloured dot fading dark-light-dark while syncing, an amber dot when the folder needs a look.
  */
 export type SyncDot = "none" | "syncing" | "attention";
 
@@ -47,26 +47,34 @@ export function headerShowsText(kind: StatusKind): boolean {
   return syncDot(kind) === "attention";
 }
 
+const BREATH: Keyframe[] = [{ opacity: 1 }, { opacity: 0.25 }, { opacity: 1 }];
+const BREATH_MS = 1600;
+
 /**
- * The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. While syncing it is a
- * dot in the theme's text colour with a ring that grows and fades around it; the attention dot is amber and
- * still. A corner dot (`className` places it) is ringed in the background colour so it reads round on the icon.
+ * The design-system dot, drawn locally so the Applet keeps loading on an older Core UI. Size and round shape are
+ * set on the element itself (a 6px circle whatever the stylesheet). Syncing: the text colour (`currentColor`),
+ * fading dark-light-dark on the shared document timeline; attention: amber and still. `corner` places it on the
+ * bottom-right of an icon whose parent is `relative`.
  */
-export function DocsSyncDot({ dot, className = "" }: { dot: SyncDot; className?: string }) {
+export function DocsSyncDot({ dot, corner = false, className = "" }: { dot: SyncDot; corner?: boolean; className?: string }) {
+  const ref = useRef<HTMLSpanElement>(null);
+  useEffect(() => {
+    const element = ref.current;
+    if (dot !== "syncing" || !element || typeof element.animate !== "function") return;
+    if (window.matchMedia?.("(prefers-reduced-motion: reduce)").matches) return;
+    const animation = element.animate(BREATH, { duration: BREATH_MS, iterations: Infinity, easing: "ease-in-out" });
+    animation.startTime = 0;
+    return () => animation.cancel();
+  }, [dot]);
   if (dot === "none") return null;
-  return (
-    <span
-      className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none inline-flex shrink-0 rounded-full h-2 w-2 ${
-        className.includes("absolute") ? "" : "relative"
-      }`}
-      aria-hidden="true"
-    >
-      {dot === "syncing" && (
-        <span className="comp-docs-sync-dot__wave absolute inset-0 rounded-full bg-foreground opacity-70 animate-ping motion-reduce:hidden" />
-      )}
-      <span className={`comp-docs-sync-dot__core relative h-2 w-2 rounded-full ${dot === "syncing" ? "bg-foreground" : "bg-amber-500"}`} />
-    </span>
-  );
+  const style: CSSProperties = {
+    width: 6,
+    height: 6,
+    borderRadius: "50%",
+    background: dot === "syncing" ? "currentColor" : "#f59e0b",
+    ...(corner ? { position: "absolute", right: -1, bottom: -1 } : { display: "inline-block", flexShrink: 0 }),
+  };
+  return <span ref={ref} className={`comp-docs-sync-dot comp-docs-sync-dot--${dot} ${className} pointer-events-none`} style={style} aria-hidden="true" />;
 }
 
 /** A byte count as the progress line shows it ("12 MB"). */
@@ -146,7 +154,7 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
       >
         <span className="comp-docs-sync__trigger-icon relative inline-flex">
           {view.on ? <Cloud size={14} /> : <CloudOff size={14} />}
-          <DocsSyncDot dot={syncDot(view.kind)} className="absolute -bottom-0.5 -right-0.5 ring-2 ring-background" />
+          <DocsSyncDot dot={syncDot(view.kind)} corner />
         </span>
         {headerShowsText(view.kind) && <span className="comp-docs-sync__trigger-text">{headerText(view.kind)}</span>}
       </button>

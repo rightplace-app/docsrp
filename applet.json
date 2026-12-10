@@ -36,7 +36,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.87",
+  "version": "0.10.88",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
