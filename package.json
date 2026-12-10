@@ -4,11 +4,8 @@
   "type": "module",
   "packageManager": "pnpm@10.21.0",
   "scripts": {
-    "build": "node scripts/build.mjs",
-    "dev": "rprp applet dev .",
     "typecheck": "tsc --noEmit",
-    "test": "vitest run",
-    "build:page": "node scripts/build.mjs --page"
+    "test": "vitest run"
   },
   "dependencies": {
     "@codemirror/autocomplete": "^6.20.4",

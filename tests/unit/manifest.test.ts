@@ -17,7 +17,7 @@ const HERE = path.dirname(fileURLToPath(import.meta.url));
 const APPLET_JSON = path.resolve(HERE, "../../applet.json");
 const CATALOG_JSON = path.resolve(
   HERE,
-  "../../../../../../rightplace-applet-build/catalog.json",
+  "../../../../rightplace-project/apps/rightplace-applet-build/catalog.json",
 );
 
 interface Catalog {

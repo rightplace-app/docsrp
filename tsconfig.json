@@ -7,7 +7,7 @@
     "esModuleInterop": true,
     "skipLibCheck": true,
     "jsx": "react-jsx",
-    "lib": ["ES2022", "DOM"],
+    "lib": ["ES2022", "DOM", "DOM.Iterable"],
     "types": ["node", "vitest/globals"],
     "baseUrl": ".",
     "paths": {
@@ -33,5 +33,5 @@
       "@/stores/projectAtoms": ["./node_modules/@rightplace/applet-host-compat/src/compat/projectAtoms"],
     }
   },
-  "include": ["src", "tests", "shared"]
+  "include": ["page", "tests"]
 }

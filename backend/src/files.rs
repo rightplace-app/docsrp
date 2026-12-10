@@ -385,6 +385,59 @@ pub fn settle_imported(ctx: &Ctx, params: Value) -> R {
     portable_results(ctx, &base, paths)
 }
 
+/// The folder of an absolute path (`/` or `\\` separated); the path itself when it has none.
+fn parent_of(path: &str) -> String {
+    match path.rfind(['/', '\\']) {
+        Some(0) => path[..1].to_owned(),
+        Some(i) if i == 2 && path.as_bytes().get(1) == Some(&b':') => path[..3].to_owned(),
+        Some(i) => path[..i].to_owned(),
+        None => path.to_owned(),
+    }
+}
+
+/// The system Open dialog for one text file anywhere (a CSV to import): `{ name, path, content }`,
+/// or null when the user cancelled.
+pub fn open_text_file(ctx: &Ctx, params: Value) -> R {
+    let mut request = json!({ "multiple": false });
+    if let Some(filters) = params.get("filters").filter(|v| v.is_array()) {
+        request["filters"] = filters.clone();
+    }
+    let picked = ctx.op("localFs.pickFile", request)?;
+    let (Some(lease), Some(path)) = (picked["leaseId"].as_str(), picked["path"].as_str()) else { return Ok(Value::Null) };
+    let read = ctx.op("localFs.readTextFile", json!({ "leaseId": lease, "path": path, "basePath": parent_of(path) }))?;
+    let content = read.as_str().map(str::to_owned).or_else(|| read["content"].as_str().map(str::to_owned)).unwrap_or_default();
+    Ok(json!({ "name": picked["name"], "path": path, "content": content }))
+}
+
+/// The system Save dialog, then the text written there through the write stream:
+/// `{ name, path }`, or null when the user cancelled.
+pub fn save_text_as(ctx: &Ctx, params: Value) -> R {
+    let content = text(&params, "text")?;
+    let mut request = json!({});
+    if let Some(name) = params.get("defaultFileName").and_then(Value::as_str) {
+        request["defaultFileName"] = json!(name);
+    }
+    if let Some(filters) = params.get("filters").filter(|v| v.is_array()) {
+        request["filters"] = filters.clone();
+    }
+    let picked = ctx.op("localFs.saveFile", request)?;
+    let (Some(lease), Some(path)) = (picked["leaseId"].as_str(), picked["path"].as_str()) else { return Ok(Value::Null) };
+    let opened = ctx.op("localFs.beginWrite", json!({ "leaseId": lease, "path": path, "basePath": parent_of(path), "overwrite": true }))?;
+    let session = opened["sessionId"].as_str().ok_or_else(|| MethodError::new("File save could not start"))?.to_owned();
+    let written = (|| -> Result<(), MethodError> {
+        for piece in crate::root::text_pieces(&content, STREAM_PIECE_BYTES) {
+            ctx.op("localFs.appendText", json!({ "sessionId": session, "content": piece }))?;
+        }
+        ctx.op("localFs.commitWrite", json!({ "sessionId": session }))?;
+        Ok(())
+    })();
+    if let Err(error) = written {
+        let _ = ctx.op("localFs.abortWrite", json!({ "sessionId": session }));
+        return Err(error);
+    }
+    Ok(json!({ "name": picked["name"], "path": path }))
+}
+
 pub fn git_ignored_paths(ctx: &Ctx, params: Value) -> R {
     Ok(ctx.op("git.ignoredPaths", json!({ "folderPath": text(&params, "basePath")?, "path": text(&params, "path")? }))?)
 }

@@ -4,20 +4,20 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { createAppletStore } from "@rightplace/applet-sdk/v2";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { navigatorCollapsedAtom } from "@shared/docs-editor/lib/state-atoms";
+import { navigatorCollapsedAtom } from "../../page/docs-editor/lib/state-atoms";
 
 const mounted = vi.hoisted(() => ({
   state: null as null | { flush(): Promise<void> },
 }));
 
-vi.mock("../../src/pages/DocsPage.js", () => ({
+vi.mock("../../page/pages/DocsPage.js", () => ({
   default: ({ state }: { state: { flush(): Promise<void> } }) => {
     mounted.state = state;
     return null;
   },
 }));
 
-import App from "../../src/App";
+import App from "../../page/App";
 
 (globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
 

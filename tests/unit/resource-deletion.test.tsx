@@ -12,15 +12,15 @@ vi.mock("@rightplace/applet-sdk/v2", () => ({
   useRefreshAppletDataOnToolCompleted: vi.fn(),
 }));
 
-vi.mock("@shared/docs-editor/DocsEditorPanel", () => ({
+vi.mock("../../page/docs-editor/DocsEditorPanel", () => ({
   default: () => <div data-testid="docs-editor">Docs editor</div>,
 }));
 
-vi.mock("@shared/docs-editor/adapter/index", () => ({
+vi.mock("../../page/docs-editor/adapter/index", () => ({
   createDocsDataSource: () => ({}),
 }));
 
-vi.mock("@shared/docs-editor/lib/use-resource-sync", () => ({
+vi.mock("../../page/docs-editor/lib/use-resource-sync", () => ({
   useResourceSync: (
     _resourceId: string,
     handlers: { onMetaChange?: () => void; onDelete?: () => void },
@@ -30,14 +30,14 @@ vi.mock("@shared/docs-editor/lib/use-resource-sync", () => ({
   },
 }));
 
-vi.mock("@shared/docs-editor/lib/use-pane-actions", () => ({
+vi.mock("../../page/docs-editor/lib/use-pane-actions", () => ({
   usePaneActions: () => ({
     updateTabMeta: vi.fn(),
     newTab: vi.fn(),
   }),
 }));
 
-import DocsPage from "../../src/pages/DocsPage";
+import DocsPage from "../../page/pages/DocsPage";
 
 let root: Root | null = null;
 let container: HTMLDivElement | null = null;

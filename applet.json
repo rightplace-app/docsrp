@@ -3,10 +3,19 @@
   "runtime": "portable",
   "portable": {
     "profile": "portable-wasm-v1",
-    "methodsEntry": "dist/methods.wasm"
+    "methodsEntry": "dist/methods.wasm",
+    "triggers": [
+      {
+        "on": "resource-created",
+        "handler": "@rightplace/docs.initResource",
+        "resourceTypes": [
+          "docs"
+        ]
+      }
+    ]
   },
   "id": "@rightplace/docs",
-  "version": "0.10.88",
+  "version": "0.11.0",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -56,7 +65,6 @@
       "matchFileExt": [
         "pdf"
       ],
-      "exportName": "WidgetPanel",
       "order": 5
     },
     {
@@ -67,7 +75,6 @@
       "matchFileExt": [
         "md"
       ],
-      "exportName": "LinksPanel",
       "order": 4
     }
   ],
@@ -1570,6 +1577,58 @@
           "paths",
           "basePath"
         ]
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.saveTextAs",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Shows the system Save dialog and writes the given text there; returns the saved name and path, or null when cancelled.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          },
+          "defaultFileName": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "array"
+          }
+        },
+        "required": [
+          "text"
+        ]
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.openTextFile",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Shows the system Open dialog for one text file (for example a CSV to import) and returns its name, path and text; null when cancelled.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "filters": {
+            "type": "array"
+          }
+        },
+        "required": []
       },
       "returnsSchema": {},
       "tags": [
