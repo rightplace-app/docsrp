@@ -1,0 +1,264 @@
+{
+ "_about": "Shared by vitest (lib/link-resolver.test.ts) and cargo test (methods-rs/src/link_resolve.rs). Each case resolves `target` among `notes` (root-relative paths with .md); `kind` is exact, unique, shortest, ambiguous or none and `rels` the notes it points at (the tied notes for ambiguous).",
+ "cases": [
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Notes/Plan",
+   "kind": "exact",
+   "rels": [
+    "Notes/Plan.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "notes/plan.md",
+   "kind": "exact",
+   "rels": [
+    "Notes/Plan.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Archive\\2025\\Plan",
+   "kind": "exact",
+   "rels": [
+    "Archive/2025/Plan.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "home",
+   "kind": "exact",
+   "rels": [
+    "Home.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Roadmap draft",
+   "kind": "unique",
+   "rels": [
+    "Notes/Roadmap draft.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Plan",
+   "kind": "exact",
+   "rels": [
+    "Plan.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Idea",
+   "kind": "shortest",
+   "rels": [
+    "Notes/Idea.md"
+   ]
+  },
+  {
+   "notes": [
+    "A/Same.md",
+    "B/Same.md"
+   ],
+   "target": "Same",
+   "kind": "ambiguous",
+   "rels": [
+    "A/Same.md",
+    "B/Same.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "2025/Plan",
+   "kind": "unique",
+   "rels": [
+    "Archive/2025/Plan.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Old/Idea",
+   "kind": "unique",
+   "rels": [
+    "Archive/Old/Idea.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Missing",
+   "kind": "none",
+   "rels": []
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "  ",
+   "kind": "none",
+   "rels": []
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "/Home",
+   "kind": "exact",
+   "rels": [
+    "Home.md"
+   ]
+  },
+  {
+   "notes": [
+    "Café.md"
+   ],
+   "target": "café",
+   "kind": "exact",
+   "rels": [
+    "Café.md"
+   ]
+  },
+  {
+   "notes": [
+    "Notes/Café.md"
+   ],
+   "target": "café",
+   "kind": "unique",
+   "rels": [
+    "Notes/Café.md"
+   ]
+  },
+  {
+   "notes": [
+    "Notes/한글.md"
+   ],
+   "target": "한글",
+   "kind": "unique",
+   "rels": [
+    "Notes/한글.md"
+   ]
+  },
+  {
+   "notes": [
+    "Home.md",
+    "Plan.md",
+    "Notes/Idea.md",
+    "Notes/Plan.md",
+    "Archive/2025/Plan.md",
+    "Archive/Old/Idea.md",
+    "Roadmap.md",
+    "Notes/Roadmap draft.md"
+   ],
+   "target": "Plan.MD",
+   "kind": "exact",
+   "rels": [
+    "Plan.md"
+   ]
+  }
+ ]
+}

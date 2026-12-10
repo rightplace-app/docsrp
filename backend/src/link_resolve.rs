@@ -111,7 +111,7 @@ mod tests {
     /// The same vectors the TypeScript resolver runs (lib/link-resolver.test.ts).
     #[test]
     fn the_shared_vectors_hold() {
-        let vectors: Value = serde_json::from_str(include_str!("../../shared/docs-editor/lib/link-resolve-vectors.json")).unwrap();
+        let vectors: Value = serde_json::from_str(include_str!("testdata/link-resolve-vectors.json")).unwrap();
         let cases = vectors["cases"].as_array().unwrap();
         assert!(cases.len() >= 12);
         for case in cases {

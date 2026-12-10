@@ -43,7 +43,7 @@ pub(super) fn parse(xml: &[u8]) -> Result<(Option<Vec<u8>>, Vec<Node>), MethodEr
         start
             .attributes()
             .flatten()
-            .map(|a| (String::from_utf8_lossy(a.key.as_ref()).into_owned(), a.unescape_value().map(|v| v.into_owned()).unwrap_or_default()))
+            .map(|a| (String::from_utf8_lossy(a.key.as_ref()).into_owned(), a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map(|v| v.into_owned()).unwrap_or_default()))
             .collect()
     };
     let push = |stack: &mut Vec<(String, Vec<(String, String)>, Vec<Node>)>, roots: &mut Vec<Node>, node: Node| match stack.last_mut() {

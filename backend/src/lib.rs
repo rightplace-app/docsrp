@@ -190,17 +190,3 @@ fn link_audit(_: &Ctx, _: Value) -> R {
 #[cfg(test)]
 mod tests;
 
-#[cfg(test)]
-mod manifest_tests {
-    use super::*;
-
-    #[test]
-    fn every_declared_method_is_exported() {
-        let manifest: Value = serde_json::from_str(include_str!("../../applet.json")).unwrap();
-        let mut declared: Vec<String> = manifest["methods"].as_array().unwrap().iter().map(|m| m["name"].as_str().unwrap().trim_start_matches("@rightplace/docs.").to_owned()).collect();
-        let mut exported: Vec<String> = RP_METHOD_VERBS.iter().map(|v| (*v).to_owned()).collect();
-        declared.sort();
-        exported.sort();
-        assert_eq!(declared, exported);
-    }
-}

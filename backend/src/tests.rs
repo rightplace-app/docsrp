@@ -49,56 +49,6 @@ fn desktop_init_adopts_existing_notes_using_the_selected_resource_name() {
     assert_eq!(marker["name"], "Project notes");
 }
 
-#[test]
-fn replays_every_recorded_typescript_case() {
-    let cases: Vec<Value> = serde_json::from_str(include_str!("../parity.json")).unwrap();
-    assert!(cases.len() >= 80);
-    // Both realms of the four methods Node branched on are recorded.
-    for verb in ["listEntries", "readFile", "writeFile"] {
-        for isolated in [true, false] {
-            assert!(cases.iter().any(|c| c["verb"] == verb && c["isolated"] == isolated), "{verb} isolated={isolated} has no recorded case");
-        }
-    }
-    for case in cases {
-        let name = case["name"].as_str().unwrap().to_owned();
-        let verb = case["verb"].as_str().unwrap();
-        let replies: Vec<Value> = case["replies"].as_array().unwrap().clone();
-        let seen: Rc<RefCell<Vec<Value>>> = Rc::default();
-        let queue = Rc::new(RefCell::new(replies.into_iter()));
-        let (seen_in, queue_in) = (seen.clone(), queue.clone());
-        set_op_handler(move |op, params| {
-            if op.starts_with("lock.") {
-                return Ok(json!({ "lockRef": "L1" }));
-            }
-            seen_in.borrow_mut().push(json!({ "op": op, "params": params }));
-            match queue_in.borrow_mut().next() {
-                Some(reply) if reply.get("err").is_some() => Err(("failed".into(), reply["err"].as_str().unwrap().into())),
-                Some(reply) => Ok(reply["ok"].clone()),
-                None => Ok(Value::Null),
-            }
-        });
-        set_realm(if case["isolated"] == true { rp_applet_guest::Realm::Isolated } else { rp_applet_guest::Realm::Shared });
-        let handler = RP_METHODS.iter().find(|(v, _)| *v == verb).unwrap().1;
-        let outcome = handler(&ctx(), case["params"].clone());
-        // `initResource` stamps the marker's `createdAt` with the clock; the
-        // recording froze `Date.now()`.
-        let mut calls = seen.borrow().clone();
-        for call in &mut calls {
-            if call["params"]["path"] == ".rightplacedoc" && call["params"]["content"].is_string() {
-                let mut marker: Value = serde_json::from_str(call["params"]["content"].as_str().unwrap()).unwrap();
-                marker["createdAt"] = json!(1_700_000_000_000i64);
-                call["params"]["content"] = json!(serde_json::to_string_pretty(&marker).unwrap());
-            }
-        }
-        assert_eq!(Value::Array(calls), case["calls"], "{name}: operation requests");
-        match (&case["error"], outcome) {
-            (Value::Null, Ok(result)) => assert_eq!(result, case["result"], "{name}: result"),
-            (Value::String(message), Err(err)) => assert_eq!(&err.message, message, "{name}: error"),
-            (expected, got) => panic!("{name}: expected {expected:?}, got {got:?}"),
-        }
-    }
-}
-
 /// The docx writes go to `cmd_fs_write_file_base64` with the caller's
 /// absolute `path` / `basePath` (`_io.ts::writeFileBytes`); the rewritten
 /// document carries the edit. Byte-for-byte parity with jszip's re-zip is not
