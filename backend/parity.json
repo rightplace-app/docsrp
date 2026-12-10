@@ -1,0 +1,3676 @@
+[
+ {
+  "name": "isolated listEntries",
+  "verb": "listEntries",
+  "isolated": true,
+  "params": {
+   "path": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": [
+     {
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "name": "Sub",
+      "type": "directory"
+     },
+     {
+      "name": ".git",
+      "type": "directory"
+     },
+     {
+      "name": "x",
+      "type": "other"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.listEntries",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "",
+     "options": {
+      "foldersOnly": false
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "id": "/p/docs/Sub",
+    "name": "Sub",
+    "type": "folder"
+   },
+   {
+    "id": "/p/docs/b.md",
+    "name": "b.md",
+    "type": "file"
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "isolated listEntries depth foldersOnly",
+  "verb": "listEntries",
+  "isolated": true,
+  "params": {
+   "path": "/p/docs",
+   "basePath": "/p/docs",
+   "depth": 2,
+   "foldersOnly": true
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": [
+     {
+      "name": "Sub",
+      "type": "directory"
+     },
+     {
+      "name": "c.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "name": "Deep",
+      "type": "directory"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.listEntries",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "",
+     "options": {
+      "foldersOnly": true
+     }
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.listEntries",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "Sub",
+     "options": {
+      "foldersOnly": true
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "id": "/p/docs/Sub",
+    "name": "Sub",
+    "type": "folder",
+    "children": [
+     {
+      "id": "/p/docs/Sub/Deep",
+      "name": "Deep",
+      "type": "folder"
+     }
+    ]
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "isolated listEntries escapes",
+  "verb": "listEntries",
+  "isolated": true,
+  "params": {
+   "path": "/elsewhere",
+   "basePath": "/p/docs"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_path_escapes_folder"
+ },
+ {
+  "name": "isolated readFile",
+  "verb": "readFile",
+  "isolated": true,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": "hello"
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.readText",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "a.md"
+    }
+   }
+  ],
+  "result": {
+   "content": "hello"
+  },
+  "error": null
+ },
+ {
+  "name": "isolated readFile error",
+  "verb": "readFile",
+  "isolated": true,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "err": "not_found: a.md"
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.readText",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "a.md"
+    }
+   }
+  ],
+  "result": null,
+  "error": "not_found: a.md"
+ },
+ {
+  "name": "isolated writeFile",
+  "verb": "writeFile",
+  "isolated": true,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "content": "x"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.writeText",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "a.md",
+     "content": "x",
+     "overwrite": true
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "isolated initResource existing marker",
+  "verb": "initResource",
+  "isolated": true,
+  "params": {
+   "resourceId": "R1",
+   "resourceName": "Docs"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": {
+     "folderPath": "rightplace/docs/x"
+    }
+   },
+   {
+    "ok": true
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "resource.getConfig",
+    "params": {
+     "resourceId": "R1"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.exists",
+    "params": {
+     "rootGrantId": "G1",
+     "path": ".rightplacedoc"
+    }
+   }
+  ],
+  "result": "{\"folderPath\":\"rightplace/docs/x\"}",
+  "error": null
+ },
+ {
+  "name": "isolated initResource fresh",
+  "verb": "initResource",
+  "isolated": true,
+  "params": {
+   "resourceId": "R1",
+   "resourceName": "Docs"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": {}
+   },
+   {
+    "ok": false
+   },
+   {
+    "ok": []
+   },
+   {
+    "ok": null
+   },
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "resource.getConfig",
+    "params": {
+     "resourceId": "R1"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.exists",
+    "params": {
+     "rootGrantId": "G1",
+     "path": ".rightplacedoc"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.listEntries",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "",
+     "options": {}
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.writeText",
+    "params": {
+     "rootGrantId": "G1",
+     "path": "HOME.md",
+     "content": "# Welcome to RightPlace Docs\n\nThis is your project's documentation space — a local-first wiki for specs, notes, runbooks, and anything your team needs to stay aligned. Everything is stored as plain markdown files in your project folder.\n\n## Getting Started\n\nRight-click the file tree on the left to create new files and folders. Every file you create is automatically saved as `.md` so it renders as rich text here and stays readable anywhere else.\n\n1. **Create a file** — Right-click in the file tree and select \"New File\". Give it a name and start writing.\n2. **Organize with folders** — Group related docs into folders (e.g. `architecture/`, `guides/`, `meeting-notes/`).\n3. **Save your work** — Press **Cmd+S** (or Ctrl+S) to save the current file back to disk.\n\n## Formatting Guide\n\nUse the toolbar or type markdown directly — both work. Here's what's available:\n\n### Text Styles\n\n- **Bold text** for emphasis\n- *Italic text* for softer emphasis\n- `inline code` for variable names, commands, or file paths\n- ==Highlighted text== for calling attention to something\n\n### Headings\n\nUse H1 for page titles, H2 for major sections, H3 for subsections. The toolbar has buttons for all three.\n\n### Lists\n\nBullet lists for unordered items:\n\n- First item\n- Second item\n  - Nested item\n  - Another nested item\n- Third item\n\nNumbered lists for sequential steps:\n\n1. Open the project\n2. Navigate to the docs section\n3. Start writing\n\n### Task Lists\n\nTrack progress with checkboxes:\n\n- [x] Set up the docs folder\n- [x] Read through this guide\n- [ ] Create your first custom doc\n- [ ] Add a folder for your architecture notes\n- [ ] Write down your project's key decisions\n\n### Code Blocks\n\nWrap code in fenced blocks with language hints for syntax highlighting:\n\n```javascript\nconst project = await loadProject(id);\nconsole.log(project.name);\n```\n\n```sql\nSELECT * FROM resources WHERE project_id = ?;\n```\n\n### Blockquotes\n\n> Use blockquotes for callouts, important notes, or quoting external sources. They stand out visually and help break up long documents.\n\n### Horizontal Rules\n\nUse a horizontal rule to separate distinct sections:\n\n---\n\n## Tips\n\n- **One doc per topic** — Keep docs focused. A short, clear doc is better than a long, sprawling one.\n- **Use folders** — Even a simple structure like `guides/` and `references/` helps as docs grow.\n- **Link between docs** — Reference other files by name so readers can navigate your knowledge base.\n- **Review regularly** — Outdated docs are worse than no docs. Update or archive as things change.\n\n## What's Next\n\nDelete this file or edit it to match your project. This is your space — make it yours.\n",
+     "overwrite": false
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.writeText",
+    "params": {
+     "rootGrantId": "G1",
+     "path": ".rightplacedoc",
+     "content": "{\n  \"id\": \"R1\",\n  \"name\": \"Docs\",\n  \"version\": 1,\n  \"createdAt\": 1700000000000\n}",
+     "overwrite": false
+    }
+   }
+  ],
+  "result": "{}",
+  "error": null
+ },
+ {
+  "name": "isolated initResource without name",
+  "verb": "initResource",
+  "isolated": true,
+  "params": {
+   "resourceId": "R1"
+  },
+  "replies": [
+   {
+    "ok": {
+     "rootGrantId": "G1"
+    }
+   },
+   {
+    "ok": {}
+   },
+   {
+    "ok": false
+   }
+  ],
+  "calls": [
+   {
+    "op": "localFs.openResourceRoot",
+    "params": {
+     "profileId": "docs-root"
+    }
+   },
+   {
+    "op": "resource.getConfig",
+    "params": {
+     "resourceId": "R1"
+    }
+   },
+   {
+    "op": "localFs.resourceRoot.exists",
+    "params": {
+     "rootGrantId": "G1",
+     "path": ".rightplacedoc"
+    }
+   }
+  ],
+  "result": null,
+  "error": "docs_browser_root_initialization_required"
+ },
+ {
+  "name": "shared listEntries",
+  "verb": "listEntries",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs",
+   "basePath": "/p/docs",
+   "depth": 2,
+   "foldersOnly": true,
+   "resourceId": "R1",
+   "extra": 1
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/a.md",
+      "name": "a.md",
+      "type": "file"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 2,
+      "foldersOnly": true
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "id": "/p/docs/a.md",
+    "name": "a.md",
+    "type": "file"
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "shared listEntries error",
+  "verb": "listEntries",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Path traversal detected"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Path traversal detected"
+ },
+ {
+  "name": "shared readFile",
+  "verb": "readFile",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "extra": 1
+  },
+  "replies": [
+   {
+    "ok": {
+     "content": "hi"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": {
+   "content": "hi"
+  },
+  "error": null
+ },
+ {
+  "name": "shared readFile error",
+  "verb": "readFile",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot read file: No such file or directory (os error 2)"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot read file: No such file or directory (os error 2)"
+ },
+ {
+  "name": "shared writeFile",
+  "verb": "writeFile",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "content": "hi"
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "content": "hi"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "shared writeFile error",
+  "verb": "writeFile",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "content": ""
+  },
+  "replies": [
+   {
+    "err": "filesystem:write is not granted"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "content": ""
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "filesystem:write is not granted"
+ },
+ {
+  "name": "readFileBase64",
+  "verb": "readFileBase64",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "x": 1
+  },
+  "replies": [
+   {
+    "ok": "aGk="
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": "aGk=",
+  "error": null
+ },
+ {
+  "name": "readFileBase64 error",
+  "verb": "readFileBase64",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot read file: denied"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot read file: denied"
+ },
+ {
+  "name": "stat",
+  "verb": "stat",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": {
+     "size": 3,
+     "isDir": false,
+     "modifiedAt": 1
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_stat",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": {
+   "size": 3,
+   "isDir": false,
+   "modifiedAt": 1
+  },
+  "error": null
+ },
+ {
+  "name": "stat error",
+  "verb": "stat",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "stat failed"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_stat",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "stat failed"
+ },
+ {
+  "name": "writeBinary",
+  "verb": "writeBinary",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "data": [
+    1,
+    2,
+    255
+   ]
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_binary",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "data": [
+       1,
+       2,
+       255
+      ]
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "writeBinary error",
+  "verb": "writeBinary",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "data": [
+    1
+   ]
+  },
+  "replies": [
+   {
+    "err": "disk full"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_binary",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "data": [
+       1
+      ]
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "disk full"
+ },
+ {
+  "name": "writeNewBinary",
+  "verb": "writeNewBinary",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "data": [
+    7
+   ]
+  },
+  "replies": [
+   {
+    "ok": "/p/docs/a (1).md"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_binary_unique",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "data": [
+       7
+      ]
+     }
+    }
+   }
+  ],
+  "result": "/p/docs/a (1).md",
+  "error": null
+ },
+ {
+  "name": "writeNewBinary non-string reply",
+  "verb": "writeNewBinary",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "data": [
+    7
+   ]
+  },
+  "replies": [
+   {
+    "ok": 5
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_binary_unique",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "data": [
+       7
+      ]
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Validation failed for returns"
+ },
+ {
+  "name": "writeNewBinary error",
+  "verb": "writeNewBinary",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "data": [
+    7
+   ]
+  },
+  "replies": [
+   {
+    "err": "No unused name"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_binary_unique",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "data": [
+       7
+      ]
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "No unused name"
+ },
+ {
+  "name": "writeBase64",
+  "verb": "writeBase64",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "base64": "aGk="
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_file_base64",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "base64": "aGk="
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "writeBase64 error",
+  "verb": "writeBase64",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs",
+   "base64": "!!"
+  },
+  "replies": [
+   {
+    "err": "Invalid base64"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_write_file_base64",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs",
+      "base64": "!!"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Invalid base64"
+ },
+ {
+  "name": "createFile",
+  "verb": "createFile",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_create_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "createFile error",
+  "verb": "createFile",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "File already exists"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_create_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "File already exists"
+ },
+ {
+  "name": "createFolder",
+  "verb": "createFolder",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/n",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_create_folder",
+     "args": {
+      "path": "/p/docs/n",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "createFolder error",
+  "verb": "createFolder",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/n",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot create folder: denied"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_create_folder",
+     "args": {
+      "path": "/p/docs/n",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot create folder: denied"
+ },
+ {
+  "name": "delete",
+  "verb": "delete",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_delete",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "delete error",
+  "verb": "delete",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/a.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot delete base path"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_delete",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot delete base path"
+ },
+ {
+  "name": "rename",
+  "verb": "rename",
+  "isolated": false,
+  "params": {
+   "oldPath": "/p/docs/a.md",
+   "newPath": "/p/docs/b.md",
+   "basePath": "/p/docs",
+   "x": 1
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_rename",
+     "args": {
+      "oldPath": "/p/docs/a.md",
+      "newPath": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "rename error",
+  "verb": "rename",
+  "isolated": false,
+  "params": {
+   "oldPath": "/p/docs/a.md",
+   "newPath": "/p/docs/b.md",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "exists"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_rename",
+     "args": {
+      "oldPath": "/p/docs/a.md",
+      "newPath": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "exists"
+ },
+ {
+  "name": "copyFiles",
+  "verb": "copyFiles",
+  "isolated": false,
+  "params": {
+   "sourcePaths": [
+    "/outside/x.png",
+    "/p/docs/a.md"
+   ],
+   "destDir": "/p/docs/d",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     "/p/docs/d/x.png",
+     "/p/docs/d/a.md"
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_copy_files",
+     "args": {
+      "sourcePaths": [
+       "/outside/x.png",
+       "/p/docs/a.md"
+      ],
+      "destDir": "/p/docs/d",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   "/p/docs/d/x.png",
+   "/p/docs/d/a.md"
+  ],
+  "error": null
+ },
+ {
+  "name": "copyFiles empty",
+  "verb": "copyFiles",
+  "isolated": false,
+  "params": {
+   "sourcePaths": [],
+   "destDir": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": []
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_copy_files",
+     "args": {
+      "sourcePaths": [],
+      "destDir": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "copyFiles error",
+  "verb": "copyFiles",
+  "isolated": false,
+  "params": {
+   "sourcePaths": [
+    "/x"
+   ],
+   "destDir": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "copyFiles failed"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_copy_files",
+     "args": {
+      "sourcePaths": [
+       "/x"
+      ],
+      "destDir": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "copyFiles failed"
+ },
+ {
+  "name": "moveFiles",
+  "verb": "moveFiles",
+  "isolated": false,
+  "params": {
+   "sourcePaths": [
+    "/outside/x.png",
+    "/p/docs/a.md"
+   ],
+   "destDir": "/p/docs/d",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     "/p/docs/d/x.png",
+     "/p/docs/d/a.md"
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_move_files",
+     "args": {
+      "sourcePaths": [
+       "/outside/x.png",
+       "/p/docs/a.md"
+      ],
+      "destDir": "/p/docs/d",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   "/p/docs/d/x.png",
+   "/p/docs/d/a.md"
+  ],
+  "error": null
+ },
+ {
+  "name": "moveFiles empty",
+  "verb": "moveFiles",
+  "isolated": false,
+  "params": {
+   "sourcePaths": [],
+   "destDir": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": []
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_move_files",
+     "args": {
+      "sourcePaths": [],
+      "destDir": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "moveFiles error",
+  "verb": "moveFiles",
+  "isolated": false,
+  "params": {
+   "sourcePaths": [
+    "/x"
+   ],
+   "destDir": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "moveFiles failed"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_move_files",
+     "args": {
+      "sourcePaths": [
+       "/x"
+      ],
+      "destDir": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "moveFiles failed"
+ },
+ {
+  "name": "gitIgnoredPaths",
+  "verb": "gitIgnoredPaths",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     "node_modules"
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_git_ignored_paths",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   "node_modules"
+  ],
+  "error": null
+ },
+ {
+  "name": "gitIgnoredPaths error",
+  "verb": "gitIgnoredPaths",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "git:read is not granted"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_git_ignored_paths",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "git:read is not granted"
+ },
+ {
+  "name": "copyFilesToClipboard",
+  "verb": "copyFilesToClipboard",
+  "isolated": false,
+  "params": {
+   "paths": [
+    "/outside/a.md",
+    "/p/docs/b.md"
+   ]
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_clipboard_copy_files",
+     "args": {
+      "paths": [
+       "/outside/a.md",
+       "/p/docs/b.md"
+      ]
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "copyFilesToClipboard error",
+  "verb": "copyFilesToClipboard",
+  "isolated": false,
+  "params": {
+   "paths": []
+  },
+  "replies": [
+   {
+    "err": "clipboard:write is not granted"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_clipboard_copy_files",
+     "args": {
+      "paths": []
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "clipboard:write is not granted"
+ },
+ {
+  "name": "readFiles",
+  "verb": "readFiles",
+  "isolated": false,
+  "params": {},
+  "replies": [
+   {
+    "ok": [
+     "/tmp/x.png"
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_clipboard_read_files",
+     "args": {}
+    }
+   }
+  ],
+  "result": [
+   "/tmp/x.png"
+  ],
+  "error": null
+ },
+ {
+  "name": "readFiles error",
+  "verb": "readFiles",
+  "isolated": false,
+  "params": {},
+  "replies": [
+   {
+    "err": "clipboard:read is not granted"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_clipboard_read_files",
+     "args": {}
+    }
+   }
+  ],
+  "result": null,
+  "error": "clipboard:read is not granted"
+ },
+ {
+  "name": "resourceContentChanged",
+  "verb": "resourceContentChanged",
+  "isolated": false,
+  "params": {
+   "resourceId": "R1"
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_notify_resource_content_changed",
+     "args": {
+      "resourceId": "R1"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": null
+ },
+ {
+  "name": "resourceContentChanged error",
+  "verb": "resourceContentChanged",
+  "isolated": false,
+  "params": {
+   "resourceId": "R1"
+  },
+  "replies": [
+   {
+    "err": "events:emit is not granted"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_notify_resource_content_changed",
+     "args": {
+      "resourceId": "R1"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "events:emit is not granted"
+ },
+ {
+  "name": "scanLinks tree",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/b.md",
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/A.md",
+      "name": "A.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/notes.txt",
+      "name": "notes.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/.hidden.md",
+      "name": ".hidden.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub",
+      "name": "Sub",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/media",
+      "name": "media",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/_templates",
+      "name": "_templates",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/.cfg",
+      "name": ".cfg",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/c.md",
+      "name": "c.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub/media",
+      "name": "media",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/media/m.md",
+      "name": "m.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "content": "m: [[Target]] #tagM"
+    }
+   },
+   {
+    "ok": {
+     "content": "see [[Target#Intro|t]] and [[ Other ]] #alpha #beta-1\r\n#alpha again Target"
+    }
+   },
+   {
+    "ok": {
+     "content": "# A\nmentions target here\nand [[target]]"
+    }
+   },
+   {
+    "ok": {
+     "content": "plain Target text\nTargeted no #9x"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub/media",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/media/m.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/c.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/A.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "Sub/media/m.md",
+    "target": "Target",
+    "anchor": null,
+    "line": 1
+   },
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "Sub/c.md",
+    "target": "Target",
+    "anchor": "Intro",
+    "line": 1
+   },
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "Sub/c.md",
+    "target": "Other",
+    "anchor": null,
+    "line": 1
+   },
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "A.md",
+    "target": "target",
+    "anchor": null,
+    "line": 3
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "scanLinks relative folder",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "rel/path"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_folder_path_must_be_absolute"
+ },
+ {
+  "name": "scanLinks nul folder",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/a\u0000b"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_folder_path_contains_nul"
+ },
+ {
+  "name": "scanLinks missing root",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot resolve path: No such file or directory (os error 2)"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "scanLinks list error",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Path traversal detected"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Path traversal detected"
+ },
+ {
+  "name": "scanLinks invalid list",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": 1,
+      "name": "x",
+      "type": "file"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "docs_fs_list_entries_invalid_result"
+ },
+ {
+  "name": "scanLinks null list",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": null
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "docs_fs_list_entries_invalid_result"
+ },
+ {
+  "name": "scanLinks file vanished",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/a.md",
+      "name": "a.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "err": "Cannot resolve path: not found"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "scanLinks invalid read",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/a.md",
+      "name": "a.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "nope": 1
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "docs_fs_read_file_invalid_result"
+ },
+ {
+  "name": "scanLinks read not an object",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/a.md",
+      "name": "a.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": "text"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/a.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "docs_fs_read_file_result_invalid"
+ },
+ {
+  "name": "scanLinks entry escapes",
+  "verb": "scanLinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs/"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/../evil.md",
+      "name": "../evil.md",
+      "type": "file"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "getBacklinks",
+  "verb": "getBacklinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "fileName": "Target.md",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/b.md",
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/A.md",
+      "name": "A.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/notes.txt",
+      "name": "notes.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/.hidden.md",
+      "name": ".hidden.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub",
+      "name": "Sub",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/media",
+      "name": "media",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/_templates",
+      "name": "_templates",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/.cfg",
+      "name": ".cfg",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/c.md",
+      "name": "c.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub/media",
+      "name": "media",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/media/m.md",
+      "name": "m.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "content": "m: [[Target]] #tagM"
+    }
+   },
+   {
+    "ok": {
+     "content": "see [[Target#Intro|t]] and [[ Other ]] #alpha #beta-1\r\n#alpha again Target"
+    }
+   },
+   {
+    "ok": {
+     "content": "# A\nmentions target here\nand [[target]]"
+    }
+   },
+   {
+    "ok": {
+     "content": "plain Target text\nTargeted no #9x"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub/media",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/media/m.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/c.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/A.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "Sub/media/m.md",
+    "line": 1,
+    "snippet": "[[Target]]"
+   },
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "Sub/c.md",
+    "line": 1,
+    "snippet": "[[Target]]"
+   },
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "A.md",
+    "line": 3,
+    "snippet": "[[target]]"
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "getBacklinks other",
+  "verb": "getBacklinks",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "fileName": "other",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/b.md",
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/A.md",
+      "name": "A.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/notes.txt",
+      "name": "notes.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/.hidden.md",
+      "name": ".hidden.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub",
+      "name": "Sub",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/media",
+      "name": "media",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/_templates",
+      "name": "_templates",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/.cfg",
+      "name": ".cfg",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/c.md",
+      "name": "c.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub/media",
+      "name": "media",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/media/m.md",
+      "name": "m.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "content": "m: [[Target]] #tagM"
+    }
+   },
+   {
+    "ok": {
+     "content": "see [[Target#Intro|t]] and [[ Other ]] #alpha #beta-1\r\n#alpha again Target"
+    }
+   },
+   {
+    "ok": {
+     "content": "# A\nmentions target here\nand [[target]]"
+    }
+   },
+   {
+    "ok": {
+     "content": "plain Target text\nTargeted no #9x"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub/media",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/media/m.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/c.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/A.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "Sub/c.md",
+    "line": 1,
+    "snippet": "[[Other]]"
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "getTags",
+  "verb": "getTags",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/b.md",
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/A.md",
+      "name": "A.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/notes.txt",
+      "name": "notes.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/.hidden.md",
+      "name": ".hidden.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub",
+      "name": "Sub",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/media",
+      "name": "media",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/_templates",
+      "name": "_templates",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/.cfg",
+      "name": ".cfg",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/c.md",
+      "name": "c.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub/media",
+      "name": "media",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/media/m.md",
+      "name": "m.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "content": "m: [[Target]] #tagM"
+    }
+   },
+   {
+    "ok": {
+     "content": "see [[Target#Intro|t]] and [[ Other ]] #alpha #beta-1\r\n#alpha again Target"
+    }
+   },
+   {
+    "ok": {
+     "content": "# A\nmentions target here\nand [[target]]"
+    }
+   },
+   {
+    "ok": {
+     "content": "plain Target text\nTargeted no #9x"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub/media",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/media/m.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/c.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/A.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "tag": "9x",
+    "count": 1,
+    "files": [
+     {
+      "resourceId": "local",
+      "file": "b.md"
+     }
+    ]
+   },
+   {
+    "tag": "alpha",
+    "count": 1,
+    "files": [
+     {
+      "resourceId": "local",
+      "file": "Sub/c.md"
+     }
+    ]
+   },
+   {
+    "tag": "beta-1",
+    "count": 1,
+    "files": [
+     {
+      "resourceId": "local",
+      "file": "Sub/c.md"
+     }
+    ]
+   },
+   {
+    "tag": "tagM",
+    "count": 1,
+    "files": [
+     {
+      "resourceId": "local",
+      "file": "Sub/media/m.md"
+     }
+    ]
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "getTags relative folder",
+  "verb": "getTags",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "x"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_folder_path_must_be_absolute"
+ },
+ {
+  "name": "getUnlinkedMentions",
+  "verb": "getUnlinkedMentions",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs",
+   "fileName": "Target.md"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/b.md",
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/A.md",
+      "name": "A.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/notes.txt",
+      "name": "notes.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/.hidden.md",
+      "name": ".hidden.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub",
+      "name": "Sub",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/media",
+      "name": "media",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/_templates",
+      "name": "_templates",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/.cfg",
+      "name": ".cfg",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/c.md",
+      "name": "c.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub/media",
+      "name": "media",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/media/m.md",
+      "name": "m.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "content": "m: [[Target]] #tagM"
+    }
+   },
+   {
+    "ok": {
+     "content": "see [[Target#Intro|t]] and [[ Other ]] #alpha #beta-1\r\n#alpha again Target"
+    }
+   },
+   {
+    "ok": {
+     "content": "# A\nmentions target here\nand [[target]]"
+    }
+   },
+   {
+    "ok": {
+     "content": "plain Target text\nTargeted no #9x"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub/media",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/media/m.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/c.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/A.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "sourceResourceId": "local",
+    "sourceFile": "b.md",
+    "line": 1,
+    "snippet": "plain Target text"
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "getUnlinkedMentions empty name",
+  "verb": "getUnlinkedMentions",
+  "isolated": false,
+  "params": {
+   "projectId": "P1",
+   "folderPath": "/p/docs",
+   "fileName": ".md"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/b.md",
+      "name": "b.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/A.md",
+      "name": "A.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/notes.txt",
+      "name": "notes.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/.hidden.md",
+      "name": ".hidden.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub",
+      "name": "Sub",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/media",
+      "name": "media",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/_templates",
+      "name": "_templates",
+      "type": "folder"
+     },
+     {
+      "id": "/p/docs/.cfg",
+      "name": ".cfg",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/c.md",
+      "name": "c.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/Sub/media",
+      "name": "media",
+      "type": "folder"
+     }
+    ]
+   },
+   {
+    "ok": [
+     {
+      "id": "/p/docs/Sub/media/m.md",
+      "name": "m.md",
+      "type": "file"
+     }
+    ]
+   },
+   {
+    "ok": {
+     "content": "m: [[Target]] #tagM"
+    }
+   },
+   {
+    "ok": {
+     "content": "see [[Target#Intro|t]] and [[ Other ]] #alpha #beta-1\r\n#alpha again Target"
+    }
+   },
+   {
+    "ok": {
+     "content": "# A\nmentions target here\nand [[target]]"
+    }
+   },
+   {
+    "ok": {
+     "content": "plain Target text\nTargeted no #9x"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/Sub/media",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/media/m.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/Sub/c.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/A.md",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/b.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "listTemplates",
+  "verb": "listTemplates",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": [
+     {
+      "id": "/p/docs/_templates/Zeta.md",
+      "name": "Zeta.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/_templates/alpha.md",
+      "name": "alpha.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/_templates/.x.md",
+      "name": ".x.md",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/_templates/n.txt",
+      "name": "n.txt",
+      "type": "file"
+     },
+     {
+      "id": "/p/docs/_templates/d",
+      "name": "d",
+      "type": "folder"
+     }
+    ]
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/_templates",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": [
+   {
+    "name": "Zeta",
+    "fileName": "Zeta.md"
+   },
+   {
+    "name": "alpha",
+    "fileName": "alpha.md"
+   }
+  ],
+  "error": null
+ },
+ {
+  "name": "listTemplates missing",
+  "verb": "listTemplates",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot resolve path: No such file or directory (os error 2)"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/_templates",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": [],
+  "error": null
+ },
+ {
+  "name": "listTemplates error",
+  "verb": "listTemplates",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "denied"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_list_entries",
+     "args": {
+      "path": "/p/docs/_templates",
+      "basePath": "/p/docs",
+      "depth": 1
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "denied"
+ },
+ {
+  "name": "listTemplates relative",
+  "verb": "listTemplates",
+  "isolated": false,
+  "params": {
+   "folderPath": "rel"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_folder_path_must_be_absolute"
+ },
+ {
+  "name": "getTemplate",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "Meeting",
+   "projectName": "Acme"
+  },
+  "replies": [
+   {
+    "ok": {
+     "content": "# {{title}} for {{project}}"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/_templates/Meeting.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": "# Meeting for Acme",
+  "error": null
+ },
+ {
+  "name": "getTemplate md suffix no project",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "Meeting.md"
+  },
+  "replies": [
+   {
+    "ok": {
+     "content": "{{project}}|{{title}}"
+    }
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/_templates/Meeting.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": "|Meeting",
+  "error": null
+ },
+ {
+  "name": "getTemplate invalid \"\"",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": ""
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_template_name_invalid"
+ },
+ {
+  "name": "getTemplate invalid \"a/b\"",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "a/b"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_template_name_invalid"
+ },
+ {
+  "name": "getTemplate invalid \"a\\\\b\"",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "a\\b"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_template_name_invalid"
+ },
+ {
+  "name": "getTemplate invalid \"..x\"",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "..x"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_template_name_invalid"
+ },
+ {
+  "name": "getTemplate invalid \"a\\u0000\"",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "a\u0000"
+  },
+  "replies": [],
+  "calls": [],
+  "result": null,
+  "error": "docs_template_name_invalid"
+ },
+ {
+  "name": "getTemplate read error",
+  "verb": "getTemplate",
+  "isolated": false,
+  "params": {
+   "folderPath": "/p/docs",
+   "templateName": "x"
+  },
+  "replies": [
+   {
+    "err": "Cannot read file: missing"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file",
+     "args": {
+      "path": "/p/docs/_templates/x.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot read file: missing"
+ },
+ {
+  "name": "docxExtractText",
+  "verb": "docxExtractText",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": "UEsDBAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz48VHlwZXMgeG1sbnM9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9wYWNrYWdlLzIwMDYvY29udGVudC10eXBlcyI+PERlZmF1bHQgRXh0ZW5zaW9uPSJ4bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi94bWwiLz48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMECgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAB3b3JkL1BLAwQKAAAAAAAKoHRd0OnW7S0BAAAtAQAAEQAAAHdvcmQvZG9jdW1lbnQueG1sPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9InllcyI/Pjx3OmRvY3VtZW50IHhtbG5zOnc9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy93b3JkcHJvY2Vzc2luZ21sLzIwMDYvbWFpbiI+PHc6Ym9keT48dzpwPjx3OnI+PHc6dD5IZWxsbyBSb2FkbWFwPC93OnQ+PC93OnI+PC93OnA+PHc6cD48dzpyPjx3OnQgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+U2Vjb25kIDwvdzp0PjwvdzpyPjx3OnI+PHc6dD5saW5lPC93OnQ+PC93OnI+PC93OnA+PC93OmJvZHk+PC93OmRvY3VtZW50PlBLAQIUAAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAAAAAAAAAAAAAAAAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQACgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAAAAAAAAAAQAAAAfAEAAHdvcmQvUEsBAhQACgAAAAAACqB0XdDp1u0tAQAALQEAABEAAAAAAAAAAAAAAAAAnwEAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAADAAMAswAAAPsCAAAAAA=="
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": {
+   "ok": true,
+   "text": "Hello Roadmap\nSecond line",
+   "paragraphs": [
+    {
+     "index": 0,
+     "text": "Hello Roadmap",
+     "locked": false
+    },
+    {
+     "index": 1,
+     "text": "Second line",
+     "locked": false
+    }
+   ]
+  },
+  "error": null
+ },
+ {
+  "name": "docxExtractText read error",
+  "verb": "docxExtractText",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "err": "Cannot read file: missing"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot read file: missing"
+ },
+ {
+  "name": "docxToMarkdown out exists",
+  "verb": "docxToMarkdown",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs"
+  },
+  "replies": [
+   {
+    "ok": "UEsDBAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz48VHlwZXMgeG1sbnM9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9wYWNrYWdlLzIwMDYvY29udGVudC10eXBlcyI+PERlZmF1bHQgRXh0ZW5zaW9uPSJ4bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi94bWwiLz48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMECgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAB3b3JkL1BLAwQKAAAAAAAKoHRd0OnW7S0BAAAtAQAAEQAAAHdvcmQvZG9jdW1lbnQueG1sPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9InllcyI/Pjx3OmRvY3VtZW50IHhtbG5zOnc9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy93b3JkcHJvY2Vzc2luZ21sLzIwMDYvbWFpbiI+PHc6Ym9keT48dzpwPjx3OnI+PHc6dD5IZWxsbyBSb2FkbWFwPC93OnQ+PC93OnI+PC93OnA+PHc6cD48dzpyPjx3OnQgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+U2Vjb25kIDwvdzp0PjwvdzpyPjx3OnI+PHc6dD5saW5lPC93OnQ+PC93OnI+PC93OnA+PC93OmJvZHk+PC93OmRvY3VtZW50PlBLAQIUAAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAAAAAAAAAAAAAAAAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQACgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAAAAAAAAAAQAAAAfAEAAHdvcmQvUEsBAhQACgAAAAAACqB0XdDp1u0tAQAALQEAABEAAAAAAAAAAAAAAAAAnwEAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAADAAMAswAAAPsCAAAAAA=="
+   },
+   {
+    "ok": "exists"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   },
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.md",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "DOCX_OUT_EXISTS: /p/docs/r.md already exists (pass overwrite:true to replace)"
+ },
+ {
+  "name": "docxToMarkdown read error",
+  "verb": "docxToMarkdown",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs",
+   "outPath": "/p/docs/o.md"
+  },
+  "replies": [
+   {
+    "err": "Cannot read file: missing"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot read file: missing"
+ },
+ {
+  "name": "docxReplaceText no match",
+  "verb": "docxReplaceText",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs",
+   "find": "absent",
+   "replace": "x"
+  },
+  "replies": [
+   {
+    "ok": "UEsDBAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz48VHlwZXMgeG1sbnM9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9wYWNrYWdlLzIwMDYvY29udGVudC10eXBlcyI+PERlZmF1bHQgRXh0ZW5zaW9uPSJ4bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi94bWwiLz48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMECgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAB3b3JkL1BLAwQKAAAAAAAKoHRd0OnW7S0BAAAtAQAAEQAAAHdvcmQvZG9jdW1lbnQueG1sPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9InllcyI/Pjx3OmRvY3VtZW50IHhtbG5zOnc9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy93b3JkcHJvY2Vzc2luZ21sLzIwMDYvbWFpbiI+PHc6Ym9keT48dzpwPjx3OnI+PHc6dD5IZWxsbyBSb2FkbWFwPC93OnQ+PC93OnI+PC93OnA+PHc6cD48dzpyPjx3OnQgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+U2Vjb25kIDwvdzp0PjwvdzpyPjx3OnI+PHc6dD5saW5lPC93OnQ+PC93OnI+PC93OnA+PC93OmJvZHk+PC93OmRvY3VtZW50PlBLAQIUAAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAAAAAAAAAAAAAAAAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQACgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAAAAAAAAAAQAAAAfAEAAHdvcmQvUEsBAhQACgAAAAAACqB0XdDp1u0tAQAALQEAABEAAAAAAAAAAAAAAAAAnwEAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAADAAMAswAAAPsCAAAAAA=="
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": {
+   "ok": true,
+   "replacements": 0,
+   "skippedCrossRun": 0,
+   "skippedLocked": 0
+  },
+  "error": null
+ },
+ {
+  "name": "docxReplaceText read error",
+  "verb": "docxReplaceText",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs",
+   "find": "absent",
+   "replace": "x"
+  },
+  "replies": [
+   {
+    "err": "Cannot read file: missing"
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "Cannot read file: missing"
+ },
+ {
+  "name": "docxSetParagraphText out of range",
+  "verb": "docxSetParagraphText",
+  "isolated": false,
+  "params": {
+   "path": "/p/docs/r.docx",
+   "basePath": "/p/docs",
+   "paragraphIndex": 9,
+   "text": "x"
+  },
+  "replies": [
+   {
+    "ok": "UEsDBAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAW0NvbnRlbnRfVHlwZXNdLnhtbDw/eG1sIHZlcnNpb249IjEuMCIgZW5jb2Rpbmc9IlVURi04IiBzdGFuZGFsb25lPSJ5ZXMiPz48VHlwZXMgeG1sbnM9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy9wYWNrYWdlLzIwMDYvY29udGVudC10eXBlcyI+PERlZmF1bHQgRXh0ZW5zaW9uPSJ4bWwiIENvbnRlbnRUeXBlPSJhcHBsaWNhdGlvbi94bWwiLz48T3ZlcnJpZGUgUGFydE5hbWU9Ii93b3JkL2RvY3VtZW50LnhtbCIgQ29udGVudFR5cGU9ImFwcGxpY2F0aW9uL3ZuZC5vcGVueG1sZm9ybWF0cy1vZmZpY2Vkb2N1bWVudC53b3JkcHJvY2Vzc2luZ21sLmRvY3VtZW50Lm1haW4reG1sIi8+PC9UeXBlcz5QSwMECgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAB3b3JkL1BLAwQKAAAAAAAKoHRd0OnW7S0BAAAtAQAAEQAAAHdvcmQvZG9jdW1lbnQueG1sPD94bWwgdmVyc2lvbj0iMS4wIiBlbmNvZGluZz0iVVRGLTgiIHN0YW5kYWxvbmU9InllcyI/Pjx3OmRvY3VtZW50IHhtbG5zOnc9Imh0dHA6Ly9zY2hlbWFzLm9wZW54bWxmb3JtYXRzLm9yZy93b3JkcHJvY2Vzc2luZ21sLzIwMDYvbWFpbiI+PHc6Ym9keT48dzpwPjx3OnI+PHc6dD5IZWxsbyBSb2FkbWFwPC93OnQ+PC93OnI+PC93OnA+PHc6cD48dzpyPjx3OnQgeG1sOnNwYWNlPSJwcmVzZXJ2ZSI+U2Vjb25kIDwvdzp0PjwvdzpyPjx3OnI+PHc6dD5saW5lPC93OnQ+PC93OnI+PC93OnA+PC93OmJvZHk+PC93OmRvY3VtZW50PlBLAQIUAAoAAAAAAAqgdF0CxKfsSwEAAEsBAAATAAAAAAAAAAAAAAAAAAAAAABbQ29udGVudF9UeXBlc10ueG1sUEsBAhQACgAAAAAACqB0XQAAAAAAAAAAAAAAAAUAAAAAAAAAAAAQAAAAfAEAAHdvcmQvUEsBAhQACgAAAAAACqB0XdDp1u0tAQAALQEAABEAAAAAAAAAAAAAAAAAnwEAAHdvcmQvZG9jdW1lbnQueG1sUEsFBgAAAAADAAMAswAAAPsCAAAAAA=="
+   }
+  ],
+  "calls": [
+   {
+    "op": "core.invoke",
+    "params": {
+     "cmd": "cmd_fs_read_file_base64",
+     "args": {
+      "path": "/p/docs/r.docx",
+      "basePath": "/p/docs"
+     }
+    }
+   }
+  ],
+  "result": null,
+  "error": "DOCX_PARAGRAPH_OOB: index 9, document has 2 paragraphs"
+ }
+]
