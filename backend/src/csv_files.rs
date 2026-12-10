@@ -5,19 +5,18 @@ use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::csv::{companion, is_layout, json_companion};
+use crate::csv::json_companion;
 use crate::root::{relative, root_relative, text, Root, R};
 
 #[derive(Debug, PartialEq, Copy, Clone)]
 pub enum Operation {
-    Create,
     Copy,
     Move,
     Delete,
     Trash,
 }
 serde_unit_enum!(Operation {
-    Create => "Create", Copy => "Copy", Move => "Move", Delete => "Delete", Trash => "Trash"
+    Copy => "Copy", Move => "Move", Delete => "Delete", Trash => "Trash"
 });
 
 struct Receipt {
@@ -25,26 +24,18 @@ struct Receipt {
     source: String,
     destination: Option<String>,
     csv_hash: String,
-    // The original receipt stored the digest of the base64 for SQLite.
-    // `#[serde(default)]` (`@default` below): also absent at the end of
-    // the sequence form.
-    layout_hash: Option<String>,
     json_layout_hash: Option<String>,
-    initial_layout: Option<String>,
 }
 serde_struct!(Receipt {
     operation: Operation => "operation",
     source: String => "source",
     destination: Option<String> => "destination",
     csv_hash: String => "csv_hash",
-    layout_hash: Option<String> => "layout_hash" @default,
     json_layout_hash: Option<String> => "json_layout_hash" @default,
-    initial_layout: Option<String> => "initial_layout",
 });
 
 #[derive(Clone, Copy)]
 enum Member {
-    LegacyLayout,
     JsonLayout,
     Csv,
 }
@@ -52,15 +43,10 @@ enum Member {
 impl Member {
     fn path(self, csv: &str) -> String {
         match self {
-            Self::LegacyLayout => companion(csv),
             Self::JsonLayout => json_companion(csv),
             Self::Csv => csv.to_owned(),
         }
     }
-}
-
-fn digest(data: &str) -> String {
-    format!("{:x}", Sha256::digest(data.as_bytes()))
 }
 
 fn storage(ctx: &Ctx) -> Value {
@@ -72,14 +58,6 @@ fn conflict() -> MethodError {
     MethodError::new(
         "The file changed during the spreadsheet operation. Both versions were preserved.",
     )
-}
-
-fn legacy_data(root: &Root, path: &str) -> Result<String, MethodError> {
-    root.call("readBinaryBase64", path, json!({}))?
-        .as_str()
-        .filter(|value| is_layout(value))
-        .map(str::to_owned)
-        .ok_or_else(|| MethodError::new("Unrecognized CSV layout"))
 }
 
 /// Stream through a Core-issued lease so formatted CSVs need no inline size limit.
@@ -128,25 +106,11 @@ fn stream_hash(
     Ok(hash)
 }
 
-fn fingerprint(ctx: &Ctx, root: &Root, path: &str, member: Member) -> Result<String, MethodError> {
-    match member {
-        Member::LegacyLayout => Ok(digest(&legacy_data(root, path)?)),
-        _ => stream_hash(ctx, root, path, None),
-    }
+fn fingerprint(ctx: &Ctx, root: &Root, path: &str) -> Result<String, MethodError> {
+    stream_hash(ctx, root, path, None)
 }
 
-fn copy(ctx: &Ctx, root: &Root, source: &str, target: &str, member: Member, expected: &str) -> R {
-    if matches!(member, Member::LegacyLayout) {
-        let data = legacy_data(root, source)?;
-        if digest(&data) != expected {
-            return Err(conflict());
-        }
-        return root.call(
-            "writeBinary",
-            target,
-            json!({ "dataBase64": data, "overwrite": false }),
-        );
-    }
+fn copy(ctx: &Ctx, root: &Root, source: &str, target: &str, expected: &str) -> R {
     let lease = root.call("leaseFile", target, json!({ "access": "write" }))?;
     let opened = ctx.op(
         "localFs.beginWrite",
@@ -170,7 +134,6 @@ fn copy(ctx: &Ctx, root: &Root, source: &str, target: &str, member: Member, expe
 
 fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
     let members = [
-        (Member::LegacyLayout, entry.layout_hash.as_deref()),
         (Member::JsonLayout, entry.json_layout_hash.as_deref()),
         (Member::Csv, Some(entry.csv_hash.as_str())),
     ];
@@ -181,14 +144,14 @@ fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
         let Some(expected) = expected else { continue };
         let source = member.path(&entry.source);
         let target = entry.destination.as_deref().map(|path| member.path(path));
-        let source_exists = entry.operation != Operation::Create && root.exists(&source)?;
-        if source_exists && fingerprint(ctx, root, &source, member)? != expected {
+        let source_exists = root.exists(&source)?;
+        if source_exists && fingerprint(ctx, root, &source)? != expected {
             return Err(conflict());
         }
         if let Some(destination) = &target {
             if root.exists(destination)? {
                 if (entry.operation == Operation::Move && source_exists)
-                    || fingerprint(ctx, root, destination, member)? != expected
+                    || fingerprint(ctx, root, destination)? != expected
                 {
                     return Err(conflict());
                 }
@@ -198,30 +161,15 @@ fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
         if !source_exists && matches!(entry.operation, Operation::Delete | Operation::Trash) {
             continue;
         }
-        if !source_exists && entry.operation != Operation::Create {
+        if !source_exists {
             return Err(conflict());
         }
         remaining.push((member, source, target, expected));
     }
 
     // The CSV is visible in the navigator. Publish layout members before it.
-    for (index, (member, source, target, expected)) in remaining.into_iter().enumerate() {
+    for (index, (_member, source, target, expected)) in remaining.into_iter().enumerate() {
         match entry.operation {
-            Operation::Create => {
-                let target = target.ok_or_else(conflict)?;
-                match member {
-                    Member::LegacyLayout => {
-                        let data = entry.initial_layout.as_deref().ok_or_else(conflict)?;
-                        root.call(
-                            "writeBinary",
-                            &target,
-                            json!({ "dataBase64": data, "overwrite": false }),
-                        )?;
-                    }
-                    Member::Csv => root.write_text(&target, "", false)?,
-                    Member::JsonLayout => return Err(conflict()),
-                }
-            }
             Operation::Delete => {
                 root.call("delete", &source, json!({}))?;
             }
@@ -247,7 +195,6 @@ fn finish(ctx: &Ctx, root: &Root, entry: &Receipt) -> R {
                     root,
                     &source,
                     &target.ok_or_else(conflict)?,
-                    member,
                     expected,
                 )?;
             }
@@ -268,7 +215,7 @@ pub fn recover(ctx: &Ctx, root: &Root) -> R {
 }
 
 pub fn check_no_layout(root: &Root, target: &str) -> Result<(), MethodError> {
-    if root.exists(&json_companion(target))? || root.exists(&companion(target))? {
+    if root.exists(&json_companion(target))? {
         return Err(MethodError::new("A layout with this name already exists."));
     }
     Ok(())
@@ -286,22 +233,6 @@ fn start(ctx: &Ctx, root: &Root, entry: Receipt) -> R {
         .map_err(|_| MethodError::new("Invalid spreadsheet operation"))?);
     ctx.op("storage.set", params)?;
     finish(ctx, root, &entry)
-}
-
-pub fn create(ctx: &Ctx, root: &Root, path: &str, layout: &str) -> R {
-    start(
-        ctx,
-        root,
-        Receipt {
-            operation: Operation::Create,
-            source: path.to_owned(),
-            destination: Some(path.to_owned()),
-            csv_hash: digest(""),
-            layout_hash: Some(digest(layout)),
-            json_layout_hash: None,
-            initial_layout: Some(layout.to_owned()),
-        },
-    )
 }
 
 pub fn recover_on_open(ctx: &Ctx, _: Value) -> R {
@@ -348,22 +279,19 @@ pub fn transfer(
         if destination.as_ref() == Some(&source) && op == Operation::Move {
             return Ok(true);
         }
-        let layout_hash = crate::csv::read_layout(&root, &source)?
-            .as_deref()
-            .map(digest);
         let layout = json_companion(&source);
         let json_layout_hash = if root.exists(&layout)? {
-            Some(fingerprint(ctx, &root, &layout, Member::JsonLayout)?)
+            Some(fingerprint(ctx, &root, &layout)?)
         } else {
             None
         };
-        if layout_hash.is_none() && json_layout_hash.is_none() {
+        if json_layout_hash.is_none() {
             if let Some(path) = &destination {
                 check_no_layout(&root, path)?;
             }
             return Ok(false);
         }
-        let csv_hash = fingerprint(ctx, &root, &source, Member::Csv)?;
+        let csv_hash = fingerprint(ctx, &root, &source)?;
         start(
             ctx,
             &root,
@@ -372,9 +300,7 @@ pub fn transfer(
                 source,
                 destination,
                 csv_hash,
-                layout_hash,
                 json_layout_hash,
-                initial_layout: None,
             },
         )?;
         Ok(true)
@@ -587,30 +513,6 @@ mod tests {
         assert!(state.files.contains_key("Budget.csv"));
         assert!(state.receipt.is_none());
     }
-
-    #[test]
-    fn recovers_a_receipt_written_before_json_layout_members() {
-        let state = disk();
-        let mut legacy = vec![0u8; 72];
-        legacy[..16].copy_from_slice(b"SQLite format 3\0");
-        legacy[68..72].copy_from_slice(&1380991820_i32.to_be_bytes());
-        let csv = state.borrow().files["Budget.csv"].clone();
-        let entry = json!({ "operation": "Move", "source": "Budget.csv", "destination": "Plan.csv",
-            "csv_hash": digest(std::str::from_utf8(&csv).unwrap()),
-            "layout_hash": digest(&STANDARD.encode(&legacy)), "initial_layout": null });
-        {
-            let state = &mut *state.borrow_mut();
-            state.files.remove("Budget.csv.layout.json");
-            state
-                .files
-                .insert("Plan.csv.layout.sqlite".into(), legacy.clone());
-            state.receipt = Some(json!(entry.to_string()));
-        }
-        recover_on_open(&ctx(), Value::Null).unwrap();
-        assert_eq!(state.borrow().files["Plan.csv.layout.sqlite"], legacy);
-        assert_eq!(state.borrow().files["Plan.csv"], csv);
-        assert!(state.borrow().receipt.is_none());
-    }
 }
 
 #[cfg(test)]
@@ -621,17 +523,9 @@ mod serde_shape_tests {
     /// (`serde_shape.rs`).
     #[test]
     fn receipts_keep_their_shape() {
-        let text = r#"{"operation":"Copy","source":"a.csv","destination":"b.csv","csv_hash":"h","layout_hash":"l","json_layout_hash":null,"initial_layout":"{}"}"#;
+        let text = r#"{"operation":"Copy","source":"a.csv","destination":"b.csv","csv_hash":"h","json_layout_hash":null}"#;
         let receipt: Receipt = serde_json::from_str(text).unwrap();
         assert_eq!(serde_json::to_string(&receipt).unwrap(), text);
-        let old: Receipt = serde_json::from_str(r#"{"operation":"Delete","source":"a.csv","destination":null,"csv_hash":"h","initial_layout":null}"#).unwrap();
-        assert_eq!((old.operation, old.layout_hash, old.json_layout_hash), (Operation::Delete, None, None));
-        // `#[serde(default)]` also covers the end of the sequence form: the
-        // first missing element reported is `initial_layout`, index 6.
-        assert_eq!(
-            serde_json::from_str::<Receipt>(r#"["Move","a","b","h"]"#).err().map(|e| e.to_string()),
-            Some("invalid length 6, expected struct Receipt with 7 elements at line 1 column 20".into())
-        );
         assert!(serde_json::from_str::<Receipt>(r#"{"operation":"move","source":"a","csv_hash":"h"}"#).is_err());
     }
 }

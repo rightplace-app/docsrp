@@ -37,12 +37,7 @@ pub fn create(ctx: &Ctx, mut input: Value) -> R {
         } else if kind == "CSV" {
             crate::csv_files::recover(ctx, &root)?;
             crate::csv_files::check_no_layout(&root, &path)?;
-            if let Some(layout) = input.get("layout").and_then(Value::as_str) {
-                if !crate::csv::is_layout(layout) { return Err(MethodError::invalid("Invalid layout database")); }
-                crate::csv_files::create(ctx, &root, &path, layout)?;
-            } else {
-                root.write_text(&path, "", false)?;
-            }
+            root.write_text(&path, "", false)?;
         } else {
             root.write_text(&path, "", false)?;
         }

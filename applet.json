@@ -1344,10 +1344,6 @@
               "CSV",
               "Canvas"
             ]
-          },
-          "layout": {
-            "type": "string",
-            "description": "Initial SQLite layout database for a CSV, encoded as base64."
           }
         },
         "required": [

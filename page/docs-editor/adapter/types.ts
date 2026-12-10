@@ -118,7 +118,7 @@ export interface DocsDataSource {
   fetchRemoteToTemp(args: { url: string }): Promise<string>;
   /** OOM-safe binary write — bytes as a single base64 string, not a per-byte array. */
   writeBase64(args: { path: string; basePath: string; base64: string }): Promise<void>;
-  createDocument(args: { path: string; basePath: string; kind: string; layout?: string }): Promise<void>;
+  createDocument(args: { path: string; basePath: string; kind: string }): Promise<void>;
   createFile(args: { path: string; basePath: string }): Promise<void>;
   createFolder(args: { path: string; basePath: string }): Promise<void>;
   trash(args: { path: string; basePath: string }): Promise<void>;

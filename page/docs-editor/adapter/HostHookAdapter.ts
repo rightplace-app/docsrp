@@ -127,7 +127,7 @@ export class HostHookAdapter implements DocsDataSource {
   writeBase64(args: { path: string; basePath: string; base64: string }) {
     return this.invoke<void>("@rightplace/docs.writeBase64", args);
   }
-  createDocument(args: { path: string; basePath: string; kind: string; layout?: string }) {
+  createDocument(args: { path: string; basePath: string; kind: string }) {
     return this.invoke<void>("@rightplace/docs.createDocument", args);
   }
   createFile(args: { path: string; basePath: string }) {
