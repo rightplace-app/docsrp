@@ -3738,6 +3738,11 @@ export default function DocsEditorPanel({
         selected={selectedFile}
         multiSelect
         appearance="sidebar"
+        // Nested rows step in by 10px (owner 2026-12-10: the default 16px read as too much padding).
+        indentSize={10}
+        // A collapsed folder shows its contents beside it on hover, as the RightPlace sidebar does.
+        folderFlyout
+        onLoadChildren={loadChildren}
         onSelect={handleFileSelect}
         expanded={expandedFolders}
         onExpand={handleExpandedChange}

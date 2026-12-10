@@ -1,3 +1,8 @@
+/* The app reserves a scrollbar gutter on scroll areas; in the file tree it left a blank strip on the right. */
+.comp-docs-nav .comp-file-navigator__panel-tree {
+  scrollbar-gutter: auto;
+}
+
 /* "+" on a folder row of the Docs tree: shown on hover or keyboard focus, as in the sidebar. */
 .comp-docs-nav__add {
   display: inline-flex;
@@ -7,6 +12,9 @@
   width: 22px;
   height: 22px;
   margin-block: -2px;
+  /* The 12px icon sits in the same column as the section chevrons and the sync dots: the row ends 6px in,
+     and their centres are 12px from its edge; a 22px button needs to reach 5px into that inset. */
+  margin-inline-end: -5px;
   border-radius: 4px;
   color: inherit;
   opacity: 0;
