@@ -30,7 +30,7 @@ pub fn excel(ctx: &Ctx, command: &str, params: Value) -> R {
     run_excel(ctx, command, params)
 }
 
-/// The `ctx.sdk.excel` op row for each former `docs-excel` command.
+/// The `ctx.sdk.excel` op row for each former worker command.
 fn excel_op(command: &str) -> &'static str {
     match command {
         "cmd_excel_workbook_info" => "excel.workbookInfo",
@@ -40,9 +40,8 @@ fn excel_op(command: &str) -> &'static str {
 }
 
 /// Run one Excel read on a lease of `inputPath` through Core's Excel engine
-/// (`ctx.sdk.excel`, native-engine-move plan section 2). The same engine code
-/// the `docs-excel` worker ran; Core stages a private copy of the leased file
-/// as it did for the worker.
+/// (`ctx.sdk.excel`, native-engine-move plan section 2). Core stages a
+/// private copy of the leased file.
 fn run_excel(ctx: &Ctx, command: &str, params: Value) -> R {
     let rel = params
         .get("inputPath")
@@ -60,52 +59,7 @@ fn run_excel(ctx: &Ctx, command: &str, params: Value) -> R {
             request[key] = value.clone();
         }
     }
-    match ctx.op(excel_op(command), request) {
-        Ok(value) => Ok(value),
-        // A Core released before `ctx.sdk.excel`: the same engine code in the
-        // Applet's own `docs-excel` worker.
-        Err(error) if error.code == "unsupported" => worker(ctx, command, params),
-        Err(error) => Err(prefixed(&error.message)),
-    }
-}
-
-/// Run one command of the `docs-excel` read-only `sheet-engine` worker on a
-/// leased snapshot of `inputPath` (Excel reads and Docs CSV sheets).
-/// Kept for a Core without `ctx.sdk.excel`: `run_excel` falls back to it when
-/// Core answers `unsupported` for the `excel.*` op row.
-pub fn worker(ctx: &Ctx, command: &str, mut params: Value) -> R {
-    let rel = params
-        .get("inputPath")
-        .and_then(Value::as_str)
-        .filter(|s| !s.is_empty())
-        .and_then(|input| params.get("basePath").and_then(Value::as_str).filter(|s| !s.is_empty()).map(|base| (base.to_owned(), input.to_owned())))
-        .ok_or_else(|| MethodError::new("parse_error: inputPath and basePath are required"))
-        .and_then(|(base, input)| crate::root::root_relative(&base, &input).map_err(|e| prefixed(&e.message)))?;
-    let root = Root::open(ctx)?;
-    let lease = root.call("leaseFile", &rel, json!({ "access": "read" })).map_err(|e| prefixed(&e.message))?;
-    let lease_id = lease["leaseId"].as_str().ok_or_else(|| MethodError::new("parse_error: workbook lease is unavailable"))?.to_owned();
-    let resource_id = ctx.resource_id.clone().ok_or_else(|| MethodError::invalid("no Resource is selected"))?;
-    let binding = bind(ctx)?;
-    if let Value::Object(map) = &mut params {
-        map.remove("inputPath");
-        map.remove("basePath");
-        map.remove("resourceId");
-        map.insert("inputLeaseId".into(), json!(lease_id));
-    }
-    let mut receipt = ctx
-        .op(
-            "nativeJobs.start",
-            json!({ "bindingRef": binding, "resourceId": resource_id, "workerId": "docs-excel", "operationId": rp_applet_guest::uuid_v4(), "payload": { "command": command, "args": params } }),
-        )
-        .map_err(|e| prefixed(&e.message))?;
-    // Core answers when the job ends (`waitMs`), so nothing polls on a timer.
-    while receipt["state"] == "running" {
-        receipt = ctx.op("nativeJobs.status", json!({ "bindingRef": binding, "jobId": receipt["jobId"], "waitMs": 1000 })).map_err(|e| prefixed(&e.message))?;
-    }
-    if receipt["state"] != "succeeded" {
-        return Err(prefixed(receipt["error"]["message"].as_str().unwrap_or("worker failed")));
-    }
-    Ok(receipt.get("result").cloned().unwrap_or(Value::Null))
+    ctx.op(excel_op(command), request).map_err(|error| prefixed(&error.message))
 }
 
 struct DocFile {

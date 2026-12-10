@@ -4,4 +4,3 @@
 dist/
 backend/target/
 node_modules/
-native/sheet-engine/target/

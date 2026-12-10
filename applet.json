@@ -3871,20 +3871,5 @@
         }
       ]
     }
-  ],
-  "nativeWorkers": [
-    {
-      "id": "docs-excel",
-      "entryByTarget": {
-        "darwin-arm64": "native/sheet-engine/darwin-arm64",
-        "darwin-x64": "native/sheet-engine/darwin-x64",
-        "win32-x64": "native/sheet-engine/win32-x64.exe",
-        "linux-x64": "native/sheet-engine/linux-x64",
-        "linux-arm64": "native/sheet-engine/linux-arm64"
-      },
-      "protocolVersion": 1,
-      "maxDurationMs": 120000,
-      "readonlyFile": true
-    }
   ]
 }

@@ -127,33 +127,6 @@ fn excel_reads_use_the_core_excel_engine() {
     assert_eq!(read::excel(&ctx(), "cmd_excel_get_range", bad).unwrap_err().message, "parse_error: sheet 9 out of range");
 }
 
-/// A Core without `ctx.sdk.excel` answers `unsupported`; Docs then runs the
-/// same read on its own `docs-excel` worker, as before.
-#[test]
-fn excel_reads_fall_back_to_the_docs_worker_on_an_older_core() {
-    let seen = Rc::new(RefCell::new(Vec::<String>::new()));
-    let log = seen.clone();
-    set_realm(rp_applet_guest::Realm::Shared);
-    set_op_handler(crate::shared::via_commands("/p/docs", move |op, args| {
-        log.borrow_mut().push(op.to_owned());
-        match op {
-            "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "G1" })),
-            "localFs.resourceRoot.leaseFile" => Ok(json!({ "leaseId": "L1" })),
-            "excel.workbookInfo" => Err(("unsupported".into(), "operation excel.workbookInfo is not available to portable methods".into())),
-            "session.bindCurrent" => Ok(json!({ "bindingRef": "B1" })),
-            "nativeJobs.start" => {
-                assert_eq!(args["workerId"], "docs-excel");
-                assert_eq!(args["payload"]["command"], "cmd_excel_workbook_info");
-                Ok(json!({ "state": "succeeded", "jobId": "J1", "result": { "ok": true, "format": "xlsx", "sheets": [] } }))
-            }
-            other => panic!("unexpected operation {other}"),
-        }
-    }));
-    let info = read::excel(&ctx(), "cmd_excel_workbook_info", json!({ "inputPath": "/p/docs/Book.xlsx", "basePath": "/p/docs" })).unwrap();
-    assert_eq!(info["format"], "xlsx");
-    assert!(seen.borrow().contains(&"nativeJobs.start".to_owned()));
-}
-
 #[test]
 fn large_text_is_cut_at_character_boundaries() {
     let text = "가나다".repeat(5) + "abc";

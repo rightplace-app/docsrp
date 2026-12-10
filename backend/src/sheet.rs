@@ -3,15 +3,15 @@
 //! 2026-11-25, one backend for every size; design
 //! docs/superpowers/specs/2026-11-25-docs-large-csv-mode-design.md).
 //!
-//! - Reads: the `docs-excel` read-only worker opens the real file through
-//!   `rootKind: "project"` (no per-job copy) and keeps its row index; a
-//!   window parses only its rows (`csv_window.rs` in sheet-engine).
+//! - Reads: Core's CSV engine (`ctx.sdk.csv`, the `csv.*` rows) reads the
+//!   real file on a read lease (no per-call copy) and keeps its row index;
+//!   a window parses only its rows.
 //! - Edits: written to a per-device journal in the Applet KV (`storage.*`,
 //!   `appcache.db`, never synced) before they are acknowledged, then
-//!   mirrored to the worker's overlay. The CSV is not touched.
+//!   mirrored to the engine's overlay. The CSV is not touched.
 //! - Save (`cmd_sheet_flush`, the adapter's 1.5 s flush): Core's streamed
 //!   write (sibling temporary file, fsync, rename) of the patched file the
-//!   worker produces in packets, split to fit the file stream. Edited rows
+//!   engine produces in packets, split to fit the file stream. Edited rows
 //!   are re-encoded, and every other row keeps its bytes.
 //! - Recovery: a journal whose base stamp no longer matches the file is
 //!   cleared when every journal cell already equals the file (a save that
@@ -62,7 +62,7 @@ fn coded(message: &str) -> MethodError {
 
 /// What a CSV sheet supports (the copied UI gates on these). Formatting
 /// (styles, column widths, views) is on when the file has a layout
-/// (`<name>.csv.layout.json`, or an old `.csv.layout.sqlite` read-only).
+/// (`<name>.csv.layout.json`).
 fn capabilities(formatting: bool) -> Value {
     json!({ "formulas": true, "cellStyles": formatting, "undo": true, "redo": true, "views": formatting, "multiSheet": false, "formatting": formatting })
 }
@@ -160,8 +160,6 @@ fn ui_views(layout: &Value) -> Value {
 enum LayoutSource {
     /// `<name>.csv.layout.json` with the SHA-256 of the text read.
     Json(String),
-    /// An old `.csv.layout.sqlite`, imported read-only (no JSON yet).
-    Sqlite,
     /// Turned on now; no file yet.
     New,
 }
@@ -177,9 +175,9 @@ struct CsvSheet<'a> {
     /// Absolute path and Docs root (Core streamed write).
     path: String,
     base: String,
-    /// Project-relative path (the read-only worker's `rootKind: "project"`).
-    input: String,
     title: String,
+    /// The read lease on the file for `csv.*`, taken once per invocation.
+    lease: std::cell::RefCell<Option<String>>,
 }
 
 #[derive(Clone, Default)]
@@ -308,21 +306,6 @@ impl Journal {
     }
 }
 
-/// `true` when `relative` is inside the project, as Spreadsheet search's
-/// `project_relative` (spreadsheet/methods-rs/src/search.rs) decides.
-fn project_relative(value: &str, project_root: &str) -> Result<String, MethodError> {
-    let root = project_root.trim_end_matches(['/', '\\']);
-    let relative = value
-        .strip_prefix(root)
-        .filter(|rest| !root.is_empty() && (rest.is_empty() || rest.starts_with(['/', '\\'])))
-        .map(|rest| rest.trim_start_matches(['/', '\\']).replace('\\', "/"))
-        .ok_or_else(|| coded("outside_project: This Docs folder is outside its project. Move it into the project folder to edit sheets."))?;
-    if relative.split('/').any(|part| part == "..") || relative.is_empty() {
-        return Err(coded("outside_project: This Docs folder is outside its project. Move it into the project folder to edit sheets."));
-    }
-    Ok(relative)
-}
-
 impl<'a> CsvSheet<'a> {
     fn new(ctx: &'a Ctx, params: &Value) -> Result<Self, MethodError> {
         let base = text(params, "basePath")?;
@@ -333,13 +316,9 @@ impl<'a> CsvSheet<'a> {
         }
         let resource = ctx.resource_id.as_deref().ok_or_else(|| MethodError::new("Missing Docs resource"))?.to_owned();
         let binding = bind(ctx)?;
-        let row = ctx.op("resources.get", json!({ "id": resource, "bindingRef": binding }))?;
-        let project_id = row["projectId"].as_str().ok_or_else(|| MethodError::new("Docs resource has no project"))?.to_owned();
-        let project_root = crate::shared::project_folder(ctx, &project_id).unwrap_or_default();
-        let input = project_relative(&path, &project_root)?;
         let title = params.get("title").and_then(Value::as_str).map(str::to_owned)
             .unwrap_or_else(|| rel.rsplit('/').next().unwrap_or("Sheet 1").trim_end_matches(".csv").to_owned());
-        Ok(Self { ctx, root: Root::open(ctx)?, binding, resource, rel, path, base, input, title })
+        Ok(Self { ctx, root: Root::open(ctx)?, binding, resource, rel, path, base, title, lease: Default::default() })
     }
 
     // ── File and worker ─────────────────────────────────────────────────
@@ -365,26 +344,34 @@ impl<'a> CsvSheet<'a> {
         Ok(Some(format!("{}|{layout_stamp}", Self::metadata_stamp(&stat))))
     }
 
+    /// One `ctx.sdk.csv` call on this file. `command` keeps the engine's
+    /// command name (`docs_csv_<verb>`), mapped to its row here.
     fn worker_raw(&self, command: &str, mut args: Value) -> R {
-        args["inputPath"] = json!(self.input);
-        self.worker_raw_path(command, args)
+        let row = match command {
+            "docs_csv_rows" => "csv.rows",
+            "docs_csv_view_rows" => "csv.viewRows",
+            "docs_csv_get_cells" => "csv.getCells",
+            "docs_csv_load_journal" => "csv.loadJournal",
+            "docs_csv_set" => "csv.set",
+            "docs_csv_check_journal" => "csv.checkJournal",
+            "docs_csv_save_chunk" => "csv.saveChunk",
+            "docs_csv_structure_chunk" => "csv.structureChunk",
+            "docs_csv_export_chunk" => "csv.exportChunk",
+            "docs_csv_export" => "csv.export",
+            other => return Err(MethodError::new(format!("unknown CSV command {other}"))),
+        };
+        args["leaseId"] = json!(self.lease_id()?);
+        Ok(self.ctx.op(row, args)?)
     }
 
-    /// A worker job on the file `args.inputPath` names (project-relative).
-    fn worker_raw_path(&self, command: &str, mut args: Value) -> R {
-        args["rootKind"] = json!("project");
-        let mut receipt = self.ctx.op(
-            "nativeJobs.start",
-            json!({ "bindingRef": self.binding, "resourceId": self.resource, "workerId": "docs-excel",
-                    "operationId": rp_applet_guest::uuid_v4(), "payload": { "command": command, "args": args } }),
-        )?;
-        while receipt["state"] == "running" {
-            receipt = self.ctx.op("nativeJobs.status", json!({ "bindingRef": self.binding, "jobId": receipt["jobId"], "waitMs": 1000 }))?;
+    fn lease_id(&self) -> Result<String, MethodError> {
+        if let Some(id) = self.lease.borrow().as_ref() {
+            return Ok(id.clone());
         }
-        if receipt["state"] != "succeeded" {
-            return Err(MethodError::new(receipt["error"]["message"].as_str().unwrap_or("sheet operation did not succeed")));
-        }
-        Ok(receipt.get("result").cloned().unwrap_or(Value::Null))
+        let lease = self.root.call("leaseFile", &self.rel, json!({ "access": "read" }))?;
+        let id = lease["leaseId"].as_str().ok_or_else(|| MethodError::new("parse_error: CSV file lease is unavailable"))?.to_owned();
+        *self.lease.borrow_mut() = Some(id.clone());
+        Ok(id)
     }
 
     /// A worker command that needs the overlay of `journal` (`None` = no
@@ -754,7 +741,6 @@ impl<'a> CsvSheet<'a> {
                 return Err(coded("layout_invalid: Unsaved formatting could not be read."));
             }
             let source = match pending["base"].as_str() {
-                Some("sqlite") => LayoutSource::Sqlite,
                 Some("new") | None => LayoutSource::New,
                 Some(sha) => LayoutSource::Json(sha.to_owned()),
             };
@@ -766,14 +752,6 @@ impl<'a> CsvSheet<'a> {
             let layout: Value = serde_json::from_str(&text).map_err(|_| coded("layout_invalid: The sheet's layout file could not be read."))?;
             return Ok(Some((layout, LayoutSource::Json(sha256_hex(&text)))));
         }
-        let sqlite_rel = crate::csv::companion(&self.rel);
-        if self.root.exists(&sqlite_rel)? {
-            let mut args = json!({});
-            args["inputPath"] = json!(format!("{}.layout.sqlite", self.input));
-            args["rootKind"] = json!("project");
-            let layout = self.worker_raw_path("docs_csv_layout_import", args)?;
-            return Ok(Some((layout, LayoutSource::Sqlite)));
-        }
         Ok(None)
     }
 
@@ -781,7 +759,6 @@ impl<'a> CsvSheet<'a> {
     fn publish_layout(&self, mut journal: Journal, layout: &Value, source: &LayoutSource) -> R {
         let base = match source {
             LayoutSource::Json(sha) => sha.as_str(),
-            LayoutSource::Sqlite => "sqlite",
             LayoutSource::New => "new",
         };
         let id = rp_applet_guest::uuid_v4();
@@ -1803,7 +1780,7 @@ mod tests {
         set_op_handler_with_details(move |name, params| {
             let mut w = w.borrow_mut();
             let label = match name {
-                "nativeJobs.start" => format!("job:{}", params["payload"]["command"].as_str().unwrap_or("")),
+                csv if csv_command(csv).is_some() => format!("job:{}", csv_command(csv).unwrap()),
                 other => other.to_owned(),
             };
             w.ops.push(label);
@@ -1883,6 +1860,9 @@ mod tests {
                 }
                 "localFs.resourceRoot.leaseFile" => {
                     assert_eq!(path, "Budget.csv");
+                    if params["access"] == "read" {
+                        return Ok(json!({ "leaseId": "read-lease" }));
+                    }
                     assert_eq!(params["access"], "write");
                     Ok(json!({ "leaseId": "lease" }))
                 }
@@ -1908,11 +1888,11 @@ mod tests {
                     }
                     Ok(json!(null))
                 }
-                "nativeJobs.start" => {
-                    let command = params["payload"]["command"].as_str().unwrap();
-                    let args = &params["payload"]["args"];
-                    assert_eq!(args["rootKind"], "project");
-                    assert!(args["inputPath"].as_str().unwrap().starts_with("rightplace/docs/r1/Budget.csv"));
+                csv if csv_command(csv).is_some() => {
+                    let command = csv_command(csv).unwrap();
+                    let args = &params;
+                    assert_eq!(args["leaseId"], "read-lease");
+                    assert!(args.get("inputPath").is_none() && args.get("rootKind").is_none());
                     let wanted = args["journalVersion"].as_str().unwrap_or("").to_owned();
                     let result = match command {
                         "docs_csv_load_journal" => {
@@ -1930,10 +1910,6 @@ mod tests {
                                 w.worker_cells.insert((item[0].as_u64().unwrap(), item[1].as_u64().unwrap()), item[2].as_str().unwrap().into());
                             }
                             json!({ "ok": true })
-                        }
-                        "docs_csv_layout_import" => {
-                            assert_eq!(args["inputPath"], "rightplace/docs/r1/Budget.csv.layout.sqlite");
-                            json!({ "version": 1, "colWidths": { "1": 140 }, "rowHeights": {}, "cellStyles": { "0:2": { "bold": true } }, "views": [], "columns": [] })
                         }
                         "docs_csv_structure_chunk" => {
                             let text = w.structure_result.as_deref().expect("planned CSV rewrite");
@@ -1962,12 +1938,29 @@ mod tests {
                         "docs_csv_save_chunk" => json!({ "text": "1,2\n", "next": 8, "done": true, "sha256": "shaBig" }),
                         other => panic!("unexpected worker command {other}"),
                     };
-                    Ok(json!({ "state": "succeeded", "result": result }))
+                    Ok(result)
                 }
                 other => Err(("unsupported".into(), other.to_owned(), None)),
             }
         });
         world
+    }
+
+    /// The engine command name the fake answers for a `csv.*` row.
+    fn csv_command(row: &str) -> Option<&'static str> {
+        Some(match row {
+            "csv.rows" => "docs_csv_rows",
+            "csv.viewRows" => "docs_csv_view_rows",
+            "csv.getCells" => "docs_csv_get_cells",
+            "csv.loadJournal" => "docs_csv_load_journal",
+            "csv.set" => "docs_csv_set",
+            "csv.checkJournal" => "docs_csv_check_journal",
+            "csv.saveChunk" => "docs_csv_save_chunk",
+            "csv.structureChunk" => "docs_csv_structure_chunk",
+            "csv.exportChunk" => "docs_csv_export_chunk",
+            "csv.export" => "docs_csv_export",
+            _ => return None,
+        })
     }
 
     fn call(command: &str, args: Value) -> R {
@@ -2358,11 +2351,8 @@ mod tests {
     }
 
     #[test]
-    fn outside_the_project_and_unavailable_features_are_refused() {
-        let w = world(&["10:1"]);
-        w.borrow_mut().project = "/other".into();
-        assert!(call("cmd_sheet_get_rows", json!({ "from": 0 })).unwrap_err().message.starts_with("outside_project"));
-        w.borrow_mut().project = "/p".into();
+    fn unavailable_features_are_refused() {
+        let _w = world(&["10:1"]);
         assert_eq!(call("cmd_sheet_undo", json!({})).unwrap()["result"], false);
         assert_eq!(call("cmd_sheet_get_capabilities", json!({})).unwrap()["result"]["cellStyles"], false);
     }
@@ -2466,22 +2456,6 @@ mod tests {
         assert_eq!(w.borrow().kv["csvj:Budget.csv"], before);
         let actual = call("cmd_sheet_get_grid", json!({})).unwrap();
         assert_eq!(actual["result"]["cellStyles"]["0:1"], json!({ "bold": true }));
-    }
-
-    #[test]
-    fn an_old_sqlite_layout_shows_formatting_on_and_is_imported_without_changing_it() {
-        let w = world(&["10:1"]);
-        w.borrow_mut().files.insert("Budget.csv.layout.sqlite".into(), "binary".into());
-        let init = call("cmd_sheet_init", json!({})).unwrap()["result"].clone();
-        assert_eq!(init["formatting"], true);
-        assert_eq!(init["grid"]["cellStyles"]["0:2"]["bold"], true);
-        assert_eq!(init["grid"]["colWidths"][1], 140);
-        assert!(!w.borrow().files.contains_key("Budget.csv.layout.json"), "opening writes nothing");
-        call("cmd_sheet_set_col_width", json!({ "col": 0, "width": 99 })).unwrap();
-        call("cmd_sheet_flush", json!({})).unwrap();
-        let saved: Value = serde_json::from_str(&w.borrow().files["Budget.csv.layout.json"]).unwrap();
-        assert_eq!((saved["colWidths"]["0"].clone(), saved["colWidths"]["1"].clone()), (json!(99), json!(140)));
-        assert_eq!(w.borrow().files["Budget.csv.layout.sqlite"], "binary", "the old file is untouched");
     }
 
     #[test]
