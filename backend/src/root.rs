@@ -3,7 +3,7 @@
 //! absolute `path` / `basePath` the view sends are only turned into
 //! root-relative paths (the isolated `rootRelative` of `fs-ops.ts`).
 
-use rp_applet_guest::{Ctx, MethodError};
+use rp_applet_guest::{Ctx, MethodError, OpError};
 use serde_json::{json, Value};
 
 pub type R = Result<Value, MethodError>;
@@ -31,9 +31,20 @@ pub struct Root<'a> {
     grant: String,
 }
 
+/// An operation's error as the method's, keeping Core's sync refusal code
+/// (`resource_sync_join_pending` while a joined folder is still arriving).
+/// The guest's own conversion reports such a refusal as `failed`, and the
+/// page needs the code to show "Syncing" instead of an error.
+pub fn op_error(error: OpError) -> MethodError {
+    match error.owner_code() {
+        Some(code) if code.starts_with("resource_sync_") => MethodError::coded(code.to_owned(), error.message),
+        _ => error.into(),
+    }
+}
+
 impl<'a> Root<'a> {
     pub fn open(ctx: &'a Ctx) -> Result<Self, MethodError> {
-        let opened = ctx.op("localFs.openResourceRoot", json!({ "profileId": PROFILE_ID }))?;
+        let opened = ctx.op("localFs.openResourceRoot", json!({ "profileId": PROFILE_ID })).map_err(op_error)?;
         let grant = opened["rootGrantId"].as_str().ok_or_else(|| MethodError::new("docs root is unavailable"))?.to_owned();
         Ok(Self { ctx, grant })
     }
@@ -45,7 +56,7 @@ impl<'a> Root<'a> {
                 params[key] = value;
             }
         }
-        Ok(self.ctx.op(&format!("localFs.resourceRoot.{operation}"), params)?)
+        self.ctx.op(&format!("localFs.resourceRoot.{operation}"), params).map_err(op_error)
     }
 
     /// Root metadata, with an absent entry distinguished from a failed operation.
@@ -53,7 +64,7 @@ impl<'a> Root<'a> {
         match self.ctx.op("localFs.resourceRoot.stat", json!({ "rootGrantId": self.grant, "path": path })) {
             Ok(stat) => Ok(Some(stat)),
             Err(error) if error.owner_code() == Some("not_found") => Ok(None),
-            Err(error) => Err(error.into()),
+            Err(error) => Err(op_error(error)),
         }
     }
 

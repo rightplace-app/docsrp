@@ -12,6 +12,7 @@
 
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { methodErrorText } from "./lib/method-error.js";
+import { isJoinPending } from "./docs-editor/lib/docs-sync.js";
 import { DEFAULT_INDEX_HTML } from "./lib/default-index-html.js";
 
 interface InitResourceHook {
@@ -76,6 +77,8 @@ export async function registerLifecycle(ctx: AppletCtx): Promise<void> {
       // guarded), so a user-deleted index.html stays deleted.
       await seedIndexHtml(ctx);
     } catch (err) {
+      // A synced folder still arriving is not a failure: the page shows "Syncing" and opens it later.
+      if (isJoinPending(err)) return;
       console.error("[docs] mount-time bootstrap failed:", err);
       // The page in this same frame shows it (DocsPage).
       window.dispatchEvent(new CustomEvent("docs:bootstrap-error", {

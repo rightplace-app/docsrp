@@ -135,3 +135,29 @@ fn large_text_is_cut_at_character_boundaries() {
     assert_eq!(pieces.concat(), text);
     assert!(crate::root::text_pieces("", 4).is_empty());
 }
+
+/// A joined synced folder that is still arriving: Core's owner code reaches the page (not `failed`),
+/// so Docs shows "Syncing" and opens by itself once the folder is attached.
+#[test]
+fn init_keeps_the_sync_join_pending_code() {
+    use rp_applet_guest::testing::set_op_handler_with_details;
+    set_realm(rp_applet_guest::Realm::Shared);
+    set_op_handler_with_details(|op, _| match op {
+        "lock.acquire" | "lock.release" => Ok(json!({ "lockRef": "L1" })),
+        "localFs.openResourceRoot" => Err((
+            "failed".into(),
+            "synced folder is waiting for this device".into(),
+            Some(json!({ "kind": "native-capability", "code": "resource_sync_join_pending" })),
+        )),
+        other => panic!("unexpected operation {other}"),
+    });
+    let error = files::init_resource(&ctx(), json!({ "resourceId": "R1" })).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("resource_sync_join_pending"));
+    // Any other owner failure keeps the guest's own conversion.
+    set_op_handler_with_details(|op, _| match op {
+        "lock.acquire" | "lock.release" => Ok(json!({ "lockRef": "L1" })),
+        _ => Err(("failed".into(), "boom".into(), Some(json!({ "kind": "native-capability", "code": "internal_error" })))),
+    });
+    let error = files::init_resource(&ctx(), json!({ "resourceId": "R1" })).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("failed"));
+}

@@ -7,6 +7,7 @@ import { useState, useEffect, useCallback, useMemo, useRef } from "react";
 import type { AppletCtx, AppletStateApi } from "@rightplace/applet-sdk/v2";
 import { useRefreshAppletDataOnToolCompleted } from "@rightplace/applet-sdk/v2";
 import { Button } from "@rightplace/ui";
+import { Loader2 } from "lucide-react";
 
 import { methodErrorText } from "../lib/method-error";
 import { DocsErrorDetails } from "../components/DocsErrorDetails";
@@ -321,6 +322,25 @@ export default function DocsPage({ ctx, state }: Props) {
   }
 
   const requiresInitialization = Boolean(initResource && resourceId && folderPath);
+  // The folder is still arriving from another device: a calm wait, not an error. The effect above
+  // retries after each sync change and opens the editor by itself once the folder is attached.
+  if (requiresInitialization && initializedResourceId !== resourceId && joinPending) {
+    return (
+      <div
+        className="page-resource-docs page-resource-docs--syncing h-full bg-background flex items-center justify-center"
+        role="status"
+        aria-live="polite"
+      >
+        <div className="page-resource-docs__syncing flex flex-col items-center gap-3 px-6 text-center">
+          <Loader2 className="page-resource-docs__syncing-icon animate-spin opacity-70" size={20} aria-hidden="true" />
+          <p className="page-resource-docs__syncing-title font-medium">Syncing this Docs...</p>
+          <p className="page-resource-docs__syncing-detail opacity-70">
+            Its files are still arriving on this device. It opens by itself when they are ready.
+          </p>
+        </div>
+      </div>
+    );
+  }
   if (requiresInitialization && initializedResourceId !== resourceId) {
     return (
       <div className="page-resource-docs page-resource-docs--initializing h-full bg-background flex items-center justify-center">
