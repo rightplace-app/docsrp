@@ -8,7 +8,8 @@
 // sections 6 and 9.
 
 import type { DocsDataSource } from "../adapter/types.js";
-import { downloadCsvBlob, saveCsvExport, type CsvExportPacket } from "./csv-export.js";
+import { downloadCsvBlob, type CsvExportPacket } from "./csv-export.js";
+import { pathBasename } from "../lib/path-utils.js";
 
 type Hook = (params: Record<string, unknown>) => Promise<unknown>;
 
@@ -18,6 +19,7 @@ const RENAMED: Record<string, string> = {
   importCsvText: "cmd_sheet_import_csv",
   exportCsvText: "cmd_sheet_export_csv",
   exportCsvChunk: "cmd_sheet_export_csv_chunk",
+  saveExportAs: "cmd_sheet_save_export_as",
 };
 const SHEET_VERBS = new Set([
   "open", "init", "getCapabilities", "listSheets", "createSheet", "renameSheet", "deleteSheet", "getGrid",
@@ -150,7 +152,7 @@ export interface SheetMethodsOptions {
 }
 
 export function createSheetMethods(options: SheetMethodsOptions): Record<string, Hook> {
-  const { adapter, filePath, folderPath, manifestId, key, title, real, onSaved, onConflict, onFormatting, onReadFailed } = options;
+  const { adapter, filePath, folderPath, key, title, real, onSaved, onConflict, onFormatting, onReadFailed } = options;
 
   const run = (verb: string, params: Record<string, unknown>) => {
     if (WRITE_VERBS.has(verb)) editedThisRun.add(followed.get(key)?.key ?? key);
@@ -231,9 +233,17 @@ export function createSheetMethods(options: SheetMethodsOptions): Record<string,
       return run("importCsvText", { sheetId: params.sheetId, csvText: file.content, hasHeader: params.hasHeader === true });
     },
     exportCsv: async (params) => {
+      // One backend call shows the system Save dialog and writes the export there, packet by
+      // packet: the whole text never crosses a method boundary (a large CSV exceeded the
+      // payload limit of `saveTextAs`, the page's former browser-mode path). Without a path
+      // (the page asks first with none) the dialog suggests this file's name; `null` when the
+      // user cancels.
       const path = typeof params.filePath === "string" ? params.filePath : "";
-      if (!path) pathRequired("choose where to save");
-      return enqueue(() => saveCsvExport(manifestId, path, readExport(params.sheetId)));
+      return enqueue(async () => {
+        const reply = await invoke("saveExportAs", { sheetId: params.sheetId, defaultFileName: pathBasename(path || filePath) });
+        const saved = reply.result as { path?: string } | null;
+        return saved?.path ? { savedTo: saved.path } : null;
+      });
     },
     exportCsvBlob: (params) => enqueue(() => downloadCsvBlob(readExport(params.sheetId))),
   };

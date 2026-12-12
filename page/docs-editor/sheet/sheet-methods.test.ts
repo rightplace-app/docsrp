@@ -5,7 +5,7 @@ import type { DocsDataSource } from "../adapter/types";
 const invoke = vi.hoisted(() => vi.fn());
 vi.mock("@rightplace/applet-host-compat/host-invoke", () => ({ hostInvoke: invoke }));
 
-function setup(changeRevision = false) {
+function setup(changeRevision = false, saveAsAnswer: { path: string; name: string } | null = { path: "/Users/me/Desktop/out.csv", name: "out.csv" }) {
   const calls: { command: string; args: Record<string, unknown> }[] = [];
   const files = new Map<string, string>([["/Users/me/Downloads/in.csv", "a,b\n1,2\n"]]);
   const adapter = {
@@ -23,6 +23,9 @@ function setup(changeRevision = false) {
           },
           csvChanged: false,
         };
+      }
+      if (input.command === "cmd_sheet_save_export_as") {
+        return { result: saveAsAnswer, csvChanged: false };
       }
       const result = input.command === "cmd_sheet_export_csv" ? { csv: "x,y\n" }
         : input.command === "cmd_sheet_watch_start" ? { mode: "poll" }
@@ -67,7 +70,7 @@ describe("Docs sheet methods: import and export", () => {
   it("asks for a path on the first call, as the original page expects", async () => {
     const { methods } = setup();
     await expect(methods.importCsv({ sheetId: "s1", hasHeader: true })).rejects.toMatchObject({ code: "file_path_required" });
-    await expect(methods.exportCsv({ sheetId: "s1" })).rejects.toMatchObject({ code: "file_path_required" });
+    // Export shows the backend's own Save dialog, so it needs no path.
   });
 
   it("imports a picked file through the engine's text import", async () => {
@@ -79,28 +82,26 @@ describe("Docs sheet methods: import and export", () => {
     expect(onSaved).toHaveBeenCalled();
   });
 
-  it("exports the engine's CSV text to the chosen file", async () => {
-    const { methods, calls, files } = setup();
+  it("exports through one backend call that writes the file where the user chooses", async () => {
+    const { methods, calls } = setup();
     await methods.setCell({ resourceId: "r", sheetId: "s1", col: 0, row: 0, value: "q" });
     const result = await methods.exportCsv({ sheetId: "s1", filePath: "/Users/me/Desktop/out.csv" });
-    expect(calls.map((call) => call.command)).toEqual([
-      "cmd_sheet_set_cell", "cmd_sheet_export_csv_chunk", "cmd_sheet_export_csv_chunk",
-    ]);
-    expect(calls[0].args).not.toHaveProperty("resourceId");
-    expect(calls[2].args).toMatchObject({ offset: 2, revision: "source" });
-    expect(files.get("/Users/me/Desktop/out.csv")).toBe("x,한\n");
+    expect(calls.map((call) => call.command)).toEqual(["cmd_sheet_set_cell", "cmd_sheet_save_export_as"]);
+    expect(calls[1].args).toMatchObject({ sheetId: "s1", defaultFileName: "out.csv" });
+    expect(result).toEqual({ savedTo: "/Users/me/Desktop/out.csv" });
+    expect(invoke).not.toHaveBeenCalled();
+  });
+
+  it("exports without a path, suggesting the sheet's own file name", async () => {
+    const { methods, calls } = setup();
+    const result = await methods.exportCsv({ sheetId: "s1" });
+    expect(calls.at(-1)).toMatchObject({ command: "cmd_sheet_save_export_as", args: { sheetId: "s1", defaultFileName: "Budget.csv" } });
     expect(result).toEqual({ savedTo: "/Users/me/Desktop/out.csv" });
   });
 
-  it("aborts the selected destination when the source changes between packets", async () => {
-    const { methods, files } = setup(true);
-    const destination = "/Users/me/Desktop/out.csv";
-    files.set(destination, "keep the original");
-    await expect(methods.exportCsv({ sheetId: "s1", filePath: destination })).rejects.toThrow("changed during export");
-    expect(invoke.mock.calls.map(([command]) => command)).toEqual([
-      "cmd_fs_stream_begin_write", "cmd_fs_stream_append_text", "cmd_fs_stream_abort_write",
-    ]);
-    expect(files.get(destination)).toBe("keep the original");
+  it("returns nothing when the Save dialog is cancelled", async () => {
+    const { methods } = setup(false, null);
+    expect(await methods.exportCsv({ sheetId: "s1", filePath: "/Users/me/Desktop/out.csv" })).toBeNull();
   });
 
   it("makes a browser download from the same packets", async () => {

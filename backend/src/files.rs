@@ -386,7 +386,7 @@ pub fn settle_imported(ctx: &Ctx, params: Value) -> R {
 }
 
 /// The folder of an absolute path (`/` or `\\` separated); the path itself when it has none.
-fn parent_of(path: &str) -> String {
+pub(crate) fn parent_of(path: &str) -> String {
     match path.rfind(['/', '\\']) {
         Some(0) => path[..1].to_owned(),
         Some(i) if i == 2 && path.as_bytes().get(1) == Some(&b':') => path[..3].to_owned(),

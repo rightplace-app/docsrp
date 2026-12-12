@@ -1474,6 +1474,57 @@ impl<'a> CsvSheet<'a> {
         self.worker("docs_csv_export_chunk", json!({ "offset": offset, "revision": revision }), journal.as_ref())
     }
 
+    /// Export to a file the user chooses, in this one call: the system Save dialog, a write
+    /// stream on the chosen file's lease, then the engine's export packets appended as they
+    /// come. The text never crosses a method boundary whole, so a CSV of any size is written
+    /// (the former page path sent the whole text to `saveTextAs` and failed over its payload
+    /// limit). `null` when the user cancels.
+    fn save_export_as(&self, args: &Value) -> R {
+        let mut request = json!({ "filters": [{ "name": "CSV Files", "extensions": ["csv"] }] });
+        if let Some(name) = args.get("defaultFileName").and_then(Value::as_str) {
+            request["defaultFileName"] = json!(name);
+        }
+        let picked = self.ctx.op("localFs.saveFile", request)?;
+        let (Some(lease), Some(path)) = (picked["leaseId"].as_str(), picked["path"].as_str()) else {
+            return Ok(Value::Null);
+        };
+        let opened = self.ctx.op(
+            "localFs.beginWrite",
+            json!({ "leaseId": lease, "path": path, "basePath": crate::files::parent_of(path), "overwrite": true }),
+        )?;
+        let session = opened["sessionId"].as_str().ok_or_else(|| MethodError::new("export could not start"))?.to_owned();
+        let written = (|| -> Result<(), MethodError> {
+            let mut offset = 0u64;
+            let mut revision: Option<String> = None;
+            loop {
+                let packet = self.export_chunk(&json!({ "offset": offset, "revision": revision }))?;
+                let packet_revision = packet["revision"].as_str().map(str::to_owned);
+                if revision.is_some() && packet_revision != revision {
+                    return Err(MethodError::new("The CSV changed during export."));
+                }
+                revision = packet_revision;
+                let text = packet["text"].as_str().unwrap_or_default();
+                for piece in crate::root::text_pieces(text, 1 << 20) {
+                    self.ctx.op("localFs.appendText", json!({ "sessionId": session, "content": piece }))?;
+                }
+                if packet["done"] == true {
+                    break;
+                }
+                match packet["next"].as_u64() {
+                    Some(next) if next > offset => offset = next,
+                    _ => return Err(MethodError::new("The CSV export returned an incomplete packet.")),
+                }
+            }
+            self.ctx.op("localFs.commitWrite", json!({ "sessionId": session }))?;
+            Ok(())
+        })();
+        if let Err(error) = written {
+            let _ = self.ctx.op("localFs.abortWrite", json!({ "sessionId": session }));
+            return Err(error);
+        }
+        Ok(json!({ "name": picked["name"], "path": path }))
+    }
+
     fn export(&self) -> R {
         let stamp = self.stamp()?;
         let journal = match self.usable_journal(&stamp)? {
@@ -1588,6 +1639,7 @@ fn run_sheet_command_inner(ctx: &Ctx, command: &str, params: Value) -> R {
             }
             "cmd_sheet_export_csv" => sheet.export()?,
             "cmd_sheet_export_csv_chunk" => sheet.export_chunk(&args)?,
+            "cmd_sheet_save_export_as" => sheet.save_export_as(&args)?,
             "docs_csv_status" => sheet.status()?,
             "docs_csv_recover" => sheet.recover(args["decision"].as_str().unwrap_or_default())?,
             "docs_csv_follow_rename" => {
@@ -1642,6 +1694,8 @@ mod tests {
         conflict_next_layout: bool,
         fail_append: bool,
         structural_stream: bool,
+        /// The second export packet carries another revision (the CSV changed mid-export).
+        export_revision_changes: bool,
     }
 
     fn set_structure_fixture(world: &Rc<RefCell<World>>) -> String {
@@ -1865,6 +1919,7 @@ mod tests {
                     assert_eq!(params["access"], "write");
                     Ok(json!({ "leaseId": "lease" }))
                 }
+                "localFs.saveFile" => Ok(json!({ "leaseId": "pick-lease", "path": "/Users/me/out.csv", "name": "out.csv" })),
                 "localFs.beginWrite" => {
                     w.structural_stream = params["leaseId"] == "lease";
                     w.appended.clear();
@@ -1884,6 +1939,9 @@ mod tests {
                         w.csv_write_attempts += 1;
                         let content = w.appended.clone();
                         w.files.insert("Budget.csv".into(), content);
+                    } else if params["sessionId"] == "S" && w.ops.iter().any(|op| op == "localFs.saveFile") {
+                        let content = w.appended.clone();
+                        w.files.insert("/Users/me/out.csv".into(), content);
                     }
                     Ok(json!(null))
                 }
@@ -1918,6 +1976,14 @@ mod tests {
                             let end = (offset + 3_000_000).min(text.len());
                             let sha = (end == text.len()).then(|| sha256_hex(text));
                             json!({ "done": end == text.len(), "text": &text[offset..end], "next": end, "sha256": sha })
+                        }
+                        "docs_csv_export_chunk" if args["offset"] == 0 => {
+                            json!({ "text": "x,", "next": 2, "total": 6, "done": false, "revision": "source" })
+                        }
+                        "docs_csv_export_chunk" => {
+                            assert_eq!(args["revision"], "source");
+                            let revision = if w.export_revision_changes { "later" } else { "source" };
+                            json!({ "text": "한\n", "next": 6, "total": 6, "done": true, "revision": revision })
                         }
                         _ if wanted != w.worker_version => json!({ "needJournal": true }),
                         "docs_csv_get_cells" => {
@@ -1964,6 +2030,28 @@ mod tests {
 
     fn call(command: &str, args: Value) -> R {
         run_sheet_command(&ctx(), json!({ "path": "/p/rightplace/docs/r1/Budget.csv", "basePath": "/p/rightplace/docs/r1", "command": command, "args": args }))
+    }
+
+    #[test]
+    fn save_export_as_streams_the_export_to_the_chosen_file() {
+        let w = world(&["10:1"]);
+        let reply = call("cmd_sheet_save_export_as", json!({ "defaultFileName": "Budget.csv" })).unwrap();
+        assert_eq!(reply["result"]["path"], "/Users/me/out.csv");
+        assert_eq!(w.borrow().files.get("/Users/me/out.csv").map(String::as_str), Some("x,한\n"));
+        let ops = w.borrow().ops.clone();
+        let order: Vec<&str> = ops.iter().map(String::as_str)
+            .filter(|op| ["localFs.saveFile", "localFs.beginWrite", "localFs.appendText", "localFs.commitWrite"].contains(op)).collect();
+        assert_eq!(order, ["localFs.saveFile", "localFs.beginWrite", "localFs.appendText", "localFs.appendText", "localFs.commitWrite"]);
+    }
+
+    #[test]
+    fn save_export_as_aborts_when_the_csv_changes_between_packets() {
+        let w = world(&["10:1"]);
+        w.borrow_mut().export_revision_changes = true;
+        let error = call("cmd_sheet_save_export_as", json!({})).unwrap_err();
+        assert!(error.message.contains("changed during export"), "{}", error.message);
+        assert!(w.borrow().ops.iter().any(|op| op == "localFs.abortWrite"));
+        assert!(!w.borrow().files.contains_key("/Users/me/out.csv"));
     }
 
     /// The per-device keys of a CSV that was saved under `Old.csv`.

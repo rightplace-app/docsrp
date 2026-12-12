@@ -1,5 +1,3 @@
-import { callMethod } from "../../host.js";
-import { pathBasename } from "../lib/path-utils.js";
 
 export interface CsvExportPacket {
   text: string;
@@ -33,20 +31,6 @@ async function transferCsv(read: ReadCsvPacket, write: (text: string, end: numbe
     if (packet.done) return packet.total;
     offset = packet.next;
   }
-}
-
-/**
- * Save the export where the user chooses (the system Save dialog, backend `saveTextAs`); `path`
- * names the suggested file. A frame cannot write to a path it was only given.
- */
-export async function saveCsvExport(_manifestId: string, path: string, read: ReadCsvPacket) {
-  const blob = await downloadCsvBlob(read);
-  const saved = await callMethod<{ path?: string } | null>("@rightplace/docs.saveTextAs", {
-    text: await blob.text(),
-    defaultFileName: pathBasename(path),
-    filters: [{ name: "CSV Files", extensions: ["csv"] }],
-  });
-  return saved?.path ? { savedTo: saved.path } : null;
 }
 
 export async function downloadCsvBlob(read: ReadCsvPacket) {

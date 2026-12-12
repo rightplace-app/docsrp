@@ -356,7 +356,6 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     importCsv,
     exportCsv,
     importCsvText,
-    exportCsvBlob,
     importFile,
     exportSheet,
     refetch,
@@ -1646,14 +1645,12 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
         const filePath = typeof sel.path === "string" ? sel.path : null;
         if (!filePath) {
           if (isAppletBrowserMode()) {
-            // A browser tab downloads the sheet instead of writing a file.
-            const csv = await exportCsvBlob();
-            if (csv === null) return;
-            const saved = await hostDialogSave({
-              defaultPath: `${sheetName}.csv`,
-              payload: csv,
-            });
-            showToast({ title: "Export complete", message: `Downloaded ${saved.filename ?? `${sheetName}.csv`}`, severity: "success" });
+            // The frame writes through the backend's own Save dialog, streaming the export
+            // packet by packet (the whole text in one `saveTextAs` call exceeded its payload
+            // limit for a large CSV and failed silently). `null`: the user cancelled.
+            const saved = dsType === "csv" && exportSheet ? await exportSheet(null) : await exportCsv(null);
+            if (!saved) return;
+            showToast({ title: "Export complete", message: saved.savedTo ? `Saved to ${saved.savedTo}` : "CSV saved", severity: "success" });
           }
           return;
         }
@@ -1668,7 +1665,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
         severity: "error",
       });
     }
-  }, [exportCsv, exportCsvBlob, exportSheet, dsType, sheets, activeSheetId, runPendingViewOperation, showToast]);
+  }, [exportCsv, exportSheet, dsType, sheets, activeSheetId, runPendingViewOperation, showToast]);
 
   // ── CSV-only: import file as new sheet ─────────────────────────────
   const handleImportCsvFile = useCallback(async () => {
