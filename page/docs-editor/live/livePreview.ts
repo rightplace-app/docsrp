@@ -14,7 +14,9 @@ import {
   type ViewUpdate,
   WidgetType,
 } from "@codemirror/view";
+import { redo, undo } from "@codemirror/commands";
 import { toggleTaskAt } from "./commands.js";
+import { applyTableOp, cellEdit, splitRow, tableCells } from "./table.js";
 
 export interface LivePreviewHost {
   resolveImageSrc?: (src: string) => string;
@@ -211,7 +213,9 @@ function build(view: EditorView): DecorationSet {
             const textEnd = marks[1].from;
             const href = url ? state.sliceDoc(url.from, url.to) : "";
             out.push(mark("cm-rp-link", { "data-href": href }).range(marks[0].to, Math.max(marks[0].to, textEnd)));
-            if (!touches(state, node.from, node.to)) {
+            // The marks stay hidden while the text is edited; the address is edited in the link
+            // popover (linkPopover.ts). A link with no text shows its Markdown, or nothing would show.
+            if (textEnd > marks[0].to || !touches(state, node.from, node.to)) {
               out.push(hide.range(marks[0].from, marks[0].to));
               out.push(hide.range(textEnd, node.to));
             }
@@ -404,49 +408,279 @@ const inlinePreview = ViewPlugin.fromClass(
 
 // ── Tables: block widgets, which CodeMirror accepts only from state ─────────────────────────────
 
+/** Cell to focus after the next redraw of a table (a row added by Tab or Enter). */
+const pendingCellFocus = new WeakMap<HTMLElement, { row: number; col: number }>();
+
+function tableRange(wrap: HTMLElement): { from: number; to: number } {
+  return { from: Number(wrap.dataset.rpTableFrom), to: Number(wrap.dataset.rpTableTo) };
+}
+
+function cellAt(wrap: HTMLElement, row: number, col: number): HTMLElement | null {
+  return wrap.querySelector<HTMLElement>(`[data-rp-table-row="${row}"][data-rp-table-col="${col}"]`);
+}
+
+function placeCaret(cell: HTMLElement, offset: number | "end"): void {
+  cell.focus({ preventScroll: true });
+  const selection = cell.ownerDocument.getSelection();
+  if (!selection) return;
+  const range = cell.ownerDocument.createRange();
+  const text = cell.firstChild;
+  if (text && text.nodeType === Node.TEXT_NODE) {
+    const length = text.textContent?.length ?? 0;
+    range.setStart(text, offset === "end" ? length : Math.min(offset, length));
+  } else {
+    range.selectNodeContents(cell);
+    range.collapse(false);
+  }
+  range.collapse(true);
+  selection.removeAllRanges();
+  selection.addRange(range);
+}
+
+function caretOffset(cell: HTMLElement): number {
+  const selection = cell.ownerDocument.getSelection();
+  if (!selection || !selection.rangeCount || !cell.contains(selection.anchorNode)) return 0;
+  return selection.anchorOffset;
+}
+
+/**
+ * A Markdown table drawn as a table whose cells are edited in place: each cell's text is written
+ * back into that cell of the Markdown, so the table's Markdown is never shown for editing.
+ */
 class TableWidget extends WidgetType {
   constructor(readonly source: string, readonly from: number) { super(); }
   eq(other: TableWidget) { return other.source === this.source && other.from === this.from; }
+
   toDOM(view: EditorView) {
-    const rows = this.source.split("\n").filter((line) => line.trim() !== "");
-    const split = (line: string) => {
-      let text = line.trim();
-      if (text.startsWith("|")) text = text.slice(1);
-      if (text.endsWith("|") && !text.endsWith("\\|")) text = text.slice(0, -1);
-      return text.split(/(?<!\\)\|/).map((cell) => cell.trim().replace(/\\\|/g, "|"));
-    };
-    const aligns = rows[1] ? split(rows[1]).map((cell) =>
-      cell.startsWith(":") && cell.endsWith(":") ? "center" : cell.endsWith(":") ? "right" : "") : [];
     const wrap = document.createElement("div");
     wrap.className = "cm-rp-table";
+    wrap.appendChild(document.createElement("table"));
+    this.fill(wrap, view);
+    wireTable(wrap, view);
+    return wrap;
+  }
+
+  updateDOM(dom: HTMLElement, view: EditorView) {
+    if (!dom.classList.contains("cm-rp-table")) return false;
+    const shown = Array.from(dom.querySelectorAll("tr"), (tr) => Array.from(tr.children, (cell) => cell.textContent ?? ""));
+    const next = tableCells(this.source);
+    const same = shown.length === next.length && shown.every((row, i) => row.length === next[i].length && row.every((cell, j) => cell === next[i][j]));
+    if (same && dom.dataset.rpTableAligns === this.aligns().join(",") && !pendingCellFocus.has(dom)) {
+      // The cells already show this text (it was typed into them): keep the DOM and the caret.
+      dom.dataset.rpTableFrom = String(this.from);
+      dom.dataset.rpTableTo = String(this.from + this.source.length);
+      return true;
+    }
+    this.fill(dom, view);
+    return true;
+  }
+
+  private aligns(): string[] {
+    const delimiter = this.source.split("\n").filter((line) => line.trim() !== "")[1];
+    return delimiter ? splitRow(delimiter).map((cell) =>
+      cell.startsWith(":") && cell.endsWith(":") ? "center" : cell.endsWith(":") ? "right" : "") : [];
+  }
+
+  private fill(wrap: HTMLElement, view: EditorView) {
+    const doc = wrap.ownerDocument;
+    const active = doc.activeElement instanceof HTMLElement && wrap.contains(doc.activeElement) ? doc.activeElement : null;
+    const restore = pendingCellFocus.get(wrap) ?? (active?.dataset.rpTableRow !== undefined
+      ? { row: Number(active.dataset.rpTableRow), col: Number(active.dataset.rpTableCol), offset: caretOffset(active) }
+      : null);
+    pendingCellFocus.delete(wrap);
     wrap.dataset.rpTableFrom = String(this.from);
     wrap.dataset.rpTableTo = String(this.from + this.source.length);
-    const table = document.createElement("table");
-    rows.forEach((row, index) => {
-      if (index === 1) return;
-      const tr = document.createElement("tr");
-      split(row).forEach((cell, column) => {
-        const td = document.createElement(index === 0 ? "th" : "td");
-        td.textContent = cell;
+    const aligns = this.aligns();
+    wrap.dataset.rpTableAligns = aligns.join(",");
+    const table = wrap.querySelector("table")!;
+    table.replaceChildren();
+    const editable = !view.state.readOnly;
+    tableCells(this.source).forEach((row, index) => {
+      const tr = doc.createElement("tr");
+      row.forEach((text, column) => {
+        const cell = doc.createElement(index === 0 ? "th" : "td");
+        cell.textContent = text;
         // Row 0 is the header; body rows count from 1 (table.ts editTable).
-        td.dataset.rpTableRow = String(index === 0 ? 0 : index - 1);
-        td.dataset.rpTableCol = String(column);
-        if (aligns[column]) td.style.textAlign = aligns[column];
-        tr.appendChild(td);
+        cell.dataset.rpTableRow = String(index);
+        cell.dataset.rpTableCol = String(column);
+        if (editable) {
+          cell.contentEditable = "plaintext-only";
+          // Older engines without plaintext-only fall back to plain contenteditable.
+          if (cell.contentEditable !== "plaintext-only") cell.contentEditable = "true";
+          cell.spellcheck = false;
+        }
+        if (aligns[column]) cell.style.textAlign = aligns[column];
+        tr.appendChild(cell);
       });
       table.appendChild(tr);
     });
-    wrap.appendChild(table);
-    // A click shows the table's Markdown for editing.
-    wrap.addEventListener("mousedown", (event) => {
-      if (event.button !== 0) return;
-      event.preventDefault();
-      view.dispatch({ selection: { anchor: this.from }, scrollIntoView: false });
-      view.focus();
-    });
-    return wrap;
+    if (restore) {
+      const rows = table.rows.length;
+      const row = Math.min(restore.row, rows - 1);
+      const cell = cellAt(wrap, row, Math.min(restore.col, (table.rows[row]?.cells.length ?? 1) - 1));
+      if (cell) placeCaret(cell, "offset" in restore ? (restore as { offset: number }).offset : "end");
+    }
   }
-  ignoreEvent() { return false; }
+
+  // Events inside the table are the cells' own (typing, selecting); the context menu goes to the
+  // editor, which offers the row and column commands.
+  ignoreEvent(event: Event) { return event.type !== "contextmenu"; }
+}
+
+/** Writes the cell's text into the Markdown. */
+function commitCell(view: EditorView, wrap: HTMLElement, cell: HTMLElement): void {
+  if (view.state.readOnly) return;
+  const { from, to } = tableRange(wrap);
+  const source = view.state.sliceDoc(from, to);
+  const row = Number(cell.dataset.rpTableRow);
+  const col = Number(cell.dataset.rpTableCol);
+  const edit = cellEdit(source, row, col, cell.textContent ?? "");
+  if (!edit || source.slice(edit.from, edit.to) === edit.insert) return;
+  view.dispatch({
+    changes: { from: from + edit.from, to: from + edit.to, insert: edit.insert },
+    userEvent: "input.type",
+  });
+}
+
+/**
+ * Puts the cursor in the text above (`side` -1) or below (1) the table: the nearest line with text,
+ * since a line typed right against the table would join it as a row. With no such line, a
+ * paragraph is opened, a blank line away from the table.
+ */
+function leaveTable(view: EditorView, wrap: HTMLElement, side: -1 | 1): void {
+  const { from, to } = tableRange(wrap);
+  const doc = view.state.doc;
+  if (side < 0) {
+    for (let n = doc.lineAt(from).number - 1; n >= 1; n--) {
+      const line = doc.line(n);
+      if (line.text.trim() !== "") {
+        view.dispatch({ selection: { anchor: line.to }, scrollIntoView: true });
+        view.focus();
+        return;
+      }
+    }
+    view.dispatch({ changes: { from, insert: "\n\n" }, selection: { anchor: from }, scrollIntoView: true, userEvent: "input" });
+  } else {
+    for (let n = doc.lineAt(to).number + 1; n <= doc.lines; n++) {
+      const line = doc.line(n);
+      if (line.text.trim() !== "") {
+        view.dispatch({ selection: { anchor: line.from }, scrollIntoView: true });
+        view.focus();
+        return;
+      }
+    }
+    view.dispatch({
+      changes: { from: to, to: doc.length, insert: "\n\n" },
+      selection: { anchor: to + 2 },
+      scrollIntoView: true,
+      userEvent: "input",
+    });
+  }
+  view.focus();
+}
+
+function wireTable(wrap: HTMLElement, view: EditorView): void {
+  const cellOf = (target: EventTarget | null) =>
+    target instanceof HTMLElement ? target.closest<HTMLElement>("[data-rp-table-row]") : null;
+
+  wrap.addEventListener("beforeinput", (event) => {
+    const type = (event as InputEvent).inputType;
+    if (view.state.readOnly || type === "insertParagraph" || type === "insertLineBreak" || type.startsWith("format")) {
+      event.preventDefault();
+    }
+  });
+  wrap.addEventListener("input", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell || (event as InputEvent).isComposing) return;
+    commitCell(view, wrap, cell);
+  });
+  wrap.addEventListener("compositionend", (event) => {
+    const cell = cellOf(event.target);
+    if (cell) commitCell(view, wrap, cell);
+  });
+  wrap.addEventListener("paste", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell) return;
+    event.preventDefault();
+    const text = (event.clipboardData?.getData("text/plain") ?? "").replace(/\r?\n/g, " ");
+    if (text) document.execCommand("insertText", false, text);
+  });
+  wrap.addEventListener("drop", (event) => { event.preventDefault(); });
+  wrap.addEventListener("keydown", (event) => {
+    const cell = cellOf(event.target);
+    if (!cell || event.isComposing) return;
+    const row = Number(cell.dataset.rpTableRow);
+    const col = Number(cell.dataset.rpTableCol);
+    const table = wrap.querySelector("table")!;
+    const lastRow = table.rows.length - 1;
+    const lastCol = (table.rows[row]?.cells.length ?? 1) - 1;
+    const mod = event.metaKey || event.ctrlKey;
+    const go = (r: number, c: number) => {
+      const next = cellAt(wrap, r, c);
+      if (next) placeCaret(next, "end");
+      return !!next;
+    };
+    const addRowAfter = (r: number, c: number) => {
+      if (view.state.readOnly) return;
+      const { from, to } = tableRange(wrap);
+      pendingCellFocus.set(wrap, { row: r + 1, col: c });
+      applyTableOp(view, from, to, "rowBelow", r, c);
+      // applyTableOp focuses the editor; give focus back to the new row's cell.
+      const next = cellAt(wrap, r + 1, c);
+      if (next) placeCaret(next, "end");
+    };
+    if (mod && !event.altKey && (event.key === "z" || event.key === "Z" || event.key === "y")) {
+      event.preventDefault();
+      if (event.key === "y" || event.shiftKey) redo(view); else undo(view);
+      return;
+    }
+    if (mod) return;
+    switch (event.key) {
+      case "Tab":
+        event.preventDefault();
+        if (event.shiftKey) {
+          if (!go(row, col - 1) && row > 0) go(row - 1, (table.rows[row - 1]?.cells.length ?? 1) - 1);
+        } else if (!go(row, col + 1)) {
+          if (row < lastRow) go(row + 1, 0);
+          else addRowAfter(row, 0);
+        }
+        return;
+      case "Enter":
+        event.preventDefault();
+        if (event.shiftKey) { if (row > 0) go(row - 1, col); return; }
+        if (row < lastRow) go(row + 1, col);
+        else addRowAfter(row, col);
+        return;
+      case "Escape":
+        event.preventDefault();
+        leaveTable(view, wrap, 1);
+        return;
+      case "ArrowUp":
+        event.preventDefault();
+        if (row > 0) go(row - 1, col); else leaveTable(view, wrap, -1);
+        return;
+      case "ArrowDown":
+        event.preventDefault();
+        if (row < lastRow) go(row + 1, col); else leaveTable(view, wrap, 1);
+        return;
+      case "ArrowLeft":
+      case "ArrowRight": {
+        const selection = document.getSelection();
+        if (!selection?.isCollapsed) return;
+        const length = cell.textContent?.length ?? 0;
+        const offset = caretOffset(cell);
+        if (event.key === "ArrowLeft" && offset === 0 && col > 0) {
+          event.preventDefault();
+          go(row, col - 1);
+        } else if (event.key === "ArrowRight" && offset >= length && col < lastCol) {
+          event.preventDefault();
+          const next = cellAt(wrap, row, col + 1);
+          if (next) placeCaret(next, 0);
+        }
+        return;
+      }
+    }
+  });
 }
 
 // ── Mermaid: a fenced ```mermaid block shows its diagram; a click shows its Markdown ────────────
@@ -554,11 +788,10 @@ function buildTables(state: EditorState, region: { from: number; to: number }): 
         return false;
       }
       if (node.name !== "Table") return;
+      // Tables are always drawn: their cells are edited in place (source mode shows the Markdown).
       const start = state.doc.lineAt(node.from).from;
       const end = state.doc.lineAt(node.to).to;
-      if (!state.field(focusField, false) || !touches(state, start, end)) {
-        builder.add(start, end, Decoration.replace({ widget: new TableWidget(state.sliceDoc(start, end), start), block: true }));
-      }
+      builder.add(start, end, Decoration.replace({ widget: new TableWidget(state.sliceDoc(start, end), start), block: true }));
       return false;
     },
   });
@@ -573,16 +806,22 @@ const tableField = StateField.define<TableState>({
   update: (value, tr) => {
     let region = value.region;
     let changed = false;
+    if (tr.docChanged) {
+      // Clamped: a region reported for a longer document may arrive after it shrank.
+      const length = tr.startState.doc.length;
+      region = {
+        from: tr.changes.mapPos(Math.min(region.from, length), -1),
+        to: tr.changes.mapPos(Math.min(region.to, length), 1),
+      };
+      changed = true;
+    }
     for (const effect of tr.effects) {
       if (effect.is(regionEffect)) {
-        region = effect.value;
+        const length = tr.state.doc.length;
+        region = { from: Math.min(effect.value.from, length), to: Math.min(effect.value.to, length) };
         changed = true;
       }
       if (effect.is(sourceModeEffect) || effect.is(focusEffect)) changed = true;
-    }
-    if (tr.docChanged) {
-      region = { from: tr.changes.mapPos(region.from, -1), to: tr.changes.mapPos(region.to, 1) };
-      changed = true;
     }
     if (!changed && !tr.selection && syntaxTree(tr.startState) === syntaxTree(tr.state)) return value;
     return { region, decorations: buildTables(tr.state, region) };

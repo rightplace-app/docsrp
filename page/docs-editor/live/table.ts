@@ -1,5 +1,6 @@
 // Markdown table edits for the live editor's table context menu (rows and columns as text).
 
+import { isolateHistory } from "@codemirror/commands";
 import type { EditorView } from "@codemirror/view";
 
 export type TableOp =
@@ -68,9 +69,67 @@ export function applyTableOp(view: EditorView, from: number, to: number, op: Tab
   const next = editTable(source, op, row, col);
   if (next === null) {
     const end = Math.min(view.state.doc.length, to + (view.state.sliceDoc(to, to + 1) === "\n" ? 1 : 0));
-    view.dispatch({ changes: { from, to: end, insert: "" }, userEvent: "delete.table" });
+    view.dispatch({ changes: { from, to: end, insert: "" }, userEvent: "delete.table", annotations: isolateHistory.of("full") });
   } else {
-    view.dispatch({ changes: { from, to, insert: next }, userEvent: "input.table" });
+    // Its own undo step, apart from typing in the cells around it.
+    view.dispatch({ changes: { from, to, insert: next }, userEvent: "input.table", annotations: isolateHistory.of("full") });
   }
   view.focus();
+}
+
+/** Writes a cell's plain text as Markdown table cell text (pipes escaped, one line). */
+export function escapeCell(text: string): string {
+  return text.replace(/\r?\n/g, " ").replace(/(?<!\\)\|/g, "\\|").trim();
+}
+
+/** Reads Markdown table cell text as the plain text a cell shows. */
+export function unescapeCell(text: string): string {
+  return text.trim().replace(/\\\|/g, "|");
+}
+
+/** The rows of a table's Markdown as shown cell text, without the delimiter row. */
+export function tableCells(source: string): string[][] {
+  const lines = source.split("\n").filter((line) => line.trim() !== "");
+  return lines.filter((_, i) => i !== 1).map((line) => splitRow(line).map(unescapeCell));
+}
+
+/** Offsets [start, end) of the text between the pipes around cell `col` of `line`. */
+export function cellSpan(line: string, col: number): { start: number; end: number } | null {
+  const pipes: number[] = [];
+  for (let i = 0; i < line.length; i++) if (line[i] === "|" && line[i - 1] !== "\\") pipes.push(i);
+  const first = line.length - line.trimStart().length;
+  const last = line.trimEnd().length - 1;
+  if (pipes[0] !== first) pipes.unshift(first - 1);
+  if (pipes[pipes.length - 1] !== last || pipes.length < 2) pipes.push(last + 1);
+  if (col + 1 >= pipes.length) return null;
+  return { start: pipes[col] + 1, end: pipes[col + 1] };
+}
+
+/**
+ * The change (offsets within `source`) that sets cell (`row`, `col`) to `text`. `row` counts the
+ * header as 0 and body rows from 1, as in `editTable`. Only that cell's text changes; a row too
+ * short for `col` is padded.
+ */
+export function cellEdit(source: string, row: number, col: number, text: string): { from: number; to: number; insert: string } | null {
+  const lines = source.split("\n");
+  const starts: number[] = [];
+  const rows: number[] = [];
+  let offset = 0;
+  lines.forEach((line, i) => {
+    starts.push(offset);
+    if (line.trim() !== "") rows.push(i);
+    offset += line.length + 1;
+  });
+  const lineIndex = row === 0 ? rows[0] : rows[row + 1];
+  if (lineIndex === undefined) return null;
+  const line = lines[lineIndex];
+  const value = escapeCell(text);
+  const span = cellSpan(line, col);
+  if (span) {
+    return { from: starts[lineIndex] + span.start, to: starts[lineIndex] + span.end, insert: value ? ` ${value} ` : "  " };
+  }
+  const cells = splitRow(line);
+  while (cells.length <= col) cells.push("");
+  cells[col] = value;
+  return { from: starts[lineIndex], to: starts[lineIndex] + line.length, insert: joinRow(cells) };
 }

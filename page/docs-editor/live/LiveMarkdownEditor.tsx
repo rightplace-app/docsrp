@@ -47,7 +47,6 @@ import {
   codeBlock,
   headingLevelAt,
   insertBlock,
-  link,
   liveCommands,
   type LiveCommands,
   setHeading,
@@ -57,6 +56,7 @@ import {
   toggleQuote,
 } from "./commands.js";
 import { headingFolds } from "./headingFolds";
+import { editLink, linkPopover } from "./linkPopover.js";
 import { livePreview, livePreviewHost, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
 import { countText, type LiveHeading, scanHeadings } from "./outline.js";
 import {
@@ -391,6 +391,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       syntaxHighlighting(classHighlighter),
       livePreviewHost.of(hostRef),
       livePreview(),
+      linkPopover(),
       headingFolds(),
       liveFind(),
       autocompletion({ override: [slashSource, linkSource], icons: false, activateOnTyping: true }),
@@ -400,7 +401,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
         { key: "Mod-Shift-x", run: (view) => toggleInline(view, "~~") },
         { key: "Mod-e", run: (view) => toggleInline(view, "`") },
         { key: "Mod-Shift-h", run: (view) => toggleInline(view, "==") },
-        { key: "Mod-k", run: (view) => link(view) },
+        { key: "Mod-k", run: (view) => editLink(view) },
         ...completionKeymap,
         ...historyKeymap,
         indentWithTab,
@@ -637,7 +638,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       <ToolbarButton title="Strikethrough" onClick={run((v) => toggleInline(v, "~~"))}><Strikethrough size={14} /></ToolbarButton>
       <ToolbarButton title="Highlight" onClick={run((v) => toggleInline(v, "=="))}><Highlighter size={14} /></ToolbarButton>
       <ToolbarButton title="Inline code (⌘E)" onClick={run((v) => toggleInline(v, "`"))}><Code size={14} /></ToolbarButton>
-      <ToolbarButton title="Link (⌘K)" onClick={run((v) => link(v))}><Link2 size={14} /></ToolbarButton>
+      <ToolbarButton title="Link (⌘K)" onClick={run((v) => editLink(v))}><Link2 size={14} /></ToolbarButton>
       <span className="comp-docs-live-toolbar__separator mx-1 h-4 w-px shrink-0 bg-border" />
       <ToolbarButton title="Bullet list" onClick={run((v) => toggleList(v, "bullet"))}><List size={14} /></ToolbarButton>
       <ToolbarButton title="Numbered list" onClick={run((v) => toggleList(v, "numbered"))}><ListOrdered size={14} /></ToolbarButton>
