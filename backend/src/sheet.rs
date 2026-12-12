@@ -1233,12 +1233,10 @@ impl<'a> CsvSheet<'a> {
                 self.root.call("writeText", &self.rel, json!({ "content": first["text"].as_str().unwrap_or_default(), "overwrite": true }))?;
             }
         } else {
-            // A larger file: split each worker reply to fit Core's write stream.
-            let begun = if structure.is_some() {
-                self.begin_structural_write()?
-            } else {
-                self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?
-            };
+            // A larger file: split each worker reply to fit Core's write stream. The stream opens
+            // on a write lease of the file (`begin_structural_write`): the framed tier takes no
+            // other form of `localFs.beginWrite`.
+            let begun = self.begin_structural_write()?;
             let session = begun["sessionId"].as_str().ok_or_else(|| MethodError::new("save could not start"))?.to_owned();
             let streamed = (|| -> Result<(), MethodError> {
                 let mut chunk = first.clone();
@@ -1447,7 +1445,8 @@ impl<'a> CsvSheet<'a> {
             JournalState::Ready(_) | JournalState::Pending(_) => return Err(coded("csv_recovery_pending: Finish the pending row or column change first.")),
             _ => None,
         };
-        let begun = self.ctx.op("localFs.beginWrite", json!({ "path": self.path, "basePath": self.base, "overwrite": true, "bindingRef": self.binding }))?;
+        // On a write lease of the file, as the save (`begin_structural_write`).
+        let begun = self.begin_structural_write()?;
         let session = begun["sessionId"].as_str().ok_or_else(|| MethodError::new("import could not start"))?.to_owned();
         let written = (|| -> Result<(), MethodError> {
             self.append_csv_text(&session, text)?;

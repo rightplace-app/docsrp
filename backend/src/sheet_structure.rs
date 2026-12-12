@@ -260,6 +260,8 @@ impl CsvSheet<'_> {
         )
     }
 
+    /// A write stream on a write lease of this file: every replace of the CSV (cell save,
+    /// structural edit, import) opens it this way.
     pub(super) fn begin_structural_write(&self) -> R {
         let lease = self
             .root

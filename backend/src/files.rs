@@ -507,7 +507,9 @@ pub fn paste_clipboard_files(ctx: &Ctx, params: Value) -> R {
 }
 
 pub fn resource_content_changed(ctx: &Ctx, params: Value) -> R {
-    Ok(ctx.op("resource.notifyContentChanged", json!({ "resourceId": params["resourceId"] }))?)
+    // The row takes the invocation's own binding, as Local Folder and Spreadsheet pass it.
+    let binding = crate::root::bind(ctx)?;
+    Ok(ctx.op("resource.notifyContentChanged", json!({ "resourceId": params["resourceId"], "bindingRef": binding }))?)
 }
 
 pub fn create_site(ctx: &Ctx, params: Value) -> R {
