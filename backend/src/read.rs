@@ -11,7 +11,7 @@ use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
 use sha2::{Digest, Sha256};
 
-use crate::root::{bind, compare_unicode, relative, Root, APPLET_ID, R};
+use crate::root::{bind, compare_unicode, relative, Root, R};
 
 const EXCEL_COMMANDS: &[&str] = &["cmd_excel_workbook_info", "cmd_excel_sheet_meta", "cmd_excel_get_range"];
 
@@ -119,17 +119,9 @@ fn cap_utf8(text: &str, max: usize) -> String {
     text[..end].to_owned()
 }
 
-fn owner(catalog: &Value, role: &str, method: &str) -> bool {
-    catalog["applets"].as_array().into_iter().flatten().any(|applet| {
-        applet["id"] == APPLET_ID
-            && applet["providers"].as_array().into_iter().flatten().any(|p| p["role"] == role && p["method"] == method && p["resourceTypes"].as_array().into_iter().flatten().any(|t| t == "docs"))
-    })
-}
-
 struct Selection {
     binding: String,
     resource: Value,
-    catalog: Value,
     project: Option<Value>,
 }
 
@@ -140,16 +132,19 @@ fn select(ctx: &Ctx, unavailable: (&str, &str)) -> Result<Selection, MethodError
     if resource.is_null() || resource["resourceType"] != "docs" {
         return Err(failure(unavailable.0, unavailable.1));
     }
-    let catalog = ctx.op("resources.listCatalog", json!({ "bindingRef": binding }))?;
-    let project = catalog["projects"].as_array().into_iter().flatten().find(|p| p["id"] == resource["projectId"]).cloned();
-    Ok(Selection { binding, resource, catalog, project })
+    // `projects.list` (scope `projects:read`), not `resources.listCatalog`: the
+    // catalog needs the first-party marker, which a developer-key package does
+    // not hold. The project row has no folder path; the fingerprint used it
+    // only to notice a moved project, and no Search row depends on it.
+    let projects = ctx.op("projects.list", json!({}))?;
+    let project = projects.as_array().into_iter().flatten().find(|p| p["id"] == resource["projectId"]).cloned();
+    Ok(Selection { binding, resource, project })
 }
 
 pub fn project_search_index(ctx: &Ctx, params: Value) -> R {
     let selection = select(ctx, ("docs_search_resource_unavailable", "Docs resource is unavailable"))?;
-    if !owner(&selection.catalog, "search", &format!("{APPLET_ID}.projectSearchIndex")) {
-        return Err(failure("docs_search_owner_unavailable", "Docs Search owner is unavailable"));
-    }
+    // Core calls this method only as the provider this manifest declares, so the
+    // catalog's provider check (removed with the catalog) always passed.
     let project = selection.project.clone().ok_or_else(|| failure("docs_search_project_unavailable", "Docs project is unavailable"))?;
     let resource = &selection.resource;
     let config: Value = resource["configJson"].as_str().and_then(|t| serde_json::from_str(t).ok()).filter(Value::is_object).ok_or_else(|| failure("schema_error", "Docs resource config is invalid"))?;
@@ -213,9 +208,7 @@ pub fn project_search_index(ctx: &Ctx, params: Value) -> R {
 
 pub fn extract_knowledge(ctx: &Ctx, params: Value) -> R {
     let selection = select(ctx, ("docs_provider_resource_unavailable", "docs_provider_resource_unavailable")).map_err(|e| MethodError::new(e.message))?;
-    if !owner(&selection.catalog, "knowledge", &format!("{APPLET_ID}.extractKnowledge")) {
-        return Err(MethodError::new("docs_provider_owner_unavailable"));
-    }
+    // As in `project_search_index`: Core calls this only as the declared provider.
     let input = &params["params"];
     let offset = input["offset"].as_u64().unwrap_or(0) as usize;
     let legacy = input["projection"] == "legacy-rag";
