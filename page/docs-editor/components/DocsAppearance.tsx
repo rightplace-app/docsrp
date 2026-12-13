@@ -29,15 +29,11 @@ export const APPEARANCE_STRINGS = {
   title: "Appearance",
   markdown: "Markdown",
   width: "Content width",
-  description: "The width of the formatted note.",
   textSize: "Text size",
   reset: "Reset",
   background: "Data background",
-  backgroundDescription: "The background behind an open note or file.",
   backgroundMode: "Light / dark mode",
-  backgroundModeHint: "White in light mode, black in dark mode",
   backgroundTheme: "Theme background",
-  backgroundThemeHint: "The background colour of the current theme",
 } as const;
 
 /** A miniature note on the given background: a title bar and a few text lines. */
@@ -56,11 +52,10 @@ function PreviewNote({ background, foreground }: { background: string; foregroun
   );
 }
 
-function BackgroundCard({ value, selected, label, hint, onSelect, children }: {
+function BackgroundCard({ value, selected, label, onSelect, children }: {
   value: DataBackground;
   selected: boolean;
   label: string;
-  hint: string;
   onSelect: (value: DataBackground) => void;
   children: React.ReactNode;
 }) {
@@ -74,9 +69,8 @@ function BackgroundCard({ value, selected, label, hint, onSelect, children }: {
       className={`comp-docs-appearance__background-card${selected ? " comp-docs-appearance__background-card--selected" : ""} flex w-44 flex-col overflow-hidden rounded-lg border-2 text-left ${selected ? "border-primary" : "border-border hover:border-foreground/30"}`}
     >
       <div className="comp-docs-appearance__background-preview flex h-20 w-full border-b border-border">{children}</div>
-      <div className="comp-docs-appearance__background-text flex flex-col gap-0.5 px-2.5 py-2">
+      <div className="comp-docs-appearance__background-text px-2.5 py-2">
         <span className="comp-docs-appearance__background-label font-medium">{label}</span>
-        <span className="comp-docs-appearance__background-hint opacity-70">{hint}</span>
       </div>
     </button>
   );
@@ -170,7 +164,6 @@ export default function DocsAppearance({ ctx }: { ctx: Pick<AppletCtx, "sdk"> })
         <AppearanceSlider
           id="docs-content-width"
           label={APPEARANCE_STRINGS.width}
-          description={APPEARANCE_STRINGS.description}
           value={width}
           unit="em"
           min={MIN_CONTENT_WIDTH_EM}
@@ -199,7 +192,6 @@ export default function DocsAppearance({ ctx }: { ctx: Pick<AppletCtx, "sdk"> })
         <SettingsRow
           className="comp-docs-appearance__row comp-docs-appearance__background flex-wrap"
           label={<Label>{APPEARANCE_STRINGS.background}</Label>}
-          description={APPEARANCE_STRINGS.backgroundDescription}
           last
         >
           <div className="comp-docs-appearance__background-options flex flex-wrap gap-3" role="radiogroup" aria-label={APPEARANCE_STRINGS.background}>
@@ -207,7 +199,6 @@ export default function DocsAppearance({ ctx }: { ctx: Pick<AppletCtx, "sdk"> })
               value="mode"
               selected={background === "mode"}
               label={APPEARANCE_STRINGS.backgroundMode}
-              hint={APPEARANCE_STRINGS.backgroundModeHint}
               onSelect={changeBackground}
             >
               <PreviewNote background={DATA_BACKGROUND_LIGHT} foreground="#1f1f1f" />
@@ -217,7 +208,6 @@ export default function DocsAppearance({ ctx }: { ctx: Pick<AppletCtx, "sdk"> })
               value="theme"
               selected={background === "theme"}
               label={APPEARANCE_STRINGS.backgroundTheme}
-              hint={APPEARANCE_STRINGS.backgroundThemeHint}
               onSelect={changeBackground}
             >
               <PreviewNote background="var(--background)" foreground="var(--foreground)" />
