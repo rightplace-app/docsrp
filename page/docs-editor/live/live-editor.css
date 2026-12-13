@@ -455,3 +455,13 @@
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
   color: var(--foreground);
 }
+
+/* The toolbar scrolls sideways when narrow, but shows no scrollbar: the host reserves a horizontal
+   scrollbar gutter on .overflow-x-auto (unless .scrollbar-none), which left a blank strip under the
+   buttons and pushed them off centre. */
+.comp-docs-live-toolbar.scrollbar-none {
+  scrollbar-width: none;
+}
+.comp-docs-live-toolbar.scrollbar-none::-webkit-scrollbar {
+  display: none;
+}

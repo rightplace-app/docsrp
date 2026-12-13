@@ -647,7 +647,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
   };
 
   const toolbar = (
-    <div className="comp-docs-live-toolbar flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1" style={{ height: "var(--toolbar-height)" }}>
+    <div className="comp-docs-live-toolbar scrollbar-none flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1" style={{ height: "var(--toolbar-height)" }}>
       <HeadingMenu level={headingLevel} onPick={(level) => { const v = viewRef.current; if (v && !readOnly) setHeading(v, level); }} />
       <ToolbarButton title="Bold (⌘B)" onClick={run((v) => toggleInline(v, "**"))}><Bold size={14} /></ToolbarButton>
       <ToolbarButton title="Italic (⌘I)" onClick={run((v) => toggleInline(v, "*"))}><Italic size={14} /></ToolbarButton>
