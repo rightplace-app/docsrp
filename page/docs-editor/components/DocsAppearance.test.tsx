@@ -120,3 +120,16 @@ describe("Docs Appearance: Markdown text size", () => {
     expect(rows.get(APPEARANCE_STATE_KEY)).toBe(JSON.stringify({ contentWidth: 70 }));
   });
 });
+
+describe("Docs Appearance: Data background", () => {
+  const card = (value: string) => container.querySelector<HTMLButtonElement>(`.comp-docs-appearance__background-card[data-value='${value}']`)!;
+
+  it("follows light/dark mode by default and saves the theme option when chosen", async () => {
+    await render();
+    expect(card("mode").getAttribute("aria-checked")).toBe("true");
+    expect(card("theme").getAttribute("aria-checked")).toBe("false");
+    await act(async () => { card("theme").click(); });
+    expect(card("theme").getAttribute("aria-checked")).toBe("true");
+    expect([...rows.values()].some((v) => v.includes("theme"))).toBe(true);
+  });
+});
