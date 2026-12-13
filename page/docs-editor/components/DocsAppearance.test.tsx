@@ -121,7 +121,7 @@ describe("Docs Appearance: Markdown text size", () => {
   });
 });
 
-describe("Docs Appearance: Data background", () => {
+describe("Docs Appearance: Editor background", () => {
   const card = (value: string) => container.querySelector<HTMLButtonElement>(`.comp-docs-appearance__background-card[data-value='${value}']`)!;
 
   it("follows light/dark mode by default and saves the theme option when chosen", async () => {

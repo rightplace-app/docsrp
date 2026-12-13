@@ -62,7 +62,7 @@ import { contentWidthValue } from "./lib/content-width.js";
 import { colWidthsKey } from "./sheet/lib/device-col-widths.js";
 import { useContentWidth } from "./lib/use-content-width.js";
 import { useMarkdownTextSize } from "./lib/markdown-text-size.js";
-import { dataBackgroundColor, useDataBackground } from "./lib/data-background.js";
+import { editorBackgroundColor, useEditorBackground } from "./lib/editor-background.js";
 import { useIsLight } from "./canvas/lib/use-is-light.js";
 import "./lib/docs-content-width.css";
 import "./components/docs-tree-add.css";
@@ -1499,12 +1499,12 @@ export default function DocsEditorPanel({
   // The applet-wide content width (Appearance setting), applied as a CSS variable on the wrapper.
   const contentWidth = useContentWidth(ctx);
   const markdownTextSize = useMarkdownTextSize(ctx);
-  const dataBackground = useDataBackground(ctx);
+  const editorBackground = useEditorBackground(ctx);
   const isLight = useIsLight();
-  const dataBackgroundStyle = useMemo(() => {
-    const color = dataBackgroundColor(dataBackground, isLight);
+  const editorBackgroundStyle = useMemo(() => {
+    const color = editorBackgroundColor(editorBackground, isLight);
     return color ? ({ "--background": color, backgroundColor: color } as React.CSSProperties) : undefined;
-  }, [dataBackground, isLight]);
+  }, [editorBackground, isLight]);
   const folderSyncView = useMemo(
     () => (folderSync ? statusView(folderSync.status, folderSync.files) : null),
     [folderSync],
@@ -3913,7 +3913,7 @@ export default function DocsEditorPanel({
           </div>
         )}
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="comp-docs-editor__content relative flex min-w-0 flex-1 flex-col overflow-hidden" style={dataBackgroundStyle}>
+          <div className="comp-docs-editor__content relative flex min-w-0 flex-1 flex-col overflow-hidden" style={editorBackgroundStyle}>
             {operationNotice && (
               <div role="status" className="comp-docs-operation-notice flex items-center gap-2 border-b border-header-border px-2 py-1">
                 <span className="flex-1">{operationNotice}</span>

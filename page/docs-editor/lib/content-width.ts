@@ -5,6 +5,7 @@
 // localStorage). The default is written here and nowhere else.
 
 import { createCtxStorage, type AppletCtx } from "@rightplace/applet-sdk/v2";
+import { announceAppearance } from "./appearance-sync.js";
 
 /** The default width of the note text column, in em. The ONE place it is written. */
 export const DEFAULT_CONTENT_WIDTH_EM = 46;
@@ -51,6 +52,6 @@ export async function loadContentWidth(ctx: Pick<AppletCtx, "sdk">): Promise<num
 export async function saveContentWidth(ctx: Pick<AppletCtx, "sdk">, em: number): Promise<number> {
   const width = clampContentWidth(em);
   await storage(ctx).set(APPEARANCE_STATE_KEY, JSON.stringify({ contentWidth: width }));
-  if (typeof window !== "undefined") window.dispatchEvent(new CustomEvent(CONTENT_WIDTH_CHANGED, { detail: { width } }));
+  announceAppearance(ctx, CONTENT_WIDTH_CHANGED, { width });
   return width;
 }

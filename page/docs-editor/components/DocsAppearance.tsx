@@ -18,12 +18,12 @@ import {
   useMarkdownTextSize,
 } from "../lib/markdown-text-size.js";
 import {
-  DATA_BACKGROUND_DARK,
-  DATA_BACKGROUND_LIGHT,
-  saveDataBackground,
-  useDataBackground,
-  type DataBackground,
-} from "../lib/data-background.js";
+  EDITOR_BACKGROUND_DARK,
+  EDITOR_BACKGROUND_LIGHT,
+  saveEditorBackground,
+  useEditorBackground,
+  type EditorBackground,
+} from "../lib/editor-background.js";
 
 export const APPEARANCE_STRINGS = {
   title: "Appearance",
@@ -31,7 +31,7 @@ export const APPEARANCE_STRINGS = {
   width: "Content width",
   textSize: "Text size",
   reset: "Reset",
-  background: "Data background",
+  background: "Editor background",
   backgroundMode: "Light / dark mode",
   backgroundTheme: "Theme background",
 } as const;
@@ -53,10 +53,10 @@ function PreviewNote({ background, foreground }: { background: string; foregroun
 }
 
 function BackgroundCard({ value, selected, label, onSelect, children }: {
-  value: DataBackground;
+  value: EditorBackground;
   selected: boolean;
   label: string;
-  onSelect: (value: DataBackground) => void;
+  onSelect: (value: EditorBackground) => void;
   children: React.ReactNode;
 }) {
   return (
@@ -126,13 +126,13 @@ export default function DocsAppearance({ ctx }: { ctx: Pick<AppletCtx, "sdk"> })
   const textSize = useMarkdownTextSize(ctx);
   const [requestedSize, setRequestedSize] = useState<number | null>(null);
   const writeSize = useRef(Promise.resolve());
-  const storedBackground = useDataBackground(ctx);
-  const [requestedBackground, setRequestedBackground] = useState<DataBackground | null>(null);
+  const storedBackground = useEditorBackground(ctx);
+  const [requestedBackground, setRequestedBackground] = useState<EditorBackground | null>(null);
   const background = requestedBackground ?? storedBackground;
 
-  const changeBackground = (value: DataBackground) => {
+  const changeBackground = (value: EditorBackground) => {
     setRequestedBackground(value);
-    void saveDataBackground(ctx, value).then(
+    void saveEditorBackground(ctx, value).then(
       () => setRequestedBackground((current) => current === value ? null : current),
       (error) => {
         setRequestedBackground((current) => current === value ? null : current);
@@ -201,8 +201,8 @@ export default function DocsAppearance({ ctx }: { ctx: Pick<AppletCtx, "sdk"> })
               label={APPEARANCE_STRINGS.backgroundMode}
               onSelect={changeBackground}
             >
-              <PreviewNote background={DATA_BACKGROUND_LIGHT} foreground="#1f1f1f" />
-              <PreviewNote background={DATA_BACKGROUND_DARK} foreground="#e6e6e6" />
+              <PreviewNote background={EDITOR_BACKGROUND_LIGHT} foreground="#1f1f1f" />
+              <PreviewNote background={EDITOR_BACKGROUND_DARK} foreground="#e6e6e6" />
             </BackgroundCard>
             <BackgroundCard
               value="theme"
