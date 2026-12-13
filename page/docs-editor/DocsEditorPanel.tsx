@@ -69,7 +69,7 @@ import { sha256Hex } from "./lib/guarded-write.js";
 import DocsGraphView from "./graph/DocsGraphView.js";
 import { DOCS_GOTO_KEY, DOCS_OPEN_FILE_KEY, type DocsGoto, type DocsOpenFile } from "./lib/linksWidgetBridge.js";
 import type { LinkTargetItem } from "./lib/link-resolver.js";
-import DocsInlineTitle, { type TitleCommitResult } from "./components/DocsInlineTitle.js";
+import DocsInlineTitle, { type DocsInlineTitleHandle, type TitleCommitResult } from "./components/DocsInlineTitle.js";
 import { splitFrontmatter } from "./lib/frontmatter.js";
 import { findMarkdownWarning, type MarkdownNoteWarning } from "./lib/protected-note.js";
 import { DOCS_FILE_EXTENSIONS, useDocsSidebarSearch } from "./components/DocsSidebarSearch.js";
@@ -697,6 +697,7 @@ export default function DocsEditorPanel({
   }, [browserMode]);
   const isLoadingFileRef = useRef(false);
   const editorRef = useRef<LiveMarkdownEditorRef>(null);
+  const inlineTitleRef = useRef<DocsInlineTitleHandle>(null);
   const pendingNewMarkdownFocus = useRef<(() => boolean) | null>(null);
   const previousEditorPath = useRef(persistedOpenFilePath);
   useLayoutEffect(() => {
@@ -4089,7 +4090,9 @@ export default function DocsEditorPanel({
               <DocsInlineTitle
                 key={openPath}
                 title={displayName(markdownName, "file")}
+                ref={inlineTitleRef}
                 onCommit={(title) => handleTitleCommit(openPath, title)}
+                onMoveToBody={() => editorRef.current?.focusAt(0)}
               />
             )}
             {hasTextEditor && (
@@ -4124,6 +4127,11 @@ export default function DocsEditorPanel({
                 onCreateLinkTarget={(target: string) => { void createLinkedNote(target); }}
                 onTagClick={handleTagClick}
                 onHeadingsChange={setDocHeadings}
+                onArrowUpAtTop={() => {
+                  if (!inlineTitleRef.current) return false;
+                  inlineTitleRef.current.focus();
+                  return true;
+                }}
                 toolbarExtra={
                   <div className="shrink-0 flex items-center gap-0.5">
                     <button

@@ -4,7 +4,7 @@
 // when unchanged) and changed to filter keystrokes and pasted text and to show the notice.
 // Rules and wording: lib/file-name.ts (the same rule the engine applies).
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useImperativeHandle, useRef, useState, type Ref } from "react";
 import { cleanPastedTitle, isRefusedTitleChar, nameProblemMessage } from "../lib/file-name.js";
 
 const NOTICE_MS = 3000;
@@ -12,15 +12,32 @@ export const REMOVED_CHARACTERS_NOTICE = "Removed characters that can't be in a 
 
 export type TitleCommitResult = { ok: true } | { ok: false; message: string };
 
+export interface DocsInlineTitleHandle {
+  /** Puts the caret at the end of the title (ArrowUp from the note's first line). */
+  focus(): void;
+}
+
 interface Props {
   /** The current title: the file name without its extension. */
   title: string;
   /** Rename the file to this title (already trimmed). */
   onCommit: (title: string) => Promise<TitleCommitResult>;
+  /** Move the caret into the note (Enter after the rename, or ArrowDown). */
+  onMoveToBody?: () => void;
+  ref?: Ref<DocsInlineTitleHandle>;
 }
 
-export default function DocsInlineTitle({ title, onCommit }: Props) {
+export default function DocsInlineTitle({ title, onCommit, onMoveToBody, ref }: Props) {
   const inputRef = useRef<HTMLInputElement>(null);
+  useImperativeHandle(ref, () => ({
+    focus: () => {
+      const input = inputRef.current;
+      if (!input) return;
+      input.focus();
+      const end = input.value.length;
+      input.setSelectionRange(end, end);
+    },
+  }), []);
   const [value, setValue] = useState(title);
   const [notice, setNotice] = useState("");
   const noticeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -93,10 +110,23 @@ export default function DocsInlineTitle({ title, onCommit }: Props) {
   }, [value, title, onCommit, restore, say]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLInputElement>) => {
+    // An IME (Korean, Japanese, ...) uses Enter and the arrows to finish composing.
+    if (e.nativeEvent.isComposing) {
+      e.stopPropagation();
+      return;
+    }
     if (e.key === "Enter") {
       e.preventDefault();
       e.stopPropagation();
-      void commit().then(() => inputRef.current?.blur());
+      void commit().then(() => {
+        if (onMoveToBody) onMoveToBody();
+        else inputRef.current?.blur();
+      });
+    } else if (e.key === "ArrowDown" && onMoveToBody && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
+      // Leaving the title blurs it, which commits the rename.
+      e.preventDefault();
+      e.stopPropagation();
+      onMoveToBody();
     } else if (e.key === "Escape") {
       e.preventDefault();
       e.stopPropagation();

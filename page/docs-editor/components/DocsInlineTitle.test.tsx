@@ -131,4 +131,37 @@ describe("DocsInlineTitle", () => {
     expect(input().value).toBe("Roadmap");
   });
 
+  it("Enter renames, then moves the caret into the note; ArrowDown moves without Enter", async () => {
+    const onCommit = vi.fn(async () => ({ ok: true as const }));
+    const onMoveToBody = vi.fn();
+    act(() => root.render(<DocsInlineTitle title="Plan" onCommit={onCommit} onMoveToBody={onMoveToBody} />));
+    setValue("Roadmap");
+    key("Enter");
+    await flush();
+    expect(onCommit).toHaveBeenCalledWith("Roadmap");
+    expect(onMoveToBody).toHaveBeenCalledTimes(1);
+    key("ArrowDown");
+    expect(onMoveToBody).toHaveBeenCalledTimes(2);
+  });
+
+  it("Enter that finishes IME composition stays in the title", async () => {
+    const onCommit = vi.fn(async () => ({ ok: true as const }));
+    const onMoveToBody = vi.fn();
+    act(() => root.render(<DocsInlineTitle title="Plan" onCommit={onCommit} onMoveToBody={onMoveToBody} />));
+    setValue("계획");
+    act(() => {
+      input().dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", isComposing: true, bubbles: true, cancelable: true }));
+    });
+    await flush();
+    expect(onCommit).not.toHaveBeenCalled();
+    expect(onMoveToBody).not.toHaveBeenCalled();
+  });
+
+  it("focus() from the note puts the caret at the end of the title", () => {
+    const handle: { current: import("./DocsInlineTitle").DocsInlineTitleHandle | null } = { current: null };
+    act(() => root.render(<DocsInlineTitle title="Plan" onCommit={vi.fn()} ref={handle} />));
+    act(() => handle.current!.focus());
+    expect(document.activeElement).toBe(input());
+    expect(input().selectionStart).toBe(4);
+  });
 });

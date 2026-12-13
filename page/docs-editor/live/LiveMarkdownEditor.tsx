@@ -113,6 +113,8 @@ export interface LiveMarkdownEditorProps {
   onCreateLinkTarget?: (target: string) => void;
   onTagClick?: (tag: string) => void;
   onHeadingsChange?: (headings: LiveHeading[]) => void;
+  /** ArrowUp on the first visual line, with no selection. Return true when it moved the focus. */
+  onArrowUpAtTop?: () => boolean;
   toolbarContainer?: HTMLElement | null;
   toolbarExtra?: React.ReactNode;
   /** Persists `{scrollTop, anchor, head}` per document (applet state `ui:live:<stateId>`). */
@@ -169,6 +171,19 @@ const FENCE_LANGUAGES = [
   LanguageDescription.of({ name: "SQL", alias: ["sql", "sqlite", "postgres", "mysql"], support: sql() }),
   LanguageDescription.of({ name: "Rust", alias: ["rs", "rust"], support: rust() }),
 ];
+
+/** ArrowUp leaves the editor (to the title above it) only from the first visual line. */
+export function arrowUpAtTop(view: EditorView, leave: (() => boolean) | undefined): boolean {
+  if (!leave) return false;
+  const { main, ranges } = view.state.selection;
+  if (ranges.length > 1 || !main.empty) return false;
+  if (view.state.doc.lineAt(main.head).number !== 1) return false;
+  // A wrapped first line: only its first visual row leaves.
+  const here = view.coordsAtPos(main.head);
+  const start = view.coordsAtPos(0);
+  if (here && start && here.top > start.top + 1) return false;
+  return leave();
+}
 
 function lineSeparatorFor(text: string): string | undefined {
   const crlf = text.split("\r\n").length - 1;
@@ -403,6 +418,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
         { key: "Mod-Shift-h", run: (view) => toggleInline(view, "==") },
         { key: "Mod-k", run: (view) => editLink(view) },
         ...completionKeymap,
+        { key: "ArrowUp", run: (view) => arrowUpAtTop(view, propsRef.current.onArrowUpAtTop) },
         ...historyKeymap,
         indentWithTab,
         ...defaultKeymap,
