@@ -141,7 +141,7 @@ export default function DocsInlineTitle({ title, onCommit, onMoveToBody, ref }: 
 
   return (
     <div
-      className="comp-docs-inline-title shrink-0 px-4 pt-3"
+      className="comp-docs-inline-title shrink-0 px-4"
     >
       <input
         ref={inputRef}
