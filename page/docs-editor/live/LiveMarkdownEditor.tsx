@@ -117,6 +117,8 @@ export interface LiveMarkdownEditorProps {
   onArrowUpAtTop?: () => boolean;
   toolbarContainer?: HTMLElement | null;
   toolbarExtra?: React.ReactNode;
+  /** Shown above the text inside the editor's scroll area, so it scrolls away with the document. */
+  scrollHeader?: React.ReactNode;
   /** Persists `{scrollTop, anchor, head}` per document (applet state `ui:live:<stateId>`). */
   stateId?: string;
   readOnly?: boolean;
@@ -209,7 +211,8 @@ function findInText(text: string, query: string, opts?: { regex?: boolean; caseS
 }
 
 export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdownEditorProps>(function LiveMarkdownEditor(props, ref) {
-  const { toolbarContainer, toolbarExtra, stateId, readOnly = false, sourceMode = false, className } = props;
+  const { toolbarContainer, toolbarExtra, scrollHeader, stateId, readOnly = false, sourceMode = false, className } = props;
+  const [scrollHeaderHost, setScrollHeaderHost] = useState<HTMLElement | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
   const hostRef = useRef<LivePreviewHost>({});
@@ -477,6 +480,12 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     if (!parent) return;
     const view = new EditorView({ state: createState(""), parent });
     viewRef.current = view;
+    // The scroll header sits in CodeMirror's scroller before the content. CodeMirror listens on
+    // its content element only, so the header's own input and keys stay its own.
+    const headerHost = document.createElement("div");
+    headerHost.className = "comp-docs-live-editor__scroll-header";
+    view.scrollDOM.insertBefore(headerHost, view.contentDOM);
+    setScrollHeaderHost(headerHost);
     // A classic (non-overlay) scrollbar narrows the column on one side; the stylesheet pads the
     // other side by the same width so the body stays centred under the title.
     let scrollbar = -1;
@@ -499,6 +508,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       if (viewSaveTimerRef.current) clearTimeout(viewSaveTimerRef.current);
       viewRef.current = null;
       scrollbarObserver.disconnect();
+      headerHost.remove();
       view.destroy();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -689,6 +699,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     <div className={`comp-docs-live-editor markdown-editor flex min-h-0 flex-col ${className ?? ""}`}>
       {toolbarContainer ? createPortal(toolbar, toolbarContainer) : toolbar}
       <div ref={parentRef} className="comp-docs-live-editor__body markdown-editor-content min-h-0 flex-1" />
+      {scrollHeaderHost && scrollHeader ? createPortal(scrollHeader, scrollHeaderHost) : null}
     </div>
   );
 });

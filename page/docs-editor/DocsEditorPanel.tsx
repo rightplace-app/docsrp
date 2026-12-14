@@ -3723,6 +3723,7 @@ export default function DocsEditorPanel({
         collapsible
         collapsed={navCollapsed}
         onCollapsedChange={setNavCollapsed}
+        collapseToggleSide="start"
         lockFlyout={!!ctxMenu || !!inlineInput || !!newDocumentFolder}
         headerLeading={folderSync && <DocsSyncControl sync={folderSync} files={folderSync.files} />}
         headerActions={
@@ -4000,15 +4001,6 @@ export default function DocsEditorPanel({
                 basePath={folderPath}
               />
             )}
-            {openPath && openIsMarkdown && (
-              <DocsInlineTitle
-                key={openPath}
-                title={displayName(markdownName, "file")}
-                ref={inlineTitleRef}
-                onCommit={(title) => handleTitleCommit(openPath, title)}
-                onMoveToBody={() => editorRef.current?.focusAt(0)}
-              />
-            )}
             {hasTextEditor && (
               <div className="contents"
                 onPointerOver={showGraph ? event => setHoveredWikiLink((event.target as Element).closest<HTMLElement>("[data-wiki-link]")) : undefined}
@@ -4016,6 +4008,15 @@ export default function DocsEditorPanel({
               <LiveMarkdownEditor
                 ref={editorRef}
                 toolbarContainer={toolbarContainer}
+                scrollHeader={openPath && openIsMarkdown ? (
+                  <DocsInlineTitle
+                    key={openPath}
+                    title={displayName(markdownName, "file")}
+                    ref={inlineTitleRef}
+                    onCommit={(title) => handleTitleCommit(openPath, title)}
+                    onMoveToBody={() => editorRef.current?.focusAt(0)}
+                  />
+                ) : undefined}
                 stateId={
                   persistedOpenFilePath
                     ? `docs:${folderPath}:${persistedOpenFilePath}`

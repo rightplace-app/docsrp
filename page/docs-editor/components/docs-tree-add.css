@@ -3,6 +3,16 @@
   scrollbar-gutter: auto;
 }
 
+/* Header icons of the Docs tree (its actions and the navigator's hide/pin and show toggles): 14px with
+   a 1.5 stroke. The navigator header sizes every button icon to 16px; these rules are more specific. */
+.comp-docs-nav :is(.comp-file-navigator__header, .comp-file-navigator__flyout-header)
+  :is(.comp-docs-nav__action, .comp-file-navigator__collapse-btn) svg,
+.comp-docs-nav .comp-file-navigator__expand-btn svg {
+  width: 14px;
+  height: 14px;
+  stroke-width: 1.5;
+}
+
 /* "+" on a folder row of the Docs tree: shown on hover or keyboard focus, as in the sidebar. */
 .comp-docs-nav__add {
   display: inline-flex;

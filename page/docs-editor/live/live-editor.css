@@ -38,6 +38,13 @@
   font-family: inherit;
   line-height: 1.7;
   overflow: auto;
+  /* The scroll header (the Docs title) stacks above the content and scrolls with it. */
+  flex-direction: column;
+}
+
+.comp-docs-live-editor__scroll-header {
+  width: 100%;
+  flex-shrink: 0;
 }
 
 .comp-docs-live-editor .cm-content {
@@ -47,6 +54,8 @@
   margin-inline: auto;
   /* Same inline padding as the title (px-4). */
   padding: 0.5rem 1rem 40vh;
+  /* Fills the rest of the scroller (flex-grow) instead of a full height of its own below the header. */
+  min-height: 0;
   caret-color: var(--foreground);
   font-family: inherit;
 }

@@ -6,9 +6,11 @@
   margin-inline: auto;
 }
 
-/* Room between the toolbar and the title; it follows the document text size. */
-.comp-docs-editor .comp-docs-inline-title {
-  padding-top: calc(1.5 * var(--rp-doc-text-size));
+/* The title scrolls with the note inside the live editor, where the text size is already applied:
+   it takes the column width the editor resolved at the unscaled size (--rp-live-line-width),
+   so its edges match the body's at every text size. */
+.comp-docs-editor .comp-docs-live-editor .comp-docs-inline-title {
+  max-width: var(--rp-live-line-width);
 }
 
 .comp-docs-editor .markdown-editor .tiptap {
@@ -16,8 +18,14 @@
 }
 
 .comp-docs-editor .comp-docs-inline-title__input {
-  font-size: calc(1.875 * var(--rp-doc-text-size));
+  /* The title sits in the editor's scroller, which already has the document text size. */
+  font-size: 1.875em;
   line-height: 1.3;
+  /* Room between the toolbar and the title: 1.5x the document text size
+     (0.8 x the title's 1.875). --rp-doc-text-size is a percentage, which in
+     padding or margin would mean a share of the column width, so it is
+     never used for spacing directly. */
+  margin-top: 0.8em;
   /* A textarea sized to its wrapped text by DocsInlineTitle: no scroll bar, no resize handle. */
   display: block;
   font-family: inherit;
