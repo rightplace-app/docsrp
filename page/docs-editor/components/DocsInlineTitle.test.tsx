@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 // The inline title above a note: the title IS the file name, so forbidden characters never enter
-// it, pasted text is cleaned, Enter/blur rename, Esc and an empty title restore the old name.
+// it, pasted text is cleaned, Enter/blur rename, Esc and an empty title restores the old name.
+// A long title wraps (a textarea), but a line break never enters it.
 
 import { act } from "react";
 import { createRoot, type Root } from "react-dom/client";
@@ -23,7 +24,7 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const input = () => container.querySelector<HTMLInputElement>(".comp-docs-inline-title__input")!;
+const input = () => container.querySelector<HTMLTextAreaElement>(".comp-docs-inline-title__input")!;
 const notice = () => container.querySelector(".comp-docs-inline-title__notice")!.textContent;
 
 function mount(onCommit: (title: string) => Promise<TitleCommitResult>, title = "Plan") {
@@ -31,7 +32,7 @@ function mount(onCommit: (title: string) => Promise<TitleCommitResult>, title = 
 }
 
 function setValue(value: string) {
-  const setter = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!;
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")!.set!;
   act(() => {
     setter.call(input(), value);
     input().dispatchEvent(new Event("input", { bubbles: true }));
@@ -82,6 +83,19 @@ describe("DocsInlineTitle", () => {
     act(() => { input().dispatchEvent(paste); });
     expect(input().value).toBe("Q1 plan2026");
     expect(notice()).toBe(REMOVED_CHARACTERS_NOTICE);
+  });
+
+  it("is a textarea that wraps a long title, and a line break never enters it", () => {
+    mount(vi.fn(async () => ({ ok: true as const })));
+    expect(input().tagName).toBe("TEXTAREA");
+    setValue("First line\nsecond\r\nthird");
+    expect(input().value).toBe("First line second third");
+    const lineBreak = new InputEvent("beforeinput", { inputType: "insertLineBreak", bubbles: true, cancelable: true });
+    act(() => { input().dispatchEvent(lineBreak); });
+    expect(lineBreak.defaultPrevented).toBe(true);
+    const paragraph = new InputEvent("beforeinput", { inputType: "insertParagraph", bubbles: true, cancelable: true });
+    act(() => { input().dispatchEvent(paragraph); });
+    expect(paragraph.defaultPrevented).toBe(true);
   });
 
   it("Enter renames with the trimmed title", async () => {

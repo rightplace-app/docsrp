@@ -120,11 +120,15 @@ export function listen<T = unknown>(name: string, cb: EventCallback<T>): Promise
   return Promise.resolve(off ?? (() => {}));
 }
 
-/** The system Open dialog (ctx.sdk.dialog): a path, paths, or null. */
-export async function openDialog(opts: { multiple?: boolean; directory?: boolean; filters?: Array<{ name: string; extensions: string[] }>; title?: string }): Promise<string | string[] | null> {
+/**
+ * The system Open dialog (ctx.sdk.dialog): a path, paths, or null. `filesAndDirectories`: files
+ * and folders in one picker where the system has one (macOS); a Core without it opens the file
+ * picker.
+ */
+export async function openDialog(opts: { multiple?: boolean; directory?: boolean; filesAndDirectories?: boolean; filters?: Array<{ name: string; extensions: string[] }>; title?: string }): Promise<string | string[] | null> {
   const dialog = docsCtx().sdk.dialog;
   if (!dialog) return null;
-  return dialog.openFile({ multiple: opts.multiple, directory: opts.directory, filters: opts.filters });
+  return dialog.openFile({ multiple: opts.multiple, directory: opts.directory, filesAndDirectories: opts.filesAndDirectories, filters: opts.filters });
 }
 
 type DragDropEvent =

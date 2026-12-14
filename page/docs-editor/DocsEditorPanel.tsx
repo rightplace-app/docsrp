@@ -37,7 +37,7 @@ import { findNodeById } from "@rightplace/file-navigator";
 import { FileNavigator } from "@rightplace/file-navigator";
 import { sidebarNavigation } from "@rightplace/file-navigator";
 import type { FileNode } from "@rightplace/file-navigator";
-import { Button, ContextMenu, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, ResizeHandle, useResize, PromptTemplatesModal, ConfirmDialog, Modal } from "@rightplace/ui";
+import { Button, ContextMenu, ResizeHandle, useResize, PromptTemplatesModal, ConfirmDialog, Modal } from "@rightplace/ui";
 import { StockImagesPicker, buildAttribution, type NormalizedImage } from "@rightplace/stock-images-picker";
 import type { ContextMenuState, ContextMenuItem, PromptTemplateDescriptor, PromptTemplateSkillRef } from "@rightplace/ui";
 import { createFsHelpers } from "./lib/fs-source.js";
@@ -52,7 +52,6 @@ import { KIND_ICONS, KIND_ICON_CLASS, SOURCE_FILE_EXTENSIONS, displayName, docsK
 import { afterEdit, afterSave, loadedGuard, textToSave, type EditOrigin, type SaveGuard } from "./lib/save-guard.js";
 import { externalChangeAction, isOutsideChange } from "./lib/external-change.js";
 import { checkEntryName, collisionKey, nameProblemMessage, pathTooLong } from "./lib/file-name.js";
-import { portableRelativePaths } from "./lib/portable-upload.js";
 import { FileChangedError, FileUnavailableError, createGuardedWriter } from "./lib/guarded-write.js";
 import { openFileStateKey, openPathOfKey, renameChangesKind, renamedKey } from "./lib/rename-follow.js";
 import type { DocsSync } from "./lib/use-docs-sync.js";
@@ -83,7 +82,6 @@ import type { DocsDataSource } from "./adapter/index.js";
 import { convertFileSrc, getCurrentWebview, importFiles, listen, openDialog, revealItemInDir, startDrag } from "../host.js";
 import {
   ChevronRight,
-  Ellipsis,
   Star,
   StarOff,
   FilePlus,
@@ -317,25 +315,6 @@ const UPLOAD_EXTENSIONS = new Set([
   "xlsx", "xlsm", "xlsb", "xls", "ods",
 ]);
 
-function isAllowedUploadName(name: string): boolean {
-  const ext = name.split(".").pop()?.toLowerCase() ?? "";
-  return UPLOAD_EXTENSIONS.has(ext) || IMAGE_EXTENSIONS.has(ext);
-}
-
-/** Chunked ArrayBuffer → base64 (avoids call-stack overflow on large files). */
-function arrayBufferToBase64(buf: ArrayBuffer): string {
-  const bytes = new Uint8Array(buf);
-  let binary = "";
-  const CHUNK = 0x8000;
-  for (let i = 0; i < bytes.length; i += CHUNK) {
-    binary += String.fromCharCode.apply(
-      null,
-      bytes.subarray(i, i + CHUNK) as unknown as number[],
-    );
-  }
-  return btoa(binary);
-}
-
 /** Phantom (in-flight upload) tree row. Rendered greyed-out + disabled with a
  *  progress bar until the copy finishes, then removed. */
 interface UploadPhantom {
@@ -390,7 +369,6 @@ export default function DocsEditorPanel({
     readFileContent,
     writeFileContent,
     writeNewBinaryFile,
-    writeBase64File,
     createFolder,
     deleteEntry,
     renameEntry,
@@ -481,7 +459,6 @@ export default function DocsEditorPanel({
   const uploadCounterRef = useRef(0);
   const docsRootRef = useRef<HTMLDivElement>(null);
   const fileSearchInput = useRef<HTMLInputElement>(null);
-  const [navMenuOpen, setNavMenuOpen] = useState(false);
   const favoriteKey = "docs:favorites:" + (resourceId ?? folderPath);
   const [favorites, setFavorites] = useAppletUiState(ctx, favoriteKey, EMPTY_FAVORITES);
   const [favoritesCollapsed, setFavoritesCollapsed] = useAppletUiState(ctx, favoriteKey + ":collapsed", true);
@@ -3128,17 +3105,15 @@ export default function DocsEditorPanel({
     [browserMode, ctx.sdk?.clipboard, adapter, folderPath, projectId, openRel, ctxPaneId, ctxTabId, openFileRef, splitPane, closeTab, closePane],
   );
 
-  // ── Upload (files or folder) ────────────────────────────────────
-  // Copy document types (md / html / docx / pdf / csv / dbml / excel) AND
-  // images into the docs resource — mixed batches import together. A
+  // ── Upload (files and folders) ──────────────────────────────────
+  // One Upload: the system picker with files AND folders (Core's
+  // `filesAndDirectories` picker; on macOS one panel takes both, on Windows
+  // and Linux there is no such system dialog and it is the file picker, with
+  // folders brought in by drag and drop). The document and image extension
+  // filter limits files only. Each chosen item is copied by Core
+  // (copyFiles → localFiles.copyInto, a folder with everything in it; a name
+  // already in the folder gets a new one), then given its portable name. A
   // phantom tree row shows copy progress until it finishes.
-  //   Files  → Tauri native dialog with ENFORCED extension filters (the HTML
-  //            <input accept> is unreliable in WKWebView: it widens to "all
-  //            files" when an accept token has no UTI), then a NATIVE copy
-  //            (copyFiles → cmd_fs_copy_files, no byte IPC).
-  //   Folder → a hidden `webkitdirectory` <input> — the only way to recurse an
-  //            external folder (the host FS guard blocks reading outside
-  //            basePath). Folder pickers ignore `accept`, so we filter after.
 
   // Phantom-row lifecycle helpers.
   const beginPhantom = useCallback((name: string, total: number): string => {
@@ -3154,29 +3129,28 @@ export default function DocsEditorPanel({
     window.setTimeout(() => setUploads((prev) => prev.filter((u) => u.id !== id)), 600);
   }, []);
 
-  const handleUploadFiles = useCallback(async () => {
+  const handleUpload = useCallback(async () => {
     let selected: string | string[] | null;
     try {
-      selected = (await openDialog({
+      selected = await openDialog({
         multiple: true,
+        filesAndDirectories: true,
         // ONE combined filter — a filter per kind would restrict mixed
         // selection to a single active filter on Windows; combined lets
         // docs + images be picked together on every platform.
         filters: [
           { name: "Documents & Images", extensions: [...UPLOAD_EXTENSIONS, ...IMAGE_EXTENSIONS] },
         ],
-      })) as string | string[] | null;
+      });
     } catch (e) {
-      console.error("[docs] file dialog failed:", e);
+      console.error("[docs] upload dialog failed:", e);
       return;
     }
     if (!selected) return;
-    // Belt-and-suspenders: the native filter already restricts, but drop
-    // anything unexpected before copying.
-    const paths = (Array.isArray(selected) ? selected : [selected]).filter(isAllowedUploadName);
+    const paths = Array.isArray(selected) ? selected : [selected];
     if (paths.length === 0) return;
 
-    const topName = paths.length === 1 ? pathBasename(paths[0]) : `${paths.length} files`;
+    const topName = paths.length === 1 ? pathBasename(paths[0]) : `${paths.length} items`;
     const id = beginPhantom(topName, paths.length);
     const created: string[] = [];
     let copied = 0;
@@ -3186,7 +3160,7 @@ export default function DocsEditorPanel({
         const out = await copyFiles([p], folderPath, folderPath);
         if (out?.[0]) created.push(out[0]);
       } catch (e) {
-        console.error("[docs] file copy failed:", p, e);
+        console.error("[docs] upload copy failed:", p, e);
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
       }
       copied += 1;
@@ -3201,83 +3175,24 @@ export default function DocsEditorPanel({
     });
     const first = firstDoc ?? created.find(isImagePath);
     if (first) openFileByPath(first);
-    endPhantom(id);
-  }, [beginPhantom, bumpPhantom, endPhantom, copyFiles, folderPath, reloadFolder, openFileByPath]);
-
-  const handleUploadFolder = useCallback(async () => {
-    // Hidden webkitdirectory input → recursive File[] with webkitRelativePath.
-    const files: File[] = await new Promise((resolve) => {
-      const input = document.createElement("input");
-      input.type = "file";
-      input.style.display = "none";
-      input.multiple = true;
-      input.setAttribute("webkitdirectory", "");
-      input.setAttribute("directory", "");
-      let settled = false;
-      const done = (list: File[]) => {
-        if (settled) return;
-        settled = true;
-        cleanup();
-        resolve(list);
-      };
-      const onChange = () => done(Array.from(input.files ?? []));
-      const onCancel = () => done([]);
-      const onFocusBack = () => window.setTimeout(() => { if (!settled) done([]); }, 300);
-      function cleanup() {
-        input.removeEventListener("change", onChange);
-        input.removeEventListener("cancel", onCancel);
-        window.removeEventListener("focus", onFocusBack);
-        try { input.remove(); } catch { /* ignore */ }
-      }
-      input.addEventListener("change", onChange);
-      input.addEventListener("cancel", onCancel);
-      window.addEventListener("focus", onFocusBack);
-      document.body.appendChild(input);
-      input.click();
-    });
-    if (files.length === 0) return;
-
-    const allowed = files.filter((f) => isAllowedUploadName(f.name));
-    if (allowed.length === 0) return; // no docs or images — nothing to copy
-
-    const relOf = (f: File) =>
-      f.webkitRelativePath && f.webkitRelativePath.length > 0 ? f.webkitRelativePath : f.name;
-    // Every component gets its portable form (doc 94 rule N2), as the sync Mirror would name it.
-    const portablePaths = await portableRelativePaths(allowed.map(relOf), async (dir) => {
-      const entries = await adapter.listEntries({ path: dir ? pathJoin(folderPath, dir) : folderPath, basePath: folderPath, depth: 1 }, CALLER_PRESENTS_ERROR);
-      return (entries as Array<{ name?: string }>).map((entry) => entry.name ?? "");
-    });
-    const portableRel = (f: File) => portablePaths.get(relOf(f)) ?? relOf(f);
-    const topName = portableRel(allowed[0]).split("/")[0] || "Uploaded";
-    const id = beginPhantom(topName, allowed.length);
-
-    let copied = 0;
-    let firstError: string | undefined;
-    for (const file of allowed) {
-      const destPath = `${folderPath}/${portableRel(file)}`;
+    // Open (expand) the uploaded folders; don't select any file inside them.
+    const createdNames = new Set(created.map((p) => pathBasename(p)));
+    if (createdNames.size > 0) {
       try {
-        const ext = file.name.split(".").pop()?.toLowerCase() ?? "";
-        if (ext === "md" || ext === "markdown" || ext === "html" || ext === "htm") {
-          await runTrackedFileOperation(async () => writeFileContent(destPath, folderPath, await file.text()));
-        } else {
-          // Binary files (docx / pdf / excel / images): OOM-safe base64 write.
-          await runTrackedFileOperation(async () => writeBase64File(destPath, folderPath, arrayBufferToBase64(await file.arrayBuffer())));
+        const folders = await adapter.listEntries({ path: folderPath, basePath: folderPath, depth: 1, foldersOnly: true }, CALLER_PRESENTS_ERROR);
+        const folderIds = folders
+          .filter((entry) => entry.type === "folder" && createdNames.has(entry.name))
+          .map((entry) => `${folderPath}/${entry.name}`);
+        if (folderIds.length > 0) {
+          setExpandedFolders((prev) => [...prev, ...folderIds.filter((folderId) => !prev.includes(folderId))]);
+          for (const folderId of folderIds) loadChildren(folderId);
         }
       } catch (e) {
-        console.error("[docs] folder upload copy failed:", destPath, e);
-        if (!firstError) firstError = e instanceof Error ? e.message : String(e);
+        console.error("[docs] upload folder listing failed:", e);
       }
-      copied += 1;
-      bumpPhantom(id, copied, firstError);
     }
-
-    await reloadFolder(folderPath);
-    // Open (expand) the uploaded folder; don't select any file inside it.
-    const folderId = `${folderPath}/${topName}`;
-    setExpandedFolders((prev) => (prev.includes(folderId) ? prev : [...prev, folderId]));
-    loadChildren(folderId);
     endPhantom(id);
-  }, [adapter, beginPhantom, bumpPhantom, endPhantom, folderPath, writeFileContent, writeBase64File, reloadFolder, setExpandedFolders, loadChildren, runTrackedFileOperation]);
+  }, [adapter, beginPhantom, bumpPhantom, endPhantom, copyFiles, folderPath, reloadFolder, openFileByPath, setExpandedFolders, loadChildren]);
 
   // ── Callbacks for FileNavigator inline create / rename ──────────
   const handleCreateFile = async (name: string, kind: DocumentKind, saveLayout: boolean) => {
@@ -3808,7 +3723,7 @@ export default function DocsEditorPanel({
         collapsible
         collapsed={navCollapsed}
         onCollapsedChange={setNavCollapsed}
-        lockFlyout={!!ctxMenu || !!inlineInput || !!newDocumentFolder || navMenuOpen}
+        lockFlyout={!!ctxMenu || !!inlineInput || !!newDocumentFolder}
         headerLeading={folderSync && <DocsSyncControl sync={folderSync} files={folderSync.files} />}
         headerActions={
           <div className="comp-docs-nav__actions flex items-center gap-0.5">
@@ -3816,30 +3731,21 @@ export default function DocsEditorPanel({
               onClick={() => setNewDocumentFolder(folderPath)}>
               <FilePlus size={16} />
             </button>
-            <DropdownMenu open={navMenuOpen} onOpenChange={setNavMenuOpen}>
-              <DropdownMenuTrigger asChild>
-                <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="More file actions">
-                  <Ellipsis size={16} />
-                </button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end" collisionPadding={8}>
-                <DropdownMenuItem onSelect={() => {
-                  navSearch.clear();
-                  setInlineInput({ parentPath: folderPath, type: "folder" });
-                }}>
-                  <FolderPlus size={16} /> New folder
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void handleUploadFiles()}>
-                  <Upload size={16} /> Upload files
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={() => void handleUploadFolder()}>
-                  <FolderUp size={16} /> Upload folder
-                </DropdownMenuItem>
-                <DropdownMenuItem onSelect={openMediaLibrary}>
-                  <Images size={16} /> Media library
-                </DropdownMenuItem>
-              </DropdownMenuContent>
-            </DropdownMenu>
+            <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="New folder" title="New folder"
+              onClick={() => {
+                navSearch.clear();
+                setInlineInput({ parentPath: folderPath, type: "folder" });
+              }}>
+              <FolderPlus size={16} />
+            </button>
+            <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="Upload" title="Upload"
+              onClick={() => void handleUpload()}>
+              <Upload size={16} />
+            </button>
+            <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="Media library" title="Media library"
+              onClick={openMediaLibrary}>
+              <Images size={16} />
+            </button>
           </div>
         }
         panelContent={{
