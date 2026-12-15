@@ -57,7 +57,7 @@ import {
 } from "./commands.js";
 import { headingFolds } from "./headingFolds";
 import { editLink, linkPopover } from "./linkPopover.js";
-import { livePreview, livePreviewHost, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
+import { livePreview, livePreviewHost, type LiveImageClick, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
 import { countText, type LiveHeading, scanHeadings } from "./outline.js";
 import {
   findCount,
@@ -100,8 +100,8 @@ export interface LiveMarkdownEditorProps {
   onImageDrop?: (file: File) => Promise<string>;
   /** Called when an HTML5 file drop was handled by the editor, so a parallel native drop can skip duplicating it. */
   onHtmlImageDrop?: () => void;
-  /** Called with the Markdown source of an image when it is clicked. */
-  onImageClick?: (src: string) => void;
+  /** Called with the Markdown image and its document range when it is clicked. */
+  onImageClick?: (image: LiveImageClick) => void;
   onImagePaste?: (file: File) => Promise<string>;
   onImageInsert?: () => Promise<string | null>;
   captureImageInsertionGuard?: () => () => boolean;

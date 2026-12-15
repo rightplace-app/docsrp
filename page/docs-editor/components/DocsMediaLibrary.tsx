@@ -9,6 +9,9 @@ interface Props {
   previewUrl: (path: string) => string;
   /** Asset path to select when the modal opens (for example, clicking an image in the editor). */
   initialSelectedPath?: string | null;
+  initialAltText?: string;
+  /** True when choosing an image replaces the image that opened the library. */
+  replaceImage?: boolean;
   onImport?: () => Promise<boolean>;
   onInsert?: (asset: DocsMediaAsset, alt: string) => Promise<void>;
   describeImage?: boolean;
@@ -20,6 +23,8 @@ export default function DocsMediaLibrary({
   listAssets,
   previewUrl,
   initialSelectedPath,
+  initialAltText,
+  replaceImage,
   onImport,
   onInsert,
   describeImage,
@@ -28,7 +33,7 @@ export default function DocsMediaLibrary({
 }: Props) {
   const [query, setQuery] = useState("");
   const [selectedPath, setSelectedPath] = useState<string | null>(initialSelectedPath ?? null);
-  const [altText, setAltText] = useState("");
+  const [altText, setAltText] = useState(initialAltText ?? "");
   const [assets, setAssets] = useState<DocsMediaAsset[]>([]);
   const [revision, setRevision] = useState(0);
   const [loading, setLoading] = useState(true);
@@ -39,8 +44,11 @@ export default function DocsMediaLibrary({
   const selected = assets.find(({ path }) => path === selectedPath);
 
   useEffect(() => {
-    if (initialSelectedPath) setSelectedPath(initialSelectedPath);
-  }, [initialSelectedPath]);
+    if (initialSelectedPath) {
+      setSelectedPath(initialSelectedPath);
+      setAltText(initialAltText ?? "");
+    }
+  }, [initialSelectedPath, initialAltText]);
 
   useEffect(() => {
     const request = new AbortController();
@@ -156,7 +164,7 @@ export default function DocsMediaLibrary({
         </Button>
         {onInsert && <Button className="comp-docs-media-library__insert" type="button" size="sm" disabled={!selected || operation !== null}
           onClick={() => selected && void operate("insert", () => onInsert(selected, altText.trim()))}>
-          Insert image
+          {replaceImage ? "Replace" : "Insert image"}
         </Button>}
       </Modal.Footer>
     </Modal>

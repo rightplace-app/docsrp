@@ -18,11 +18,18 @@ import { redo, undo } from "@codemirror/commands";
 import { toggleTaskAt } from "./commands.js";
 import { applyTableOp, cellEdit, splitRow, tableCells } from "./table.js";
 
+export interface LiveImageClick {
+  src: string;
+  from: number;
+  to: number;
+  alt: string;
+}
+
 export interface LivePreviewHost {
   resolveImageSrc?: (src: string) => string;
   resolveWikiLink?: (target: string) => unknown | null;
   onWikiLinkClick?: (target: string, anchor?: string) => void;
-  onImageClick?: (src: string) => void;
+  onImageClick?: (image: LiveImageClick) => void;
   onTagClick?: (tag: string) => void;
   openLink?: (url: string) => void;
 }
@@ -96,8 +103,18 @@ class RuleWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(readonly src: string, readonly resolved: string, readonly alt: string, readonly width: string | null) { super(); }
-  eq(other: ImageWidget) { return other.src === this.src && other.resolved === this.resolved && other.alt === this.alt && other.width === this.width; }
+  constructor(
+    readonly src: string,
+    readonly resolved: string,
+    readonly alt: string,
+    readonly width: string | null,
+    readonly from: number,
+    readonly to: number,
+  ) { super(); }
+  eq(other: ImageWidget) {
+    return other.src === this.src && other.resolved === this.resolved && other.alt === this.alt
+      && other.width === this.width && other.from === this.from && other.to === this.to;
+  }
   toDOM(view: EditorView) {
     const wrap = document.createElement("span");
     wrap.className = "cm-rp-image";
@@ -114,7 +131,7 @@ class ImageWidget extends WidgetType {
       if (!host.onImageClick) return;
       event.preventDefault();
       event.stopPropagation();
-      host.onImageClick(this.src);
+      host.onImageClick({ src: this.src, from: this.from, to: this.to, alt: this.alt });
     });
     return wrap;
   }
@@ -239,7 +256,7 @@ function build(view: EditorView): DecorationSet {
             const src = state.sliceDoc(url.from, url.to);
             const alt = state.sliceDoc(marks[0].to, marks[1].from);
             const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
-            const widget = new ImageWidget(src, resolved, alt, null);
+            const widget = new ImageWidget(src, resolved, alt, null, node.from, node.to);
             out.push(Decoration.replace({ widget }).range(node.from, node.to));
             return false;
           }
@@ -320,7 +337,7 @@ function build(view: EditorView): DecorationSet {
               const start = node.from + m.index;
               const end = start + m[0].length;
               const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
-              const widget = new ImageWidget(src, resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"));
+              const widget = new ImageWidget(src, resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"), start, end);
               out.push(Decoration.replace({ widget }).range(start, end));
             }
             return false;

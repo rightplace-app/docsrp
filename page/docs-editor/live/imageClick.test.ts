@@ -5,7 +5,7 @@ import { EditorView } from "@codemirror/view";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
 import { livePreview, livePreviewHost } from "./livePreview";
 
-function makeView(doc: string, onImageClick?: (src: string) => void) {
+function makeView(doc: string, onImageClick?: (image: { src: string; from: number; to: number; alt: string }) => void) {
   const host = document.createElement("div");
   document.body.appendChild(host);
   const view = new EditorView({
@@ -26,7 +26,8 @@ describe("live preview image interaction", () => {
   it("renders the image without exposing its Markdown path and opens it on click", () => {
     const onImageClick = vi.fn();
     const src = "media/Screenshot%202026-12-15%20at%2010.29.15%E2%80%AFAM.png";
-    const { view, destroy } = makeView(`![](${src})`, onImageClick);
+    const doc = `![](${src})`;
+    const { view, destroy } = makeView(doc, onImageClick);
     try {
       const wrap = view.contentDOM.querySelector<HTMLElement>(".cm-rp-image")!;
       expect(wrap).toBeTruthy();
@@ -34,7 +35,7 @@ describe("live preview image interaction", () => {
       expect(wrap.querySelector("img")?.getAttribute("src")).toBe(`resolved:${src}`);
       expect(view.contentDOM.textContent).not.toContain("![](");
       wrap.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true, button: 0 }));
-      expect(onImageClick).toHaveBeenCalledWith(src);
+      expect(onImageClick).toHaveBeenCalledWith({ src, from: 0, to: doc.length, alt: "" });
     } finally {
       destroy();
     }

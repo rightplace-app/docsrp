@@ -2706,14 +2706,16 @@ export default function DocsEditorPanel({
   }, [copyImagesToMedia]);
 
   type MediaTarget =
-    | { kind: "markdown"; target: ReturnType<typeof captureImageTarget> }
+    | { kind: "markdown"; target: ReturnType<typeof captureImageTarget>; replace?: { from: number; to: number; alt: string } }
     | { kind: "canvas"; path: string | null; insert: (asset: DocsMediaAsset) => Promise<boolean> };
   const [mediaLibraryMode, setMediaLibraryMode] = useState<"manage" | MediaTarget["kind"] | null>(null);
   const [mediaLibraryInitialPath, setMediaLibraryInitialPath] = useState<string | null>(null);
+  const [mediaLibraryInitialAlt, setMediaLibraryInitialAlt] = useState("");
   const mediaTarget = useRef<MediaTarget | null>(null);
   const openMediaLibrary = useCallback(() => {
     mediaTarget.current = null;
     setMediaLibraryInitialPath(null);
+    setMediaLibraryInitialAlt("");
     setMediaLibraryMode("manage");
   }, []);
   const openMarkdownMediaLibrary = useCallback(() => {
@@ -2722,26 +2724,30 @@ export default function DocsEditorPanel({
     mediaTarget.current = { kind: "markdown", target };
     setImageNotice(null);
     setMediaLibraryInitialPath(null);
+    setMediaLibraryInitialAlt("");
     setMediaLibraryMode("markdown");
   }, [captureImageTarget]);
-  const openImageMediaLibrary = useCallback((src: string) => {
-    const assetPath = imageMarkdownSrcToPath(src, folderPath);
+  const openImageMediaLibrary = useCallback((image: { src: string; from: number; to: number; alt: string }) => {
+    const assetPath = imageMarkdownSrcToPath(image.src, folderPath);
     if (!assetPath) return;
     const target = captureImageTarget();
     if (!target.isCurrent()) return;
-    mediaTarget.current = { kind: "markdown", target };
+    mediaTarget.current = { kind: "markdown", target, replace: { from: image.from, to: image.to, alt: image.alt } };
     setImageNotice(null);
     setMediaLibraryInitialPath(assetPath);
+    setMediaLibraryInitialAlt(image.alt);
     setMediaLibraryMode("markdown");
   }, [captureImageTarget, folderPath]);
   const openCanvasMediaLibrary = useCallback((insert: (asset: DocsMediaAsset) => Promise<boolean>) => {
     mediaTarget.current = { kind: "canvas", path: openFileRef.current, insert };
     setMediaLibraryInitialPath(null);
+    setMediaLibraryInitialAlt("");
     setMediaLibraryMode("canvas");
   }, []);
   const closeMediaLibrary = useCallback(() => {
     mediaTarget.current = null;
     setMediaLibraryInitialPath(null);
+    setMediaLibraryInitialAlt("");
     setMediaLibraryMode(null);
   }, []);
   useEffect(() => () => { mediaTarget.current = null; }, []);
@@ -2778,7 +2784,15 @@ export default function DocsEditorPanel({
     if (!isCurrent()) throw new Error("The original document is no longer open.");
     const inserted = target.kind === "canvas"
       ? await target.insert(shared)
-      : target.target.editor?.insertImage(convertFileSrc(shared.path), alt);
+      : target.replace
+        ? (() => {
+            const editor = editorRef.current;
+            const url = convertFileSrc(shared.path);
+            if (!editor || !url) return false;
+            editor.insertImageAt({ from: target.replace.from, to: target.replace.to }, url, alt || target.replace.alt);
+            return true;
+          })()
+        : target.target.editor?.insertImage(convertFileSrc(shared.path), alt);
     if (!inserted) throw new Error("Could not insert the image in the document.");
     if (mediaTarget.current === target) closeMediaLibrary();
   }, [adapter, browserMode, closeMediaLibrary, copyImagesToMedia, folderPath]);
@@ -4437,6 +4451,8 @@ export default function DocsEditorPanel({
           listAssets={listMediaAssets}
           previewUrl={convertFileSrc}
           initialSelectedPath={mediaLibraryInitialPath}
+          initialAltText={mediaLibraryInitialAlt}
+          replaceImage={mediaTarget.current?.kind === "markdown" && Boolean(mediaTarget.current.replace)}
           onImport={browserMode ? undefined : importMediaAssets}
           onInsert={mediaLibraryMode === "manage" ? undefined : insertMediaAsset}
           describeImage={mediaLibraryMode === "markdown"}

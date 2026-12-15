@@ -61,6 +61,25 @@ describe("Docs media library", () => {
     expect(details.querySelector(".comp-docs-media-library__alt")).toBeTruthy();
   });
 
+  it("shows Replace instead of Insert image when opened from an existing image", async () => {
+    await act(async () => {
+      root.render(
+        <DocsMediaLibrary
+          listAssets={async () => assets}
+          previewUrl={(path) => path}
+          initialSelectedPath="/docs/media/Alpha.png"
+          initialAltText="Original"
+          replaceImage
+          onInsert={vi.fn()}
+          describeImage
+          onClose={vi.fn()}
+        />,
+      );
+    });
+    expect(container.querySelector(".comp-docs-media-library__insert")?.textContent).toBe("Replace");
+    expect(container.querySelector<HTMLInputElement>(".comp-docs-media-library__alt")?.value).toBe("Original");
+  });
+
   it("changes the detail panel when another thumbnail is selected", async () => {
     await act(async () => {
       root.render(
