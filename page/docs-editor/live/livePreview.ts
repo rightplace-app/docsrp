@@ -22,6 +22,7 @@ export interface LivePreviewHost {
   resolveImageSrc?: (src: string) => string;
   resolveWikiLink?: (target: string) => unknown | null;
   onWikiLinkClick?: (target: string, anchor?: string) => void;
+  onImageClick?: (src: string) => void;
   onTagClick?: (tag: string) => void;
   openLink?: (url: string) => void;
 }
@@ -95,17 +96,26 @@ class RuleWidget extends WidgetType {
 }
 
 class ImageWidget extends WidgetType {
-  constructor(readonly src: string, readonly alt: string, readonly width: string | null) { super(); }
-  eq(other: ImageWidget) { return other.src === this.src && other.alt === this.alt && other.width === this.width; }
-  toDOM() {
+  constructor(readonly src: string, readonly resolved: string, readonly alt: string, readonly width: string | null) { super(); }
+  eq(other: ImageWidget) { return other.src === this.src && other.resolved === this.resolved && other.alt === this.alt && other.width === this.width; }
+  toDOM(view: EditorView) {
     const wrap = document.createElement("span");
     wrap.className = "cm-rp-image";
+    wrap.dataset.rpImageSrc = this.src;
     const img = document.createElement("img");
-    img.src = this.src;
+    img.src = this.resolved;
     img.alt = this.alt;
     img.draggable = false;
     if (this.width) img.style.width = /^\d+$/.test(this.width) ? `${this.width}px` : this.width;
     wrap.appendChild(img);
+    wrap.addEventListener("mousedown", (event) => {
+      if (event.button !== 0 || view.state.readOnly) return;
+      const host = view.state.facet(livePreviewHost).current;
+      if (!host.onImageClick) return;
+      event.preventDefault();
+      event.stopPropagation();
+      host.onImageClick(this.src);
+    });
     return wrap;
   }
   get estimatedHeight() { return 200; }
@@ -229,12 +239,8 @@ function build(view: EditorView): DecorationSet {
             const src = state.sliceDoc(url.from, url.to);
             const alt = state.sliceDoc(marks[0].to, marks[1].from);
             const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
-            const widget = Decoration.widget({ widget: new ImageWidget(resolved, alt, null), side: 1 });
-            if (touches(state, node.from, node.to)) {
-              out.push(widget.range(node.to));
-            } else {
-              out.push(Decoration.replace({ widget: new ImageWidget(resolved, alt, null) }).range(node.from, node.to));
-            }
+            const widget = new ImageWidget(src, resolved, alt, null);
+            out.push(Decoration.replace({ widget }).range(node.from, node.to));
             return false;
           }
           case "ListMark": {
@@ -314,9 +320,8 @@ function build(view: EditorView): DecorationSet {
               const start = node.from + m.index;
               const end = start + m[0].length;
               const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
-              const widget = new ImageWidget(resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"));
-              if (touches(state, start, end)) out.push(Decoration.widget({ widget, side: 1 }).range(end));
-              else out.push(Decoration.replace({ widget }).range(start, end));
+              const widget = new ImageWidget(src, resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"));
+              out.push(Decoration.replace({ widget }).range(start, end));
             }
             return false;
           }

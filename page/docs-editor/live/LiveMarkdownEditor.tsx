@@ -100,6 +100,8 @@ export interface LiveMarkdownEditorProps {
   onImageDrop?: (file: File) => Promise<string>;
   /** Called when an HTML5 file drop was handled by the editor, so a parallel native drop can skip duplicating it. */
   onHtmlImageDrop?: () => void;
+  /** Called with the Markdown source of an image when it is clicked. */
+  onImageClick?: (src: string) => void;
   onImagePaste?: (file: File) => Promise<string>;
   onImageInsert?: () => Promise<string | null>;
   captureImageInsertionGuard?: () => () => boolean;
@@ -246,6 +248,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     resolveImageSrc: props.resolveImageSrc,
     resolveWikiLink: props.resolveWikiLink,
     onWikiLinkClick: props.onWikiLinkClick,
+    onImageClick: props.onImageClick,
     onTagClick: props.onTagClick,
     openLink: (url) => { window.open(url, "_blank", "noopener"); },
   };

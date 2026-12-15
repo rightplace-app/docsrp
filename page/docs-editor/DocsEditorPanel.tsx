@@ -265,6 +265,17 @@ function unresolveImageSrc(src: string, folderPath: string): string {
   return toMarkdownImageSrc(src, prefix);
 }
 
+function imageMarkdownSrcToPath(src: string, folderPath: string): string | null {
+  const raw = src.trim().replace(/^<|>$/g, "");
+  if (!raw || /^(https?:|data:)/i.test(raw)) return null;
+  let decoded = raw;
+  try { decoded = decodeURIComponent(raw); } catch { /* Keep the raw path. */ }
+  const absolute = decoded.startsWith("/")
+    ? decoded
+    : pathJoin(folderPath, ...decoded.split(/[\\/]/));
+  return containsDocsPath(folderPath, absolute) ? absolute : null;
+}
+
 /** True for `.html` / `.htm` paths — routed to the HTML View/Edit panel
  *  instead of the Tiptap markdown editor. */
 function isHtmlPath(path: string): boolean {
@@ -2698,9 +2709,11 @@ export default function DocsEditorPanel({
     | { kind: "markdown"; target: ReturnType<typeof captureImageTarget> }
     | { kind: "canvas"; path: string | null; insert: (asset: DocsMediaAsset) => Promise<boolean> };
   const [mediaLibraryMode, setMediaLibraryMode] = useState<"manage" | MediaTarget["kind"] | null>(null);
+  const [mediaLibraryInitialPath, setMediaLibraryInitialPath] = useState<string | null>(null);
   const mediaTarget = useRef<MediaTarget | null>(null);
   const openMediaLibrary = useCallback(() => {
     mediaTarget.current = null;
+    setMediaLibraryInitialPath(null);
     setMediaLibraryMode("manage");
   }, []);
   const openMarkdownMediaLibrary = useCallback(() => {
@@ -2708,14 +2721,27 @@ export default function DocsEditorPanel({
     if (!target.isCurrent()) return;
     mediaTarget.current = { kind: "markdown", target };
     setImageNotice(null);
+    setMediaLibraryInitialPath(null);
     setMediaLibraryMode("markdown");
   }, [captureImageTarget]);
+  const openImageMediaLibrary = useCallback((src: string) => {
+    const assetPath = imageMarkdownSrcToPath(src, folderPath);
+    if (!assetPath) return;
+    const target = captureImageTarget();
+    if (!target.isCurrent()) return;
+    mediaTarget.current = { kind: "markdown", target };
+    setImageNotice(null);
+    setMediaLibraryInitialPath(assetPath);
+    setMediaLibraryMode("markdown");
+  }, [captureImageTarget, folderPath]);
   const openCanvasMediaLibrary = useCallback((insert: (asset: DocsMediaAsset) => Promise<boolean>) => {
     mediaTarget.current = { kind: "canvas", path: openFileRef.current, insert };
+    setMediaLibraryInitialPath(null);
     setMediaLibraryMode("canvas");
   }, []);
   const closeMediaLibrary = useCallback(() => {
     mediaTarget.current = null;
+    setMediaLibraryInitialPath(null);
     setMediaLibraryMode(null);
   }, []);
   useEffect(() => () => { mediaTarget.current = null; }, []);
@@ -4179,6 +4205,7 @@ export default function DocsEditorPanel({
                 onChange={(body) => handleEditorChange(frontmatterRef.current + body, "text")}
                 onImageDrop={handleImageDrop}
                 onHtmlImageDrop={() => { htmlDropHandledAtRef.current = Date.now(); }}
+                onImageClick={openImageMediaLibrary}
                 onImagePaste={handleImagePaste}
                 onImageInsert={handleImageInsert}
                 captureImageInsertionGuard={captureImageInsertionGuard}
@@ -4409,6 +4436,7 @@ export default function DocsEditorPanel({
         <DocsMediaLibrary
           listAssets={listMediaAssets}
           previewUrl={convertFileSrc}
+          initialSelectedPath={mediaLibraryInitialPath}
           onImport={browserMode ? undefined : importMediaAssets}
           onInsert={mediaLibraryMode === "manage" ? undefined : insertMediaAsset}
           describeImage={mediaLibraryMode === "markdown"}

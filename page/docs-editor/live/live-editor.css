@@ -202,6 +202,7 @@
 .comp-docs-live-editor .cm-rp-image {
   display: block;
   padding: 0.25em 0;
+  cursor: pointer;
 }
 .comp-docs-live-editor .cm-rp-image img {
   display: block;
