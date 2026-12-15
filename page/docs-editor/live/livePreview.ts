@@ -29,10 +29,23 @@ export interface LivePreviewHost {
   resolveImageSrc?: (src: string) => string;
   resolveWikiLink?: (target: string) => unknown | null;
   onWikiLinkClick?: (target: string, anchor?: string) => void;
-  onImageClick?: (image: LiveImageClick) => void;
   onTagClick?: (tag: string) => void;
   openLink?: (url: string) => void;
 }
+
+/** Selects one Markdown image in the editor; null clears the selection. */
+export const setSelectedImageEffect = StateEffect.define<LiveImageClick | null>();
+
+export const selectedImageField = StateField.define<LiveImageClick | null>({
+  create: () => null,
+  update(value, tr) {
+    let next = value;
+    for (const effect of tr.effects) if (effect.is(setSelectedImageEffect)) next = effect.value;
+    if (!next) return null;
+    if (tr.docChanged) return null;
+    return next;
+  },
+});
 
 /** The host callbacks, read at draw and click time (the editor updates the ref). */
 export const livePreviewHost = Facet.define<{ current: LivePreviewHost }, { current: LivePreviewHost }>({
@@ -110,15 +123,19 @@ class ImageWidget extends WidgetType {
     readonly width: string | null,
     readonly from: number,
     readonly to: number,
+    readonly selected: boolean,
   ) { super(); }
   eq(other: ImageWidget) {
     return other.src === this.src && other.resolved === this.resolved && other.alt === this.alt
-      && other.width === this.width && other.from === this.from && other.to === this.to;
+      && other.width === this.width && other.from === this.from && other.to === this.to
+      && other.selected === this.selected;
   }
   toDOM(view: EditorView) {
     const wrap = document.createElement("span");
-    wrap.className = "cm-rp-image";
+    wrap.className = this.selected ? "cm-rp-image cm-rp-image--selected" : "cm-rp-image";
     wrap.dataset.rpImageSrc = this.src;
+    wrap.dataset.rpImageFrom = String(this.from);
+    wrap.dataset.rpImageTo = String(this.to);
     const img = document.createElement("img");
     img.src = this.resolved;
     img.alt = this.alt;
@@ -127,11 +144,11 @@ class ImageWidget extends WidgetType {
     wrap.appendChild(img);
     wrap.addEventListener("mousedown", (event) => {
       if (event.button !== 0 || view.state.readOnly) return;
-      const host = view.state.facet(livePreviewHost).current;
-      if (!host.onImageClick) return;
       event.preventDefault();
       event.stopPropagation();
-      host.onImageClick({ src: this.src, from: this.from, to: this.to, alt: this.alt });
+      view.dispatch({
+        effects: setSelectedImageEffect.of({ src: this.src, from: this.from, to: this.to, alt: this.alt }),
+      });
     });
     return wrap;
   }
@@ -178,6 +195,7 @@ function build(view: EditorView): DecorationSet {
   const { state } = view;
   if (state.field(sourceModeField, false)) return Decoration.none;
   const host = state.facet(livePreviewHost).current;
+  const selectedImage = state.field(selectedImageField, false);
   const out: Range<Decoration>[] = [];
   const tree = syntaxTree(state);
   selectionShown = view.hasFocus;
@@ -256,7 +274,8 @@ function build(view: EditorView): DecorationSet {
             const src = state.sliceDoc(url.from, url.to);
             const alt = state.sliceDoc(marks[0].to, marks[1].from);
             const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
-            const widget = new ImageWidget(src, resolved, alt, null, node.from, node.to);
+            const selected = selectedImage?.from === node.from && selectedImage?.to === node.to;
+            const widget = new ImageWidget(src, resolved, alt, null, node.from, node.to, selected);
             out.push(Decoration.replace({ widget }).range(node.from, node.to));
             return false;
           }
@@ -337,7 +356,8 @@ function build(view: EditorView): DecorationSet {
               const start = node.from + m.index;
               const end = start + m[0].length;
               const resolved = host.resolveImageSrc ? host.resolveImageSrc(src) : src;
-              const widget = new ImageWidget(src, resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"), start, end);
+              const selected = selectedImage?.from === start && selectedImage?.to === end;
+              const widget = new ImageWidget(src, resolved, attr(m[0], "alt") ?? "", attr(m[0], "width"), start, end, selected);
               out.push(Decoration.replace({ widget }).range(start, end));
             }
             return false;
@@ -419,7 +439,8 @@ const inlinePreview = ViewPlugin.fromClass(
       if (
         update.docChanged || update.viewportChanged || update.selectionSet || update.focusChanged ||
         syntaxTree(update.startState) !== syntaxTree(update.state) ||
-        update.startState.field(sourceModeField, false) !== update.state.field(sourceModeField, false)
+        update.startState.field(sourceModeField, false) !== update.state.field(sourceModeField, false) ||
+        update.startState.field(selectedImageField, false) !== update.state.field(selectedImageField, false)
       ) {
         this.decorations = build(update.view);
       }
@@ -877,6 +898,9 @@ const clicks = EditorView.domEventHandlers({
     const target = event.target as HTMLElement | null;
     if (!target || event.button !== 0) return false;
     const host = view.state.facet(livePreviewHost).current;
+    if (view.state.field(selectedImageField, false) && !target.closest(".cm-rp-image")) {
+      view.dispatch({ effects: setSelectedImageEffect.of(null) });
+    }
     const wiki = target.closest<HTMLElement>("[data-wiki-link]");
     if (wiki) {
       // A shown link opens on click; while its Markdown is shown (being edited), on Cmd/Ctrl+click.
@@ -904,5 +928,5 @@ const clicks = EditorView.domEventHandlers({
 });
 
 export function livePreview(): Extension {
-  return [sourceModeField, focusField, focusReporter, inlinePreview, tableField, tableRegion, clicks];
+  return [sourceModeField, focusField, focusReporter, selectedImageField, inlinePreview, tableField, tableRegion, clicks];
 }

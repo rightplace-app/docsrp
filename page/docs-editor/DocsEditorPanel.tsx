@@ -4219,7 +4219,7 @@ export default function DocsEditorPanel({
                 onChange={(body) => handleEditorChange(frontmatterRef.current + body, "text")}
                 onImageDrop={handleImageDrop}
                 onHtmlImageDrop={() => { htmlDropHandledAtRef.current = Date.now(); }}
-                onImageClick={openImageMediaLibrary}
+                onImageReplace={openImageMediaLibrary}
                 onImagePaste={handleImagePaste}
                 onImageInsert={handleImageInsert}
                 captureImageInsertionGuard={captureImageInsertionGuard}

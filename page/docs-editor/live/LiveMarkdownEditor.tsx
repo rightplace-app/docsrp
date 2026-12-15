@@ -36,11 +36,14 @@ import {
   List,
   ListOrdered,
   Minus,
+  Move,
   Quote,
   Redo2,
+  Replace as ReplaceIcon,
   SquareCode,
   Strikethrough,
   Table as TableIcon,
+  Trash2,
   Undo2,
 } from "lucide-react";
 import {
@@ -57,7 +60,7 @@ import {
 } from "./commands.js";
 import { headingFolds } from "./headingFolds";
 import { editLink, linkPopover } from "./linkPopover.js";
-import { livePreview, livePreviewHost, type LiveImageClick, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
+import { livePreview, livePreviewHost, selectedImageField, setSelectedImageEffect, type LiveImageClick, type LivePreviewHost, sourceModeEffect } from "./livePreview.js";
 import { countText, type LiveHeading, scanHeadings } from "./outline.js";
 import {
   findCount,
@@ -100,8 +103,8 @@ export interface LiveMarkdownEditorProps {
   onImageDrop?: (file: File) => Promise<string>;
   /** Called when an HTML5 file drop was handled by the editor, so a parallel native drop can skip duplicating it. */
   onHtmlImageDrop?: () => void;
-  /** Called with the Markdown image and its document range when it is clicked. */
-  onImageClick?: (image: LiveImageClick) => void;
+  /** Called when the selected image's Replace action is chosen. */
+  onImageReplace?: (image: LiveImageClick) => void;
   onImagePaste?: (file: File) => Promise<string>;
   onImageInsert?: () => Promise<string | null>;
   captureImageInsertionGuard?: () => () => boolean;
@@ -241,6 +244,8 @@ function findInText(text: string, query: string, opts?: { regex?: boolean; caseS
 export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdownEditorProps>(function LiveMarkdownEditor(props, ref) {
   const { toolbarContainer, toolbarExtra, scrollHeader, stateId, readOnly = false, sourceMode = false, className } = props;
   const [scrollHeaderHost, setScrollHeaderHost] = useState<HTMLElement | null>(null);
+  const [selectedImage, setSelectedImage] = useState<LiveImageClick | null>(null);
+  const [imageToolbarPos, setImageToolbarPos] = useState<{ left: number; top: number } | null>(null);
   const propsRef = useRef(props);
   propsRef.current = props;
   const hostRef = useRef<LivePreviewHost>({});
@@ -248,7 +253,6 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     resolveImageSrc: props.resolveImageSrc,
     resolveWikiLink: props.resolveWikiLink,
     onWikiLinkClick: props.onWikiLinkClick,
-    onImageClick: props.onImageClick,
     onTagClick: props.onTagClick,
     openLink: (url) => { window.open(url, "_blank", "noopener"); },
   };
@@ -456,6 +460,8 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
         ...defaultKeymap,
       ]),
       EditorView.updateListener.of((update) => {
+        const nextImage = update.state.field(selectedImageField, false) ?? null;
+        setSelectedImage((previous) => previous === nextImage ? previous : nextImage);
         if (update.docChanged && !loadingRef.current) {
           emitChange(update.view);
           scheduleOutline(update.state.doc.length > LARGE_DOC ? 1000 : OUTLINE_MS);
@@ -745,6 +751,94 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     if (view && !readOnly) command(view);
   };
 
+  useEffect(() => {
+    if (!selectedImage || readOnly) {
+      setImageToolbarPos(null);
+      return;
+    }
+    const view = viewRef.current;
+    if (!view) return;
+    let frame = 0;
+    const place = () => {
+      const element = view.contentDOM.querySelector<HTMLElement>(".cm-rp-image--selected");
+      if (!element) {
+        setImageToolbarPos(null);
+        return;
+      }
+      const rect = element.getBoundingClientRect();
+      setImageToolbarPos({ left: Math.max(4, rect.left + 6), top: Math.max(4, rect.top + 6) });
+    };
+    const schedule = () => {
+      cancelAnimationFrame(frame);
+      frame = requestAnimationFrame(place);
+    };
+    place();
+    view.scrollDOM.addEventListener("scroll", schedule, { passive: true });
+    window.addEventListener("resize", schedule);
+    return () => {
+      cancelAnimationFrame(frame);
+      view.scrollDOM.removeEventListener("scroll", schedule);
+      window.removeEventListener("resize", schedule);
+    };
+  }, [selectedImage, readOnly]);
+
+  const deleteSelectedImage = (image: LiveImageClick) => {
+    const view = viewRef.current;
+    if (!view || view.state.readOnly) return;
+    deleteImageMarkdown(view, image);
+    view.focus();
+  };
+
+  const beginImageDrag = (event: React.PointerEvent<HTMLButtonElement>, image: LiveImageClick) => {
+    if (event.button !== 0) return;
+    event.preventDefault();
+    event.stopPropagation();
+    const view = viewRef.current;
+    if (!view || view.state.readOnly) return;
+    const pointerId = event.pointerId;
+    const startX = event.clientX;
+    const startY = event.clientY;
+    let active = false;
+    let ghost: HTMLDivElement | null = null;
+    const cleanup = () => {
+      window.removeEventListener("pointermove", onMove, true);
+      window.removeEventListener("pointerup", onUp, true);
+      window.removeEventListener("pointercancel", onCancel, true);
+      ghost?.remove();
+      ghost = null;
+      document.body.style.cursor = "";
+    };
+    const onMove = (moveEvent: PointerEvent) => {
+      if (moveEvent.pointerId !== pointerId) return;
+      if (!active && Math.hypot(moveEvent.clientX - startX, moveEvent.clientY - startY) < 4) return;
+      if (!active) {
+        active = true;
+        document.body.style.cursor = "grabbing";
+        ghost = document.createElement("div");
+        ghost.className = "comp-docs-live-image-drag-ghost";
+        ghost.textContent = image.alt || "Move image";
+        document.body.appendChild(ghost);
+      }
+      if (ghost) ghost.style.transform = `translate(${moveEvent.clientX + 12}px, ${moveEvent.clientY + 12}px)`;
+      moveEvent.preventDefault();
+    };
+    const onUp = (upEvent: PointerEvent) => {
+      if (upEvent.pointerId !== pointerId) return;
+      if (active) {
+        const target = view.posAtCoords({ x: upEvent.clientX, y: upEvent.clientY });
+        if (target !== null) moveImageMarkdown(view, image, target);
+      }
+      cleanup();
+    };
+    const onCancel = (cancelEvent: PointerEvent) => {
+      if (cancelEvent.pointerId !== pointerId) return;
+      cleanup();
+    };
+    window.addEventListener("pointermove", onMove, true);
+    window.addEventListener("pointerup", onUp, true);
+    window.addEventListener("pointercancel", onCancel, true);
+  };
+
   const toolbar = (
     <div className="comp-docs-live-toolbar scrollbar-none flex min-w-0 flex-1 items-center gap-0.5 overflow-x-auto px-1" style={{ height: "var(--toolbar-height)" }}>
       <HeadingMenu level={headingLevel} onPick={(level) => { const v = viewRef.current; if (v && !readOnly) setHeading(v, level); }} />
@@ -788,6 +882,30 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     <div className={`comp-docs-live-editor markdown-editor flex min-h-0 flex-col ${className ?? ""}`}>
       {toolbarContainer ? createPortal(toolbar, toolbarContainer) : toolbar}
       <div ref={parentRef} className="comp-docs-live-editor__body markdown-editor-content min-h-0 flex-1" />
+      {selectedImage && imageToolbarPos && !readOnly && (
+        <div
+          className="comp-docs-live-image-toolbar fixed z-[60] flex items-center gap-0.5 rounded-md border border-border bg-card/95 p-0.5 shadow-md"
+          style={{ left: imageToolbarPos.left, top: imageToolbarPos.top }}
+          role="toolbar"
+          aria-label="Image actions"
+          onMouseDown={(event) => event.preventDefault()}
+        >
+          <button type="button" className="comp-docs-live-image-toolbar__button comp-docs-live-image-toolbar__move flex h-6 w-6 cursor-grab items-center justify-center rounded opacity-80 hover:bg-foreground/[0.08] hover:opacity-100"
+            title="Drag to move image" aria-label="Drag to move image"
+            onPointerDown={(event) => beginImageDrag(event, selectedImage)}>
+            <Move size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="comp-docs-live-image-toolbar__button comp-docs-live-image-toolbar__delete flex h-6 w-6 items-center justify-center rounded opacity-80 hover:bg-foreground/[0.08] hover:opacity-100"
+            title="Delete image" aria-label="Delete image" onClick={() => deleteSelectedImage(selectedImage)}>
+            <Trash2 size={14} aria-hidden="true" />
+          </button>
+          <button type="button" className="comp-docs-live-image-toolbar__button comp-docs-live-image-toolbar__replace flex h-6 w-6 items-center justify-center rounded opacity-80 hover:bg-foreground/[0.08] hover:opacity-100"
+            title="Replace image" aria-label="Replace image"
+            onClick={() => propsRef.current.onImageReplace?.(selectedImage)}>
+            <ReplaceIcon size={14} aria-hidden="true" />
+          </button>
+        </div>
+      )}
       {scrollHeaderHost && scrollHeader ? createPortal(scrollHeader, scrollHeaderHost) : null}
     </div>
   );
@@ -810,6 +928,58 @@ function insertImage(view: EditorView, at: { from: number; to: number }, url: st
     userEvent: "input.image",
   });
   view.focus();
+}
+
+function removeRangeForImage(view: EditorView, image: LiveImageClick): { from: number; to: number } {
+  const doc = view.state.doc;
+  const line = doc.lineAt(image.from);
+  let from = image.from;
+  let to = image.to;
+  if (line.from === image.from && line.to === image.to) {
+    if (line.number < doc.lines) to = doc.line(line.number + 1).from;
+    else if (line.number > 1) from = doc.line(line.number - 1).to;
+  }
+  return { from, to };
+}
+
+export function deleteImageMarkdown(view: EditorView, image: LiveImageClick): boolean {
+  if (view.state.readOnly) return false;
+  const { from, to } = removeRangeForImage(view, image);
+  if (from >= to) return false;
+  view.dispatch({
+    changes: { from, to, insert: "" },
+    effects: setSelectedImageEffect.of(null),
+    userEvent: "delete.image",
+  });
+  return true;
+}
+
+export function moveImageMarkdown(view: EditorView, image: LiveImageClick, dropPos: number): boolean {
+  if (view.state.readOnly) return false;
+  const doc = view.state.doc;
+  if (dropPos < 0 || dropPos > doc.length) return false;
+  if (dropPos >= image.from && dropPos <= image.to) return false;
+  const targetLine = doc.lineAt(dropPos);
+  if (targetLine.from <= image.to && targetLine.to >= image.from) return false;
+  const raw = doc.sliceString(image.from, image.to);
+  const insertAt = targetLine.length === 0
+    ? targetLine.from
+    : dropPos - targetLine.from < targetLine.length / 2 ? targetLine.from : targetLine.to;
+  const beforeChar = insertAt > 0 ? doc.sliceString(insertAt - 1, insertAt) : "";
+  const afterChar = insertAt < doc.length ? doc.sliceString(insertAt, insertAt + 1) : "";
+  const insert = (beforeChar === "" || beforeChar === "\n" ? "" : "\n") + raw
+    + (afterChar === "" || afterChar === "\n" ? "" : "\n");
+  const removal = removeRangeForImage(view, image);
+  if (insertAt >= removal.from && insertAt <= removal.to) return false;
+  const changes = insertAt < removal.from
+    ? [{ from: insertAt, insert }, { from: removal.from, to: removal.to, insert: "" }]
+    : [{ from: removal.from, to: removal.to, insert: "" }, { from: insertAt, insert }];
+  view.dispatch({
+    changes,
+    effects: setSelectedImageEffect.of(null),
+    userEvent: "move.image",
+  });
+  return true;
 }
 
 function ToolbarButton({ title, onClick, children }: { title: string; onClick: () => void; children: React.ReactNode }) {
