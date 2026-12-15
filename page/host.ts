@@ -57,7 +57,9 @@ export function convertFileSrc(path: string): string {
   if (target === folder) rel = "";
   else if (lower(target).startsWith(lower(folder) + "/")) rel = target.slice(folder.length + 1);
   else return "";
-  return filesBase.baseUrl + rel.split("/").map(encodeURIComponent).join("/") + (path.endsWith("/") ? "/" : "");
+  // The base URL already ends in "/"; a trailing slash on the folder path must not double it.
+  const base = filesBase.baseUrl.replace(/\/+$/, "") + "/";
+  return base + rel.split("/").map(encodeURIComponent).join("/") + (path.endsWith("/") && rel ? "/" : "");
 }
 
 /** Show a file of this folder in Finder / Explorer. */
@@ -109,8 +111,9 @@ type EventCallback<T> = (event: { payload: T }) => void;
  * no source in a frame and never fire.
  */
 export function listen<T = unknown>(name: string, cb: EventCallback<T>): Promise<() => void> {
-  const sdk = docsCtx().sdk;
-  const resourceId = docsCtx().resourceId;
+  if (!current) return Promise.resolve(() => {});
+  const sdk = current.sdk;
+  const resourceId = current.resourceId;
   let off: (() => void) | undefined;
   if (name === "resource-updated") {
     off = sdk.resourceEvents?.on((event) => cb({ payload: { resourceId, ...event } as unknown as T }));
@@ -147,6 +150,7 @@ export function getCurrentWebview() {
       let last = { x: 0, y: 0 };
       const over = (e: DragEvent) => {
         if (!e.dataTransfer?.types?.includes("Files")) return;
+        e.preventDefault();
         last = { x: e.clientX, y: e.clientY };
         handler({ payload: { type: "over", position: last } });
       };

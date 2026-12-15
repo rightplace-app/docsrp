@@ -237,8 +237,44 @@ pub fn rename(ctx: &Ctx, mut params: Value) -> R {
 }
 
 /// Rename (move) one entry inside the root; both paths absolute under `base`.
+///
+/// A rename that only changes letter case (for example `Notes` -> `notes`) cannot be sent straight to
+/// Core's no-replace rename: on a case-insensitive volume the target still resolves to the source, so
+/// Core refuses it as `already exists`. Move the entry to a free temporary sibling first and then to its
+/// final name, restoring the original name if the second step fails.
 fn rename_in_root(ctx: &Ctx, from: &str, to: &str, base: &str) -> R {
-    Root::open(ctx)?.call("rename", &root_relative(base, from)?, json!({ "to": root_relative(base, to)? }))?;
+    let root = Root::open(ctx)?;
+    let source = root_relative(base, from)?;
+    let target = root_relative(base, to)?;
+    if source != target && source.to_lowercase() == target.to_lowercase() {
+        let parent = match source.rfind('/') {
+            Some(i) => &source[..i],
+            None => "",
+        };
+        let staging = (|| -> Result<String, MethodError> {
+            for n in 1u32..10_000 {
+                let temp = if parent.is_empty() { format!(".rp-rename-{n}") } else { format!("{parent}/.rp-rename-{n}") };
+                if root.exists(&temp)? {
+                    continue;
+                }
+                match root.call("rename", &source, json!({ "to": &temp })) {
+                    Ok(_) => return Ok(temp),
+                    Err(error) if error.message.contains("already exists") => continue,
+                    Err(error) => return Err(error),
+                }
+            }
+            Err(MethodError::new("Could not reserve a temporary name for the rename."))
+        })();
+        let temp = staging?;
+        return match root.call("rename", &temp, json!({ "to": target })) {
+            Ok(_) => Ok(Value::Null),
+            Err(error) => {
+                let _ = root.call("rename", &temp, json!({ "to": &source }));
+                Err(error)
+            }
+        };
+    }
+    root.call("rename", &source, json!({ "to": target }))?;
     Ok(Value::Null)
 }
 
@@ -716,5 +752,105 @@ mod portable_import_tests {
         }));
         let error = crate::files::settle_imported(&ctx(), json!({"paths": ["/d/a:b.md"], "basePath": "/d"})).unwrap_err();
         assert!(error.message.contains("denied"), "{}", error.message);
+    }
+}
+
+#[cfg(test)]
+mod rename_tests {
+    use rp_applet_guest::testing::{set_op_handler, set_realm};
+    use rp_applet_guest::Ctx;
+    use serde_json::{json, Value};
+    use std::cell::RefCell;
+    use std::collections::HashMap;
+    use std::rc::Rc;
+
+    fn ctx() -> Ctx {
+        Ctx { applet_id: crate::root::APPLET_ID.to_owned(), resource_id: Some("R1".to_owned()) }
+    }
+
+    /// A case-insensitive fake root: every lookup folds the last component to lower case.
+    /// Core's no-replace rename refuses an existing target, as it does on macOS/Windows.
+    fn fake_root(fail_second: bool) -> (Rc<RefCell<HashMap<String, String>>>, Rc<RefCell<Vec<(String, String)>>>) {
+        // entries: lowercase full path -> actual stored path
+        let entries: Rc<RefCell<HashMap<String, String>>> = Rc::new(RefCell::new(HashMap::from([
+            ("/d/notes".to_owned(), "/d/Notes".to_owned()),
+        ])));
+        // Also remember folder contents keyed by actual path.
+        entries.borrow_mut().insert("/d/notes/a.md".to_owned(), "/d/Notes/a.md".to_owned());
+        let calls: Rc<RefCell<Vec<(String, String)>>> = Rc::new(RefCell::new(Vec::new()));
+        let state = entries.clone();
+        let seen = calls.clone();
+        set_op_handler(crate::shared::via_commands("/d", move |op, params| match op {
+            "localFs.resourceRoot.exists" => {
+                let path = format!("/d/{}", params["path"].as_str().unwrap_or_default());
+                Ok(json!(state.borrow().contains_key(&path.to_lowercase())))
+            }
+            "core.invoke" if params["cmd"] == "cmd_fs_rename" => {
+                let args = &params["args"];
+                let from = args["oldPath"].as_str().unwrap_or_default().to_owned();
+                let to = args["newPath"].as_str().unwrap_or_default().to_owned();
+                seen.borrow_mut().push((from.clone(), to.clone()));
+                let mut map = state.borrow_mut();
+                let Some(actual) = map.get(&from.to_lowercase()).cloned() else {
+                    return Err(("not_found".to_owned(), "Source does not exist".to_owned()));
+                };
+                if fail_second && to == "/d/notes" {
+                    return Err(("conflict".to_owned(), "Target already exists".to_owned()));
+                }
+                if map.contains_key(&to.to_lowercase()) {
+                    return Err(("conflict".to_owned(), "Target already exists".to_owned()));
+                }
+                // Move the entry and its children, preserving the new final component case.
+                let old_prefix = actual.to_lowercase();
+                let moved: Vec<(String, String)> = map.iter()
+                    .filter(|(key, _)| *key == &old_prefix || key.starts_with(&format!("{old_prefix}/")))
+                    .map(|(key, value)| (key.clone(), value[old_prefix.len()..].to_owned()))
+                    .collect();
+                let new_prefix = to.to_lowercase();
+                for (key, suffix) in moved {
+                    map.remove(&key);
+                    let moved_suffix_lower = suffix.to_lowercase();
+                    map.insert(format!("{new_prefix}{moved_suffix_lower}"), format!("{to}{suffix}"));
+                }
+                Ok(Value::Null)
+            }
+            other => panic!("unexpected op {other} {params}"),
+        }));
+        (entries, calls)
+    }
+
+    #[test]
+    fn case_only_folder_rename_goes_through_a_temporary_sibling() {
+        set_realm(rp_applet_guest::Realm::Shared);
+        let (entries, calls) = fake_root(false);
+        crate::files::rename(&ctx(), json!({
+            "oldPath": "/d/Notes", "newPath": "/d/notes", "basePath": "/d", "resourceId": "R1"
+        })).unwrap();
+        let map = entries.borrow();
+        assert_eq!(map.get("/d/notes"), Some(&"/d/notes".to_owned()));
+        assert_eq!(map.get("/d/notes/a.md"), Some(&"/d/notes/a.md".to_owned()));
+        assert_eq!(map.len(), 2);
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 2);
+        assert_eq!(calls[0].0, "/d/Notes");
+        assert!(calls[0].1.starts_with("/d/.rp-rename-"));
+        assert_eq!(calls[1].0, calls[0].1);
+        assert_eq!(calls[1].1, "/d/notes");
+    }
+
+    #[test]
+    fn failed_final_case_rename_restores_the_original_name() {
+        set_realm(rp_applet_guest::Realm::Shared);
+        let (entries, calls) = fake_root(true);
+        let error = crate::files::rename(&ctx(), json!({
+            "oldPath": "/d/Notes", "newPath": "/d/notes", "basePath": "/d", "resourceId": "R1"
+        })).unwrap_err();
+        assert!(error.message.contains("already exists"), "{}", error.message);
+        let map = entries.borrow();
+        assert_eq!(map.get("/d/notes"), Some(&"/d/Notes".to_owned()));
+        assert_eq!(map.get("/d/notes/a.md"), Some(&"/d/Notes/a.md".to_owned()));
+        let calls = calls.borrow();
+        assert_eq!(calls.len(), 3);
+        assert_eq!(calls[2].1, "/d/Notes");
     }
 }

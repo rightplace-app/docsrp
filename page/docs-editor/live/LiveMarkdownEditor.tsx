@@ -98,6 +98,8 @@ export interface LiveLinkTarget {
 export interface LiveMarkdownEditorProps {
   onChange?: (markdown: string) => void;
   onImageDrop?: (file: File) => Promise<string>;
+  /** Called when an HTML5 file drop was handled by the editor, so a parallel native drop can skip duplicating it. */
+  onHtmlImageDrop?: () => void;
   onImagePaste?: (file: File) => Promise<string>;
   onImageInsert?: () => Promise<string | null>;
   captureImageInsertionGuard?: () => () => boolean;
@@ -173,6 +175,30 @@ const FENCE_LANGUAGES = [
   LanguageDescription.of({ name: "SQL", alias: ["sql", "sqlite", "postgres", "mysql"], support: sql() }),
   LanguageDescription.of({ name: "Rust", alias: ["rs", "rust"], support: rust() }),
 ];
+
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|svg|bmp|ico|avif)$/i;
+
+function isImageFile(file: File): boolean {
+  return file.type.startsWith("image/") || IMAGE_EXT_RE.test(file.name);
+}
+
+function extractDroppedImageUrl(dt: DataTransfer | null): { src: string; alt: string } | null {
+  if (!dt) return null;
+  const html = dt.getData("text/html");
+  if (html) {
+    const imgMatch = /<img\b[^>]*\bsrc\s*=\s*(?:"([^"]+)"|'([^']+)')[^>]*>/i.exec(html);
+    const src = imgMatch?.[1] ?? imgMatch?.[2];
+    if (src && (/^https?:\/\//i.test(src) || src.startsWith("data:image/"))) {
+      const altMatch = /\balt\s*=\s*(?:"([^"]*)"|'([^']*)')/i.exec(imgMatch![0]);
+      return { src, alt: altMatch?.[1] ?? altMatch?.[2] ?? "" };
+    }
+  }
+  const uri = dt.getData("text/uri-list").split(/\r?\n/).find((line) => line && !line.startsWith("#"))?.trim();
+  if (uri && /^https?:\/\//i.test(uri) && IMAGE_EXT_RE.test(uri.split(/[?#]/, 1)[0])) {
+    return { src: uri, alt: "" };
+  }
+  return null;
+}
 
 /** ArrowUp leaves the editor (to the title above it) only from the first visual line. */
 export function arrowUpAtTop(view: EditorView, leave: (() => boolean) | undefined): boolean {
@@ -446,15 +472,41 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
           for (const file of files) void insertImageFile(view, file, save);
           return true;
         },
+        dragover: (event) => {
+          const types = event.dataTransfer?.types;
+          if (!types) return false;
+          if (types.includes("Files") || types.includes("text/uri-list") || types.includes("text/html")) {
+            event.preventDefault();
+            if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+            return true;
+          }
+          return false;
+        },
         drop: (event, view) => {
+          if (view.state.readOnly) return false;
           const files = Array.from(event.dataTransfer?.files ?? []);
-          if (!files.length) return false;
-          event.preventDefault();
-          const save = propsRef.current.onImageDrop;
-          const pos = view.posAtCoords({ x: event.clientX, y: event.clientY });
-          if (pos !== null) view.dispatch({ selection: EditorSelection.cursor(pos) });
-          if (save) for (const file of files.filter((f) => f.type.startsWith("image/"))) void insertImageFile(view, file, save);
-          return true;
+          const images = files.filter(isImageFile);
+          if (images.length) {
+            event.preventDefault();
+            const save = propsRef.current.onImageDrop;
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.doc.length;
+            view.dispatch({ selection: EditorSelection.cursor(pos) });
+            propsRef.current.onHtmlImageDrop?.();
+            if (save) for (const file of images) void insertImageFile(view, file, save);
+            return true;
+          }
+          if (files.length) {
+            event.preventDefault();
+            return true;
+          }
+          const remote = extractDroppedImageUrl(event.dataTransfer);
+          if (remote) {
+            event.preventDefault();
+            const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.doc.length;
+            insertImage(view, { from: pos, to: pos }, toMarkdownSrc(remote.src), remote.alt);
+            return true;
+          }
+          return false;
         },
         contextmenu: (event) => {
           if (!propsRef.current.onContextMenu) return false;
@@ -500,8 +552,42 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     scrollbarObserver.observe(view.scrollDOM);
     scrollbarObserver.observe(view.contentDOM);
     measureScrollbar();
+    // Allow dropping image files onto the empty scroll area below/around .cm-content too.
+    const onScrollDragOver = (event: DragEvent) => {
+      if (view.contentDOM.contains(event.target as Node)) return;
+      const types = event.dataTransfer?.types;
+      if (!types) return;
+      if (types.includes("Files") || types.includes("text/uri-list") || types.includes("text/html")) {
+        event.preventDefault();
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "copy";
+      }
+    };
+    const onScrollDrop = (event: DragEvent) => {
+      if (view.state.readOnly || view.contentDOM.contains(event.target as Node)) return;
+      const files = Array.from(event.dataTransfer?.files ?? []);
+      const images = files.filter(isImageFile);
+      if (images.length) {
+        event.preventDefault();
+        const save = propsRef.current.onImageDrop;
+        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.doc.length;
+        view.dispatch({ selection: EditorSelection.cursor(pos) });
+        propsRef.current.onHtmlImageDrop?.();
+        if (save) for (const file of images) void insertImageFile(view, file, save);
+        return;
+      }
+      const remote = extractDroppedImageUrl(event.dataTransfer);
+      if (remote) {
+        event.preventDefault();
+        const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.doc.length;
+        insertImage(view, { from: pos, to: pos }, toMarkdownSrc(remote.src), remote.alt);
+      }
+    };
+    view.scrollDOM.addEventListener("dragover", onScrollDragOver);
+    view.scrollDOM.addEventListener("drop", onScrollDrop);
     if (sourceModeRef.current) view.dispatch({ effects: sourceModeEffect.of(true) });
     return () => {
+      view.scrollDOM.removeEventListener("dragover", onScrollDragOver);
+      view.scrollDOM.removeEventListener("drop", onScrollDrop);
       saveViewState();
       if (changeTimerRef.current) flushChange();
       if (outlineTimerRef.current) clearTimeout(outlineTimerRef.current);

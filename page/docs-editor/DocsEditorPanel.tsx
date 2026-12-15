@@ -975,6 +975,75 @@ export default function DocsEditorPanel({
     };
   }, [isActiveView, folderPath, adapter, refreshTree]);
 
+  const htmlDropHandledAtRef = useRef(0);
+  const selectedFileRef = useRef(selectedFile);
+  selectedFileRef.current = selectedFile;
+
+  // Sidebar-to-editor image drag: dragging an image file from the Docs file tree onto the
+  // Markdown editor inserts it at the drop position.
+  useEffect(() => {
+    if (!isActiveView) return;
+    let drag: { pointerId: number; paths: string[]; startX: number; startY: number; active: boolean } | null = null;
+    const editorElAt = (x: number, y: number) =>
+      document.elementFromPoint(x, y)?.closest<HTMLElement>(".comp-docs-live-editor") ?? null;
+
+    const onPointerDown = (event: PointerEvent) => {
+      if (event.button !== 0 || !event.isPrimary || event.altKey || event.ctrlKey) return;
+      const target = event.target instanceof HTMLElement ? event.target : null;
+      const row = target?.closest<HTMLElement>("[data-row-type='file'][data-row-id]");
+      if (!row || !row.closest(".comp-file-navigator")) return;
+      const rowId = row.dataset.rowId;
+      if (!rowId) return;
+      const selected = selectedFileRef.current;
+      const candidatePaths = selected.includes(rowId) ? selected : [rowId];
+      const imagePaths = candidatePaths.filter(isImagePath);
+      if (imagePaths.length === 0) return;
+      drag = { pointerId: event.pointerId, paths: imagePaths, startX: event.clientX, startY: event.clientY, active: false };
+    };
+
+    const onPointerMove = (event: PointerEvent) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      if (!drag.active) {
+        if (Math.hypot(event.clientX - drag.startX, event.clientY - drag.startY) < 5) return;
+        drag.active = true;
+      }
+      const overEditor = Boolean(editorRef.current?.view && !editorRef.current.view.state.readOnly && editorElAt(event.clientX, event.clientY));
+      setIsDragOver(overEditor);
+    };
+
+    const onPointerEnd = (event: PointerEvent) => {
+      if (!drag || event.pointerId !== drag.pointerId) return;
+      const finished = drag;
+      drag = null;
+      if (!finished.active) return;
+      setIsDragOver(false);
+      if (event.type !== "pointerup" || event.button !== 0) return;
+      const editor = editorRef.current;
+      const view = editor?.view;
+      if (!editor || !view || view.state.readOnly) return;
+      if (!editorElAt(event.clientX, event.clientY)) return;
+      const pos = view.posAtCoords({ x: event.clientX, y: event.clientY }) ?? view.state.doc.length;
+      let cursor = pos;
+      for (const path of finished.paths) {
+        const url = convertFileSrc(path);
+        if (!url) continue;
+        editor.insertImageAt({ from: cursor, to: cursor }, url, "");
+        cursor = view.state.selection.main.head;
+      }
+    };
+
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("pointermove", onPointerMove, true);
+    window.addEventListener("pointerup", onPointerEnd, true);
+    window.addEventListener("pointercancel", onPointerEnd, true);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("pointermove", onPointerMove, true);
+      window.removeEventListener("pointerup", onPointerEnd, true);
+      window.removeEventListener("pointercancel", onPointerEnd, true);
+    };
+  }, [isActiveView]);
+
   useEffect(() => {
     if (!isActiveView) return;
 
@@ -991,11 +1060,21 @@ export default function DocsEditorPanel({
           const paths = event.payload.paths;
           if (paths.length === 0) return;
 
-          // Always route images to .media/ and insert into editor
+          // Always route images to media/ and insert into editor
           const imagePaths = paths.filter(isImagePath);
           const otherPaths = paths.filter((p) => !isImagePath(p));
 
           if (imagePaths.length > 0 && editorRef.current?.view) {
+            // If the editor's own HTML5 drop handler already inserted this Finder drop, skip duplicating it.
+            if (Date.now() - htmlDropHandledAtRef.current < 500) return;
+            const view = editorRef.current.view;
+            const pos = event.payload.position;
+            if (pos && (pos.x > 0 || pos.y > 0)) {
+              const dropPos = view.posAtCoords(pos);
+              if (dropPos !== null) {
+                view.dispatch({ selection: { anchor: dropPos } });
+              }
+            }
             const target = captureImageTarget();
             const root = folderPathRef.current;
             const mediaDir = pathJoin(root, MEDIA_DIR);
@@ -1060,10 +1139,13 @@ export default function DocsEditorPanel({
       const filePath = pathJoin(mediaDir, name);
       const buffer = await blob.arrayBuffer();
       const data = Array.from(new Uint8Array(buffer));
-      const savedPath = await runTrackedFileOperation(() => writeNewBinaryFile(filePath, folderPath, data));
+      const savedPath = await runTrackedFileOperation(async () => {
+        try { await createFolder(mediaDir, folderPath); } catch { /* The media folder may already exist. */ }
+        return writeNewBinaryFile(filePath, folderPath, data);
+      });
       return convertFileSrc(pathJoin(folderPath, MEDIA_DIR, pathBasename(savedPath)));
     },
-    [folderPath, runTrackedFileOperation],
+    [createFolder, folderPath, runTrackedFileOperation, writeNewBinaryFile],
   );
 
   // ── Stock image insert (Stock Images picker) ─
@@ -3262,8 +3344,13 @@ export default function DocsEditorPanel({
           keepInput: true,
         };
       }
-      if (openFileRef.current === id && isDirtyRef.current) {
+      const openBefore = openFileRef.current;
+      const openAffected = Boolean(openBefore && containsDocsPath(id, openBefore));
+      if (!isFolder && openBefore === id && isDirtyRef.current) {
         return { ok: false, message: "Save the current edits before renaming this file.", keepInput: true };
+      }
+      if (isFolder && openAffected && openBefore && saveProblemRef.current === openBefore) {
+        return { ok: false, message: "Resolve the current save error before renaming this folder.", keepInput: true };
       }
       const parentPath = pathDirname(id);
       const newPath = pathJoin(parentPath, trimmed);
@@ -3271,41 +3358,105 @@ export default function DocsEditorPanel({
       if (newPath !== id && pathTooLong(newPath)) {
         return { ok: false, message: nameProblemMessage({ code: "too_long" }, wording === "title" ? "title" : "name"), keepInput: true };
       }
+      let hadPendingMarkdownAutoSave = false;
       try {
         if (newPath !== id) {
-          await renameEntry(id, newPath, folderPath);
-          relocateFavorites([{ from: id, to: newPath }]);
+          if (openAffected && openBefore) {
+            // Stop any pending autosave against the old path before renaming on disk so
+            // it cannot write into (or recreate) the old folder while the rename runs.
+            if (autoSaveTimerRef.current) {
+              clearTimeout(autoSaveTimerRef.current);
+              autoSaveTimerRef.current = null;
+              hadPendingMarkdownAutoSave = true;
+            }
+            if (!browserMode) await guardedWriter.settled(openBefore);
+          }
+          await runTrackedFileOperation(() => renameEntry(id, newPath, folderPath));
+          const moves = [{ from: id, to: newPath }];
+          const relocate = (path: string) => movedDocsPath(path, moves);
+          relocateFavorites(moves);
+          setSelectedFile((previous) => [...new Set(previous.map(relocate))]);
+          const nextExpanded = [...new Set(expandedFoldersRef.current.map(relocate))];
+          setExpandedFolders(nextExpanded);
+
           if (isCsvPath(id) && isCsvPath(newPath)) {
-            if (openFileRef.current === id) sheetRenamedFromRef.current = { from: id, to: newPath };
+            if (openBefore === id) sheetRenamedFromRef.current = { from: id, to: newPath };
             // A CSV that is not open: its unsaved edits from an earlier session follow it now.
             else await adapter.runSheetCommand({ path: newPath, basePath: folderPath, command: "docs_csv_follow_rename", args: { from: id } }).catch(console.error);
           }
-        }
-        if ((isCsvPath(id) || isCanvasPath(id)) && newPath !== id && ctx.sdk?.viewState) {
-          const kind = isCsvPath(id) ? "csv" : "canvas";
-          const old = await ctx.sdk.viewState.get(`${kind}:view:${id}`).catch(() => null);
-          if (old) await ctx.sdk.viewState.set(`${kind}:view:${newPath}`, old).catch(console.error);
-          // The widths remembered for a sheet without formatting follow the file.
-          if (kind === "csv") {
-            const widths = await ctx.sdk.viewState.get(colWidthsKey(id)).catch(() => null);
-            if (widths) await ctx.sdk.viewState.set(colWidthsKey(newPath), widths).catch(console.error);
+          if ((isCsvPath(id) || isCanvasPath(id)) && ctx.sdk?.viewState) {
+            const kind = isCsvPath(id) ? "csv" : "canvas";
+            const old = await ctx.sdk.viewState.get(`${kind}:view:${id}`).catch(() => null);
+            if (old) await ctx.sdk.viewState.set(`${kind}:view:${newPath}`, old).catch(console.error);
+            // The widths remembered for a sheet without formatting follow the file.
+            if (kind === "csv") {
+              const widths = await ctx.sdk.viewState.get(colWidthsKey(id)).catch(() => null);
+              if (widths) await ctx.sdk.viewState.set(colWidthsKey(newPath), widths).catch(console.error);
+            }
           }
-        }
-        const oldCached = contentCache.get(id);
-        if (oldCached) {
-          contentCache.remove(id);
-          contentCache.set(newPath, oldCached.html, oldCached.markdown);
-        }
-        refreshParent(parentPath);
-        if (openFileRef.current === id) {
-          guardedWriter.move(id, newPath);
-          followedToRef.current = newPath;
-          openFileRef.current = newPath;
-          setWarningEntry((entry) => entry?.path === id ? { ...entry, path: newPath } : entry);
-          setReviewSourceFile((path) => path === id ? newPath : path);
-          setOpenFileName(trimmed);
-          setPersistedOpenFilePath(newPath);
-          onFileOpen?.(trimmed, trimmed.split(".").pop()?.toLowerCase() ?? "");
+          contentCache.relocatePrefix(id, newPath);
+          if (openAffected && openBefore) {
+            const nextOpen = relocate(openBefore);
+            const nextName = pathBasename(nextOpen);
+            const nextExt = nextName.split(".").pop()?.toLowerCase() ?? "";
+            if (isFolder && isCsvPath(openBefore) && isCsvPath(nextOpen)) {
+              sheetRenamedFromRef.current = { from: openBefore, to: nextOpen };
+            }
+            if (isFolder && (isCsvPath(openBefore) || isCanvasPath(openBefore)) && ctx.sdk?.viewState) {
+              const kind = isCsvPath(openBefore) ? "csv" : "canvas";
+              const old = await ctx.sdk.viewState.get(`${kind}:view:${openBefore}`).catch(() => null);
+              if (old) await ctx.sdk.viewState.set(`${kind}:view:${nextOpen}`, old).catch(console.error);
+              if (kind === "csv") {
+                const widths = await ctx.sdk.viewState.get(colWidthsKey(openBefore)).catch(() => null);
+                if (widths) await ctx.sdk.viewState.set(colWidthsKey(nextOpen), widths).catch(console.error);
+              }
+            }
+            guardedWriter.move(openBefore, nextOpen);
+            followedToRef.current = nextOpen;
+            openFileRef.current = nextOpen;
+            if (lastOpenIdRef.current?.path === openBefore) {
+              lastOpenIdRef.current = { ...lastOpenIdRef.current, path: nextOpen };
+            }
+            setWarningEntry((entry) => entry?.path === openBefore ? { ...entry, path: nextOpen } : entry);
+            setReviewSourceFile((path) => path === openBefore ? nextOpen : path);
+            setOpenFileName(nextName);
+            setPersistedOpenFilePath(nextOpen);
+            setFileError(null);
+            const prevNode = findNodeById(data, openBefore);
+            setSelectedFileInfo({
+              id: nextOpen,
+              name: nextName,
+              ext: nextExt,
+              type: "file",
+              size: prevNode?.size ?? null,
+              modifiedAt: prevNode?.modifiedAt ?? null,
+              fileUrl: convertFileSrc(nextOpen),
+            });
+            onFileOpen?.(nextName, nextExt);
+            // If unsaved Markdown edits were buffered when a parent folder was renamed, save them
+            // now to the relocated path so editing continues without stale-path errors.
+            if (isFolder && /\.md$/i.test(nextOpen) && (isDirtyRef.current || hadPendingMarkdownAutoSave)) {
+              const pendingText = textToSave(guardRef.current);
+              if (pendingText !== null) {
+                void runTrackedFileOperation(() => saveOpenTextRef.current(nextOpen, pendingText)).then(() => {
+                  if (openFileRef.current !== nextOpen) return;
+                  savedMarkdownRef.current = pendingText;
+                  reportSubviewDirty(settleSave(pendingText));
+                  if (resourceId) {
+                    sync.markLocalSave();
+                    adapter.notifyResourceContentChanged({ resourceId }).catch(() => {});
+                  }
+                }).catch(() => {});
+              }
+            }
+          }
+          await reloadExpanded(parentPath, nextExpanded);
+          if (resourceId) {
+            sync.markLocalSave();
+            void adapter.notifyResourceContentChanged({ resourceId }).catch(console.error);
+          }
+        } else {
+          refreshParent(parentPath);
         }
         return { ok: true };
       } catch (e) {
@@ -3313,7 +3464,9 @@ export default function DocsEditorPanel({
         return { ok: false, message: String(e), keepInput: false };
       }
     },
-    [folderPath, data, ctx.sdk, contentCache, refreshParent, relocateFavorites, setPersistedOpenFilePath, onFileOpen, guardedWriter],
+    [folderPath, data, ctx.sdk, contentCache, refreshParent, reloadExpanded, relocateFavorites, setPersistedOpenFilePath,
+      setExpandedFolders, setSelectedFile, setSelectedFileInfo, onFileOpen, guardedWriter, browserMode,
+      runTrackedFileOperation, renameEntry, adapter, reportSubviewDirty, settleSave, resourceId, sync],
   );
 
   const handleRename = useCallback(
@@ -4025,6 +4178,7 @@ export default function DocsEditorPanel({
                 sourceMode={showSource}
                 onChange={(body) => handleEditorChange(frontmatterRef.current + body, "text")}
                 onImageDrop={handleImageDrop}
+                onHtmlImageDrop={() => { htmlDropHandledAtRef.current = Date.now(); }}
                 onImagePaste={handleImagePaste}
                 onImageInsert={handleImageInsert}
                 captureImageInsertionGuard={captureImageInsertionGuard}

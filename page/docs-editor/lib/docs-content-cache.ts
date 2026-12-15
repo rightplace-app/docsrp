@@ -38,6 +38,27 @@ export class DocsContentCache {
     this.entries.delete(filePath);
   }
 
+  /** Relocate an entry or every entry under a renamed folder prefix. */
+  relocatePrefix(from: string, to: string): void {
+    const normFrom = from.replace(/\\/g, "/").replace(/\/+$/, "");
+    if (!normFrom || normFrom === to.replace(/\\/g, "/").replace(/\/+$/, "")) return;
+    const moves: Array<[string, string, ContentCacheEntry]> = [];
+    for (const [key, entry] of this.entries) {
+      const normKey = key.replace(/\\/g, "/");
+      if (normKey === normFrom) {
+        moves.push([key, to, entry]);
+      } else if (normKey.startsWith(normFrom + "/")) {
+        const suffix = key.slice(normFrom.length);
+        const sep = to.endsWith("/") || to.endsWith("\\") ? "" : "";
+        moves.push([key, to.replace(/[\\/]+$/, "") + sep + suffix, entry]);
+      }
+    }
+    for (const [oldKey, newKey, entry] of moves) {
+      this.entries.delete(oldKey);
+      this.entries.set(newKey, entry);
+    }
+  }
+
   dispose(): void {
     this.entries.clear();
   }
