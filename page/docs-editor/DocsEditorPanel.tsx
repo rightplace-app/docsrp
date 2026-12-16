@@ -48,7 +48,7 @@ import { DocsContentCache } from "./lib/docs-content-cache.js";
 import { IMAGE_EXTENSIONS, isDocsMediaPath, isImagePath, listDocsMediaAssets, MEDIA_DIR, type DocsMediaAsset } from "./lib/docs-media.js";
 import { BrowserDocsDraftStore, type BrowserDocsDraft } from "./lib/browser-drafts.js";
 import { createFilteredFsSource } from "./lib/filtered-fs-source.js";
-import { KIND_ICONS, KIND_ICON_CLASS, SOURCE_FILE_EXTENSIONS, displayName, docsKind, docsRelativePath, docsSidebarItemStyle, docsSidebarRowStyle, renamedEntryName, sourceFileLanguage } from "./lib/docs-nav.js";
+import { SOURCE_FILE_EXTENSIONS, displayName, docsItemIcon, docsKind, docsRelativePath, docsSidebarItemStyle, docsSidebarRowStyle, renamedEntryName, sourceFileLanguage } from "./lib/docs-nav.js";
 import { afterEdit, afterSave, loadedGuard, textToSave, type EditOrigin, type SaveGuard } from "./lib/save-guard.js";
 import { externalChangeAction, isOutsideChange } from "./lib/external-change.js";
 import { checkEntryName, collisionKey, nameProblemMessage, pathTooLong } from "./lib/file-name.js";
@@ -99,18 +99,15 @@ import {
   Code2,
   Target,
   Check,
-  FileCode,
-  FolderUp,
   Upload,
-  FileType2,
-  FileType,
-  Sheet,
-  Database,
   Search,
   X,
   Network,
   Images,
   ImagePlus,
+  Cloud,
+  CloudOff,
+  Wrench,
 } from "lucide-react";
 import { useIsTabActive, useTabProject, usePaneId, useTabId } from "./lib/pane-stubs.js";
 import { pathBasename, pathDirname, pathJoin } from "./lib/path-utils.js";
@@ -132,10 +129,12 @@ import { getPreparedDocsUiEngine } from "./engine.js";
 import NewDocumentDialog, { type DocumentKind } from "./components/NewDocumentDialog.js";
 import DocsMediaLibrary from "./components/DocsMediaLibrary.js";
 import DocFindPopup from "./components/DocFindPopup.js";
-import DocsSyncControl from "./components/DocsSyncControl.js";
+import DocsSyncControl, { repairText, statusText, syncDot } from "./components/DocsSyncControl.js";
 import { DocsFolderStopped, DocsFolderTaken, DocsMassDelete, DocsRootUnavailable, DocsSyncBadge } from "./components/DocsSyncScreens.js";
 import { useDocsSync } from "./lib/use-docs-sync.js";
-import { fileBadge, statusView } from "./lib/docs-sync.js";
+import { HISTORY_UNREADABLE, fileBadge, statusView } from "./lib/docs-sync.js";
+import { SYNC_STRINGS } from "./lib/sync-status-strings.js";
+import { useHostSidebar, type BuildDocsSidebarModelInput, type DocsSidebarHandlers, type DocsSidebarSyncStatus } from "./nav/use-host-sidebar.js";
 import { useDocsAgent } from "./agent/useDocsAgent";
 
 import { atom } from "jotai";
@@ -1579,6 +1578,50 @@ export default function DocsEditorPanel({
     () => (folderSync ? statusView(folderSync.status, folderSync.files) : null),
     [folderSync],
   );
+  const buildStatusMenuItems = useCallback((): ContextMenuItem[] => {
+    if (!folderSync || !folderSyncView) return [];
+    const view = folderSyncView;
+    const items: ContextMenuItem[] = [];
+    if (!folderSync.busy) {
+      if (view.kind === "turnedOffElsewhere") {
+        items.push({
+          label: SYNC_STRINGS.turnedOffElsewhere.turnOnAgain,
+          icon: Cloud,
+          onAction: () => { void folderSync.enable(); },
+        });
+      } else {
+        items.push({
+          label: SYNC_STRINGS.switch.label,
+          icon: view.on ? Cloud : CloudOff,
+          checked: view.on,
+          onAction: () => { if (view.on) void folderSync.disable(); else void folderSync.enable(); },
+        });
+      }
+    }
+    const canRepairHere = folderSync.canRepair && folderSync.status.state === "syncing" && folderSync.status.code !== HISTORY_UNREADABLE;
+    if (canRepairHere && !folderSync.busy) {
+      if (items.length > 0) items.push({ label: "", separator: true, onAction: () => {} });
+      items.push({
+        label: SYNC_STRINGS.repair.entry,
+        icon: Wrench,
+        onAction: async () => {
+          const outcome = await folderSync.repair();
+          const result = repairText(outcome);
+          if (result) setOperationNotice(result);
+        },
+      });
+    }
+    return items;
+  }, [folderSync, folderSyncView]);
+  const sidebarSyncStatus = useMemo<DocsSidebarSyncStatus | null>(() => {
+    if (!folderSync || !folderSyncView) return null;
+    const canRepairHere = folderSync.canRepair && folderSync.status.state === "syncing" && folderSync.status.code !== HISTORY_UNREADABLE;
+    return {
+      text: statusText(folderSyncView.kind),
+      tone: syncDot(folderSyncView.kind) === "attention" ? "attention" : "muted",
+      menu: !folderSync.busy || canRepairHere,
+    };
+  }, [folderSync, folderSyncView]);
 
   const sync = useResourceSync(resourceId, {
     onContentChange: (change) => {
@@ -2843,12 +2886,11 @@ export default function DocsEditorPanel({
     ],
   );
 
-  // Context menu handler
-  const handleContextMenu = useCallback(
-    (node: FileNode, event: React.MouseEvent) => {
-      event.stopPropagation();
-      if (isPhantomNode(node)) return; // in-flight upload row — no context menu
-      if (treeMoveInFlight.current) return;
+  // Context menu items (shared by the in-page menu and the host sidebar menu)
+  const buildNodeMenuItems = useCallback(
+    (node: FileNode): ContextMenuItem[] => {
+      if (isPhantomNode(node)) return []; // in-flight upload row — no context menu
+      if (treeMoveInFlight.current) return [];
       const selection = selectedFile.includes(node.id)
         ? selectedFile.flatMap((id) => {
           const item = findNodeById(data, id);
@@ -2879,10 +2921,8 @@ export default function DocsEditorPanel({
             },
           });
         }
-        setCtxMenu({ x: event.clientX, y: event.clientY, items });
-        return;
+        return items;
       }
-      if (!selectedFile.includes(node.id)) setSelectedFile([node.id]);
       const items: ContextMenuItem[] = [];
 
       // "Get context" — the default top item: opens the Prompt Templates modal
@@ -3039,19 +3079,38 @@ export default function DocsEditorPanel({
         },
       );
 
-      setCtxMenu({ x: event.clientX, y: event.clientY, items });
+      return items;
     },
-    [data, selectedFile, setSelectedFile, folderPath, expandedFolders, loadChildren, reloadFolder, onOpenInNewTab,
+    [data, selectedFile, folderPath, expandedFolders, loadChildren, reloadFolder, onOpenInNewTab,
       navWidth, navCollapsed, hasItemPrompts, openItemPrompt, copyFilesToClipboard, copyFiles, readFilesFromClipboard,
       favorites, changeFavorites, setFavoritesCollapsed],
   );
 
-  // Empty-space context menu (New File / New Folder / Refresh)
-  const handleEmptyContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      e.stopPropagation();
+  // Context menu handler
+  const handleContextMenu = useCallback(
+    (node: FileNode, event: React.MouseEvent) => {
+      event.stopPropagation();
+      if (isPhantomNode(node)) return; // in-flight upload row — no context menu
+      if (treeMoveInFlight.current) return;
+      const selection = selectedFile.includes(node.id)
+        ? selectedFile.flatMap((id) => {
+          const item = findNodeById(data, id);
+          return item && !isPhantomNode(item) ? [item] : [];
+        })
+        : [];
+      if (selection.length <= 1 && !selectedFile.includes(node.id)) setSelectedFile([node.id]);
+      const items = buildNodeMenuItems(node);
+      if (items.length === 0) return;
+      setCtxMenu({ x: event.clientX, y: event.clientY, items });
+    },
+    [data, selectedFile, setSelectedFile, buildNodeMenuItems],
+  );
+
+  // Empty-space context menu items (shared by the in-page menu and the host sidebar menu)
+  const buildEmptyMenuItems = useCallback(
+    (): ContextMenuItem[] => {
       const parentPath = folderPath;
-      const items: ContextMenuItem[] = [
+      return [
         {
           label: "New file",
           icon: FilePlus,
@@ -3087,9 +3146,18 @@ export default function DocsEditorPanel({
           onAction: () => revealItemInDir(parentPath),
         },
       ];
+    },
+    [folderPath, reloadFolder, copyFiles, readFilesFromClipboard],
+  );
+
+  // Empty-space context menu handler
+  const handleEmptyContextMenu = useCallback(
+    (e: React.MouseEvent) => {
+      e.stopPropagation();
+      const items = buildEmptyMenuItems();
       setCtxMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [folderPath, reloadFolder],
+    [buildEmptyMenuItems],
   );
 
   // ── Editor right-click context menu ─────────────────────────────
@@ -3814,6 +3882,50 @@ export default function DocsEditorPanel({
   // navigator's built-in input stays off.
   const navigatorRenamingId = null;
 
+  const sidebarModelInput = useMemo<BuildDocsSidebarModelInput>(() => ({
+    folderPath,
+    favorites,
+    favoritesCollapsed,
+    tree: displayData,
+    uploads,
+    selectedFile,
+    expandedFolders,
+    loadingIds,
+    search: { query: navSearch.query, results: navSearch.results },
+    sync: folderSync && folderSyncView ? { on: folderSyncView.on, files: folderSync.files } : null,
+    status: sidebarSyncStatus,
+    operationNotice,
+    copyProblem,
+    inlineInput,
+  }), [folderPath, favorites, favoritesCollapsed, displayData, uploads, selectedFile, expandedFolders, loadingIds,
+    navSearch.query, navSearch.results, folderSync, folderSyncView, sidebarSyncStatus, operationNotice, copyProblem, inlineInput]);
+
+  const sidebarHandlers: DocsSidebarHandlers = {
+    handleFileSelect: (ids, node, modified) => { void handleFileSelect(ids, node, modified); },
+    handleSearchResultClick: (entry) => { void handleSearchResultClick(entry.id); },
+    handleExpandedChange,
+    loadChildren: (id) => { void loadChildren(id); },
+    handleToolbar: (id) => {
+      if (id === "newFile") setNewDocumentFolder(folderPath);
+      else if (id === "newFolder") {
+        navSearch.clear();
+        setInlineInput({ parentPath: folderPath, type: "folder" });
+      } else if (id === "upload") void handleUpload();
+      else if (id === "mediaLibrary") openMediaLibrary();
+    },
+    buildNodeMenuItems,
+    buildEmptyMenuItems,
+    buildStatusMenuItems,
+    setFavoritesCollapsed: (collapsed) => setFavoritesCollapsed(collapsed),
+    handleTreeDrop: (targetId, ids) => { void handleTreeDrop(targetId, ids); },
+    handleRename: (id, name) => { void handleRename(id, name); },
+    handleCreate: (name) => { void handleCreate(name); },
+    handleInlineCancel,
+    setSearchQuery: (query) => navSearch.setQuery(query),
+  };
+
+  const { hostSidebar } = useHostSidebar({ ctx, modelInput: sidebarModelInput, handlers: sidebarHandlers });
+
   return (
     <div
       ref={docsRootRef}
@@ -3850,7 +3962,7 @@ export default function DocsEditorPanel({
       )}
       {folderSync && folderSyncView?.screen === "folderStopped" && folderSyncView.stopped && <DocsFolderStopped stopped={folderSyncView.stopped} />}
       {/* File tree */}
-      <FileNavigator
+      {!hostSidebar && (<FileNavigator
         data={displayData}
         selected={selectedFile}
         multiSelect
@@ -3865,38 +3977,8 @@ export default function DocsEditorPanel({
         onExpand={handleExpandedChange}
         loadingIds={loadingIds}
         renderNode={renderTreeNode}
-        resolveIcon={(node) => {
-          if (isPhantomNode(node)) return FolderUp;
-          const kind = docsKind(node.name, node.type);
-          if (kind === "folder") return undefined;
-          if (kind !== "other") return KIND_ICONS[kind];
-          if (isImagePath(node.name)) return Images;
-          if (isHtmlPath(node.name)) return FileCode;
-          if (isPdfPath(node.name)) return FileType2;
-          if (isDocxPath(node.name)) return FileType;
-          if (isExcelPath(node.name)) return Sheet;
-          if (isDbmlPath(node.name)) return Database;
-          return undefined;
-        }}
-        resolveIconClassName={(node) =>
-          !isPhantomNode(node) && KIND_ICON_CLASS[docsKind(node.name, node.type)]
-            ? KIND_ICON_CLASS[docsKind(node.name, node.type)]
-            :
-          // File-type accent colors: html blue, pdf red, docx indigo, csv +
-          // excel green, dbml violet, md left at the default gray (muted).
-          // Phantom/upload rows keep default.
-          node.type === "file" && !isPhantomNode(node) && isHtmlPath(node.name)
-            ? "text-blue-500"
-            : node.type === "file" && !isPhantomNode(node) && isPdfPath(node.name)
-            ? "text-red-500"
-            : node.type === "file" && !isPhantomNode(node) && isDocxPath(node.name)
-            ? "text-indigo-500"
-            : node.type === "file" && !isPhantomNode(node) && isExcelPath(node.name)
-            ? "text-emerald-600"
-            : node.type === "file" && !isPhantomNode(node) && isDbmlPath(node.name)
-            ? "text-violet-500"
-            : undefined
-        }
+        resolveIcon={(node) => docsItemIcon(node.name, node.type, { phantom: isPhantomNode(node) }).icon}
+        resolveIconClassName={(node) => docsItemIcon(node.name, node.type, { phantom: isPhantomNode(node) }).className}
         onContextMenu={handleContextMenu}
         onEmptyContextMenu={handleEmptyContextMenu}
         onDragOutStart={handleDragOut}
@@ -3993,7 +4075,7 @@ export default function DocsEditorPanel({
         }}
         fitParent
         className="comp-docs-nav shrink-0"
-      />
+      />)}
 
       {/* Editor area */}
       <div className="comp-docs-editor__workspace relative flex min-w-0 flex-1 flex-col overflow-hidden" inert={treeMovePending}>

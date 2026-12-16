@@ -33,6 +33,13 @@ interface SidebarSearchProps {
   selectedPath: string | null;
 }
 
+export interface DocsSidebarSearchResult {
+  id: string;
+  name: string;
+  relative: string;
+  directory: string;
+}
+
 function findMatches(entries: SearchEntry[], folderPath: string, needle: string) {
   const matches: Array<{ id: string; name: string; relative: string }> = [];
   function walk(nodes: SearchEntry[], isRoot: boolean) {
@@ -97,7 +104,20 @@ export function useDocsSidebarSearch({
     return () => { cancelled = true; };
   }, [searching, current, folderPath, fileTreeRevision, listEntries]);
 
-  const clear = () => setQuery("");
+  const applyQuery = (next: string) => {
+    setQuery(next);
+    if (current && !current.entries) setListing(null);
+  };
+  const clear = () => applyQuery("");
+  const results = useMemo<DocsSidebarSearchResult[] | null>(
+    () => searching
+      ? hits.map(({ id, name, relative }) => {
+        const directory = pathDirname(relative);
+        return { id, name, relative, directory: directory === "." ? "Docs" : directory };
+      })
+      : null,
+    [searching, hits],
+  );
   const toolbar = (
     <div className={"comp-docs-file-search__bar shrink-0 " + sidebarNavigation.search}>
       <Search className="comp-docs-file-search__icon shrink-0 text-muted-foreground" size={12} aria-hidden />
@@ -106,8 +126,7 @@ export function useDocsSidebarSearch({
         type="text"
         value={query}
         onChange={(event) => {
-          setQuery(event.target.value);
-          if (current && !current.entries) setListing(null);
+          applyQuery(event.target.value);
         }}
         placeholder="Search files"
         aria-label="Search files"
@@ -186,5 +205,5 @@ export function useDocsSidebarSearch({
       })}
     </div>
   ) : null;
-  return { toolbar, alternateBody, clear };
+  return { toolbar, alternateBody, clear, query, setQuery: applyQuery, results };
 }

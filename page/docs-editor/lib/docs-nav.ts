@@ -4,7 +4,8 @@
 
 import { sidebarNavigation } from "@rightplace/file-navigator";
 import type { LucideIcon } from "lucide-react";
-import { Braces, FileText, Folder, Paintbrush, PenTool, Table2 } from "lucide-react";
+import { Braces, Database, FileCode, FileText, FileType, FileType2, Folder, FolderUp, Images, Paintbrush, PenTool, Sheet, Table2 } from "lucide-react";
+import { isImagePath } from "./docs-media.js";
 import { FileNameError, checkEntryName, nameKind } from "./file-name.js";
 
 export const docsSidebarRowStyle = {
@@ -136,6 +137,33 @@ export const KIND_ICON_CLASS: Partial<Record<DocsKind, string>> = {
   javascript: "text-amber-600",
   folder: "text-muted-foreground",
 };
+
+export interface DocsItemIcon {
+  icon: LucideIcon | undefined;
+  className: string | undefined;
+}
+
+/**
+ * The icon and accent class of a tree row (shared by the in-page navigator and
+ * the host sidebar model). Phantom upload rows use the folder-upload icon.
+ */
+export function docsItemIcon(
+  name: string,
+  type: "file" | "folder",
+  options: { phantom?: boolean } = {},
+): DocsItemIcon {
+  if (options.phantom) return { icon: FolderUp, className: undefined };
+  const kind = docsKind(name, type);
+  if (kind === "folder") return { icon: undefined, className: KIND_ICON_CLASS.folder };
+  if (kind !== "other") return { icon: KIND_ICONS[kind], className: KIND_ICON_CLASS[kind] };
+  if (isImagePath(name)) return { icon: Images, className: undefined };
+  if (/\.html?$/i.test(name)) return { icon: FileCode, className: "text-blue-500" };
+  if (/\.pdf$/i.test(name)) return { icon: FileType2, className: "text-red-500" };
+  if (/\.docx$/i.test(name)) return { icon: FileType, className: "text-indigo-500" };
+  if (/\.(xlsx|xlsm|xlsb|xls|ods)$/i.test(name)) return { icon: Sheet, className: "text-emerald-600" };
+  if (/\.dbml$/i.test(name)) return { icon: Database, className: "text-violet-500" };
+  return { icon: undefined, className: undefined };
+}
 
 /** Docs-root-relative path with extension, `/`-separated (sync contract key). */
 export function docsRelativePath(id: string, root: string): string {
