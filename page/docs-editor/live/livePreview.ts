@@ -256,10 +256,14 @@ function build(view: EditorView): DecorationSet {
             const url = n.getChild("URL");
             // Only inline `[text](url)` links, which the UI creates, are links here. A bare
             // `[text]` (shortcut/reference syntax) stays ordinary editable text: typing brackets
-            // must not turn words into link code or require escaping.
+            // must not turn words into link code or require escaping. A `[target]` inside
+            // `[[target]]` is a doc link, not a bare bracket; its own preview style applies.
             const isInline = marks.length >= 3 && state.sliceDoc(marks[2].from, marks[2].to) === "(";
             if (!isInline) {
-              out.push(mark("cm-rp-nolink").range(node.from, node.to));
+              const inWiki = node.from > 0 && node.to < state.doc.length
+                && state.sliceDoc(node.from - 1, node.from) === "["
+                && state.sliceDoc(node.to, node.to + 1) === "]";
+              if (!inWiki) out.push(mark("cm-rp-nolink").range(node.from, node.to));
               return false;
             }
             if (marks.length < 2 || node.to <= node.from) return;
@@ -390,15 +394,15 @@ function build(view: EditorView): DecorationSet {
           const resolved = host.resolveWikiLink ? host.resolveWikiLink(target) !== null : true;
           const cls = `cm-rp-wiki${resolved ? "" : " cm-rp-wiki--unresolved"}`;
           const attrs = { "data-wiki-link": target, ...(anchor ? { "data-wiki-anchor": anchor } : {}) };
-          if (touches(state, start, end)) {
-            out.push(mark(cls, attrs).range(start, end));
-          } else {
-            const shownFrom = m[3] !== undefined ? end - 2 - m[3].length : start + 2;
-            const shownTo = end - 2;
-            out.push(hide.range(start, shownFrom));
-            if (shownTo > shownFrom) out.push(mark(cls, attrs).range(shownFrom, shownTo));
-            out.push(hide.range(shownTo, end));
-          }
+          // Like a URL link, the Markdown brackets stay hidden while editing; the target is
+          // edited in the doc-link popover (wikiLinkPopover.ts), and the whole shown text keeps
+          // its spaces and link styling.
+          const hasAlias = m[3] !== undefined && m[3].length > 0;
+          const shownFrom = hasAlias ? end - 2 - m[3].length : start + 2;
+          const shownTo = end - 2;
+          out.push(hide.range(start, shownFrom));
+          if (shownTo > shownFrom) out.push(mark(cls, attrs).range(shownFrom, shownTo));
+          out.push(hide.range(shownTo, end));
         }
       }
       if (text.includes("#")) {
@@ -910,14 +914,11 @@ const clicks = EditorView.domEventHandlers({
       view.dispatch({ effects: setSelectedImageEffect.of(null) });
     }
     const wiki = target.closest<HTMLElement>("[data-wiki-link]");
-    if (wiki) {
-      // A shown link opens on click; while its Markdown is shown (being edited), on Cmd/Ctrl+click.
-      const pos = view.posAtDOM(wiki);
-      if (event.metaKey || event.ctrlKey || !touches(view.state, pos, pos)) {
-        event.preventDefault();
-        host.onWikiLinkClick?.(wiki.dataset.wikiLink ?? "", wiki.dataset.wikiAnchor);
-        return true;
-      }
+    if (wiki && (event.metaKey || event.ctrlKey)) {
+      // A plain click shows the doc-link popover; Cmd/Ctrl+click opens it directly, as a URL link does.
+      event.preventDefault();
+      host.onWikiLinkClick?.(wiki.dataset.wikiLink ?? "", wiki.dataset.wikiAnchor);
+      return true;
     }
     const tag = target.closest<HTMLElement>("[data-tag]");
     if (tag && (event.metaKey || event.ctrlKey)) {

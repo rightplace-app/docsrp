@@ -96,19 +96,17 @@
   background: color-mix(in srgb, #facc15 40%, transparent);
   border-radius: 0.15rem;
 }
-.comp-docs-live-editor .cm-rp-link {
+.comp-docs-live-editor .cm-rp-link,
+.comp-docs-live-editor .cm-rp-wiki {
   color: var(--primary);
   text-decoration: underline;
   text-underline-offset: 2px;
+  cursor: pointer;
 }
 /* A bare `[text]` is plain text, not Markdown link syntax. */
 .comp-docs-live-editor .cm-rp-nolink,
 .comp-docs-live-editor .cm-rp-nolink * {
   color: inherit;
-}
-.comp-docs-live-editor .cm-rp-wiki {
-  color: var(--primary);
-  cursor: pointer;
 }
 .comp-docs-live-editor .cm-rp-wiki--unresolved {
   color: color-mix(in srgb, var(--primary) 70%, var(--foreground));

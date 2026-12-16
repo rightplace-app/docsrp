@@ -3171,15 +3171,29 @@ export default function DocsEditorPanel({
   const openExternalLink = useCallback((rawUrl: string) => {
     const url = normalizeLinkUrl(rawUrl) ?? rawUrl.trim();
     if (!url) return;
-    const opener = ctx.sdk?.openExternal;
-    if (opener) {
-      void opener(url).catch(() => {
-        window.open(url, "_blank", "noopener,noreferrer");
-      });
-      return;
+    const openExternally = () => {
+      const opener = ctx.sdk?.openExternal;
+      if (opener) {
+        void opener(url).catch(() => {
+          window.open(url, "_blank", "noopener,noreferrer");
+        });
+        return;
+      }
+      window.open(url, "_blank", "noopener,noreferrer");
+    };
+    if (/^https?:\/\//i.test(url)) {
+      const openTool = ctx.sdk?.workspaces?.openAppletTool;
+      if (openTool) {
+        void openTool({
+          appletId: "@rightplace/browser",
+          ...(projectId ? { projectId } : {}),
+          seed: { url },
+        }).catch(() => openExternally());
+        return;
+      }
     }
-    window.open(url, "_blank", "noopener,noreferrer");
-  }, [ctx.sdk]);
+    openExternally();
+  }, [ctx.sdk, projectId]);
 
   // ── Editor right-click context menu ─────────────────────────────
   const handleEditorContextMenu = useCallback(
