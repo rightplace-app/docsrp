@@ -47,22 +47,26 @@ describe("LinkUrlDialog", () => {
     const input = container.querySelector<HTMLInputElement>(".comp-docs-link-url-modal__input")!;
     const submit = container.querySelector<HTMLButtonElement>(".comp-docs-link-url-modal__submit")!;
     expect(submit.disabled).toBe(true);
+    expect(container.querySelector(".comp-docs-link-url-modal__error")).toBeNull();
     await act(async () => { setInputValue(input, "example.com/docs"); });
     expect(submit.disabled).toBe(false);
+    expect(container.querySelector(".comp-docs-link-url-modal__error")).toBeNull();
     await act(async () => { submit.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
     expect(onConfirm).toHaveBeenCalledTimes(1);
     expect(onConfirm).toHaveBeenCalledWith("https://example.com/docs");
   });
 
-  it("refuses an address that is not a web link", async () => {
+  it("refuses an address that is not a web link only when submitted", async () => {
     const onConfirm = vi.fn();
     await act(async () => {
       root.render(<LinkUrlDialog text="Docs" onConfirm={onConfirm} onClose={vi.fn()} />);
     });
     const input = container.querySelector<HTMLInputElement>(".comp-docs-link-url-modal__input")!;
+    const submit = container.querySelector<HTMLButtonElement>(".comp-docs-link-url-modal__submit")!;
     await act(async () => { setInputValue(input, "javascript:alert(1)"); });
-    expect(container.querySelector<HTMLButtonElement>(".comp-docs-link-url-modal__submit")!.disabled).toBe(true);
-    expect(container.querySelector(".comp-docs-link-url-modal__error")?.textContent).toContain("http");
+    expect(container.querySelector(".comp-docs-link-url-modal__error")).toBeNull();
+    await act(async () => { submit.closest("form")!.dispatchEvent(new Event("submit", { bubbles: true, cancelable: true })); });
+    expect(container.querySelector(".comp-docs-link-url-modal__error")?.textContent).toContain("valid");
     expect(onConfirm).not.toHaveBeenCalled();
   });
 

@@ -5,22 +5,27 @@ import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
 import { linkAt, linkDestination, setLinkUrl } from "../live/linkPopover.js";
 
-/** The address to store and open, or null when the input is not an http/https/mailto link. */
+/** The address to store and open, or null when the input is not a usable url. Anything
+ *  without http:// or https:// gets https:// assumed. */
 export function normalizeLinkUrl(input: string): string | null {
   const value = input.trim();
   if (!value) return null;
-  if (/^https?:\/\//i.test(value) || /^mailto:/i.test(value)) {
+  if (/^mailto:/i.test(value)) {
     try {
-      const { protocol } = new URL(value);
-      return protocol === "http:" || protocol === "https:" || protocol === "mailto:" ? value : null;
+      return new URL(value).protocol === "mailto:" ? value : null;
     } catch {
       return null;
     }
   }
-  let candidate: string;
-  if (/^(localhost|\d{1,3}(?:\.\d{1,3}){3})(?::\d+)?(?:[/?#]|$)/i.test(value)) candidate = `http://${value}`;
-  else if (/^[^\s/:]+(?:\.[^\s/:]+)+(?::\d+)?(?:[/?#]|$)/.test(value)) candidate = `https://${value}`;
-  else return null;
+  if (/^https?:\/\//i.test(value)) {
+    try {
+      const { protocol } = new URL(value);
+      return protocol === "http:" || protocol === "https:" ? value : null;
+    } catch {
+      return null;
+    }
+  }
+  const candidate = value.startsWith("//") ? `https:${value}` : `https://${value}`;
   try {
     const { protocol } = new URL(candidate);
     return protocol === "http:" || protocol === "https:" ? candidate : null;

@@ -22,7 +22,8 @@ function makeView(doc: string, anchor: number, head = anchor) {
 describe("URL links", () => {
   it("normalizes addresses for the URL dialog", () => {
     expect(normalizeLinkUrl("example.com/a")).toBe("https://example.com/a");
-    expect(normalizeLinkUrl("localhost:3000")).toBe("http://localhost:3000");
+    expect(normalizeLinkUrl("example")).toBe("https://example");
+    expect(normalizeLinkUrl("localhost:3000")).toBe("https://localhost:3000");
     expect(normalizeLinkUrl("https://example.com/a b")).toBe("https://example.com/a b");
     expect(normalizeLinkUrl("mailto:hi@example.com")).toBe("mailto:hi@example.com");
     expect(normalizeLinkUrl("javascript:alert(1)")).toBeNull();

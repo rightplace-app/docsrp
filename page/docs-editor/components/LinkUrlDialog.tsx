@@ -21,7 +21,7 @@ export default function LinkUrlDialog({ text, initialUrl = "", onConfirm, onClos
 
   function submit() {
     if (!url) {
-      setError("Enter an http, https or mailto address.");
+      setError("Enter a valid web address.");
       return;
     }
     onConfirm(url);
@@ -46,14 +46,14 @@ export default function LinkUrlDialog({ text, initialUrl = "", onConfirm, onClos
             aria-invalid={!!error || undefined}
             onChange={(event) => { setValue(event.target.value); setError(""); }} />
           <div role="status" className="comp-docs-link-url-modal__notice min-h-5">
-            {(error || (value.trim() && !url ? "Enter an http, https or mailto address." : "")) && (
-              <p className="comp-docs-link-url-modal__error m-0 text-destructive">{error || "Enter an http, https or mailto address."}</p>
+            {error && (
+              <p className="comp-docs-link-url-modal__error m-0 text-destructive">{error}</p>
             )}
           </div>
         </div>
         <Modal.Footer className="comp-docs-link-url-modal__footer flex gap-2 px-5 py-4">
           <Button type="button" variant="outline" size="lg" className="comp-docs-link-url-modal__cancel flex-1" onClick={onClose}>Cancel</Button>
-          <Button type="submit" size="lg" className="comp-docs-link-url-modal__submit flex-1" disabled={!url}>Link</Button>
+          <Button type="submit" size="lg" className="comp-docs-link-url-modal__submit flex-1" disabled={!value.trim()}>Link</Button>
         </Modal.Footer>
       </form>
     </Modal>
