@@ -101,6 +101,11 @@
   text-decoration: underline;
   text-underline-offset: 2px;
 }
+/* A bare `[text]` is plain text, not Markdown link syntax. */
+.comp-docs-live-editor .cm-rp-nolink,
+.comp-docs-live-editor .cm-rp-nolink * {
+  color: inherit;
+}
 .comp-docs-live-editor .cm-rp-wiki {
   color: var(--primary);
   cursor: pointer;

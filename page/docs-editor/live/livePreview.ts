@@ -254,6 +254,14 @@ function build(view: EditorView): DecorationSet {
             const n = node.node;
             const marks = n.getChildren("LinkMark");
             const url = n.getChild("URL");
+            // Only inline `[text](url)` links, which the UI creates, are links here. A bare
+            // `[text]` (shortcut/reference syntax) stays ordinary editable text: typing brackets
+            // must not turn words into link code or require escaping.
+            const isInline = marks.length >= 3 && state.sliceDoc(marks[2].from, marks[2].to) === "(";
+            if (!isInline) {
+              out.push(mark("cm-rp-nolink").range(node.from, node.to));
+              return false;
+            }
             if (marks.length < 2 || node.to <= node.from) return;
             const textEnd = marks[1].from;
             const href = url ? state.sliceDoc(url.from, url.to) : "";

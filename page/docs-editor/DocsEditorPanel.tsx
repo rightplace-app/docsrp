@@ -1,4 +1,5 @@
 import { DocLinkPicker, type LinkPickerRequest } from "./DocLinkPicker.js";
+import LinkUrlDialog from "./components/LinkUrlDialog.js";
 import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useSetAtom, useAtomValue } from "jotai";
 import type { AppletCtx, AppletStateApi } from "@rightplace/applet-sdk/v2";
@@ -28,6 +29,8 @@ import { useResourceSync } from "./lib/use-resource-sync.js";
 import { shouldRefreshDocsTree } from "./lib/resource-events.js";
 import { LiveMarkdownEditor, type LiveMarkdownEditorRef } from "./live/LiveMarkdownEditor.js";
 import { applyTableOp, type TableOp } from "./live/table.js";
+import { linkAt } from "./live/linkPopover.js";
+import { insertUrlLink, normalizeLinkUrl } from "./lib/link-url.js";
 import { toMarkdownImageSrc } from "@rightplace/markdown-editor";
 import { createEditorDocumentIdentity } from "@rightplace/markdown-editor";
 import { captureLiveImageTarget, insertNativeImageDrop } from "./live/imageTarget.js";
@@ -457,6 +460,11 @@ export default function DocsEditorPanel({
 
   const [picker, setPicker] = useState<LinkPickerRequest | null>(null);
   const dismissPicker = useCallback(() => setPicker(null), []);
+  const [linkUrlDialog, setLinkUrlDialog] = useState<{
+    text: string;
+    initialUrl: string;
+    apply: (url: string) => void;
+  } | null>(null);
   const [ctxMenu, setCtxMenu] = useState<ContextMenuState | null>(null);
   // Pending delete-confirmation target (file or folder from the tree).
   const [confirmDelete, setConfirmDelete] = useState<FileNode[] | null>(null);
@@ -3160,6 +3168,19 @@ export default function DocsEditorPanel({
     [buildEmptyMenuItems],
   );
 
+  const openExternalLink = useCallback((rawUrl: string) => {
+    const url = normalizeLinkUrl(rawUrl) ?? rawUrl.trim();
+    if (!url) return;
+    const opener = ctx.sdk?.openExternal;
+    if (opener) {
+      void opener(url).catch(() => {
+        window.open(url, "_blank", "noopener,noreferrer");
+      });
+      return;
+    }
+    window.open(url, "_blank", "noopener,noreferrer");
+  }, [ctx.sdk]);
+
   // ── Editor right-click context menu ─────────────────────────────
   const handleEditorContextMenu = useCallback(
     (e: MouseEvent) => {
@@ -3236,26 +3257,43 @@ export default function DocsEditorPanel({
       const hasSelection = from !== to;
       const selectedText = hasSelection ? view.state.sliceDoc(from, to) : "";
 
-      if (hasSelection && !wikiLinkEl && projectId && openRel && selectedText.trim() && !view.state.readOnly) {
+      if (hasSelection && !wikiLinkEl && selectedText.trim() && !view.state.readOnly) {
         const source = openFileRef.current;
-        const show = (anchor: HTMLElement) => setPicker(prev => prev?.anchor === anchor ? prev : {
-          anchor,
-          search: query => adapter.listNotes({ projectId, folderPath, linkSource: openRel, query }),
-          choose: target => {
-            setPicker(null);
-            setCtxMenu(null);
-            if (!unchanged() || openFileRef.current !== source) return;
-            ed.insertWikiLink(from, to, target, selectedText.replace(/\s+/g, " ").trim());
+        items.push({
+          label: "Link to URL",
+          onAction: () => {
+            const existing = linkAt(view.state, from);
+            const editing = existing !== null && from >= existing.textFrom && to <= existing.textTo;
+            setLinkUrlDialog({
+              text: selectedText,
+              initialUrl: editing ? existing.url : "",
+              apply: (url) => {
+                if (!unchanged() || openFileRef.current !== source) return;
+                insertUrlLink(view, from, to, url);
+              },
+            });
           },
         });
-        items.push({
-          label: "Link to doc", onAction: () => {},
-          customContent: <button type="button" className="flex w-full items-center justify-between text-left"
-            aria-haspopup="listbox" onMouseEnter={e => show(e.currentTarget)}
-            onMouseDown={e => e.preventDefault()} onClick={e => show(e.currentTarget)}>
-            Link to doc <span aria-hidden="true">›</span>
-          </button>,
-        });
+        if (projectId && openRel) {
+          const show = (anchor: HTMLElement) => setPicker(prev => prev?.anchor === anchor ? prev : {
+            anchor,
+            search: query => adapter.listNotes({ projectId, folderPath, linkSource: openRel, query }),
+            choose: target => {
+              setPicker(null);
+              setCtxMenu(null);
+              if (!unchanged() || openFileRef.current !== source) return;
+              ed.insertWikiLink(from, to, target, selectedText.replace(/\s+/g, " ").trim());
+            },
+          });
+          items.push({
+            label: "Link to doc", onAction: () => {},
+            customContent: <button type="button" className="flex w-full items-center justify-between text-left"
+              aria-haspopup="listbox" onMouseEnter={e => show(e.currentTarget)}
+              onMouseDown={e => e.preventDefault()} onClick={e => show(e.currentTarget)}>
+              Link to doc <span aria-hidden="true">›</span>
+            </button>,
+          });
+        }
         items.push({ label: "", separator: true, onAction: () => {} });
       }
 
@@ -4312,6 +4350,7 @@ export default function DocsEditorPanel({
                   setCharCount(stats.charCount);
                 }}
                 onContextMenu={handleEditorContextMenu}
+                onOpenLink={openExternalLink}
                 getSlashCommandItems={getSlashCommandItems}
                 onWikiLinkClick={handleWikiLinkClick}
                 resolveWikiLink={resolveWikiLink}
@@ -4526,6 +4565,18 @@ export default function DocsEditorPanel({
 
       {/* Context menu */}
       {picker && <DocLinkPicker request={picker} dismiss={dismissPicker} />}
+      {linkUrlDialog && (
+        <LinkUrlDialog
+          text={linkUrlDialog.text}
+          initialUrl={linkUrlDialog.initialUrl}
+          onClose={() => setLinkUrlDialog(null)}
+          onConfirm={(url) => {
+            const dialog = linkUrlDialog;
+            setLinkUrlDialog(null);
+            dialog.apply(url);
+          }}
+        />
+      )}
       <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
 
       {mediaLibraryMode && (

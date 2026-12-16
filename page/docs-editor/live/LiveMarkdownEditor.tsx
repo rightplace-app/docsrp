@@ -113,6 +113,8 @@ export interface LiveMarkdownEditorProps {
   unresolveImageSrc?: (src: string) => string;
   onStatsChange?: (stats: { wordCount: number; charCount: number }) => void;
   onContextMenu?: (event: MouseEvent) => void;
+  /** Opens a Markdown link address (the host's browser helper). */
+  onOpenLink?: (url: string) => void;
   getSlashCommandItems?: (query: string) => LiveSlashItem[];
   onWikiLinkClick?: (target: string, anchor?: string) => void;
   resolveWikiLink?: (target: string) => unknown | null;
@@ -254,7 +256,11 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
     resolveWikiLink: props.resolveWikiLink,
     onWikiLinkClick: props.onWikiLinkClick,
     onTagClick: props.onTagClick,
-    openLink: (url) => { window.open(url, "_blank", "noopener"); },
+    openLink: (url) => {
+      const open = propsRef.current.onOpenLink;
+      if (open) open(url);
+      else window.open(url, "_blank", "noopener");
+    },
   };
   const parentRef = useRef<HTMLDivElement>(null);
   const viewRef = useRef<EditorView | null>(null);
@@ -438,7 +444,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
       dropCursor(),
       EditorView.lineWrapping,
       EditorView.contentAttributes.of({ autocorrect: "off", autocapitalize: "off", spellcheck: "false", "aria-label": "Document" }),
-      markdown({ base: markdownLanguage, codeLanguages: FENCE_LANGUAGES, addKeymap: true }),
+      markdown({ base: markdownLanguage, codeLanguages: FENCE_LANGUAGES, addKeymap: true, pasteURLAsLink: false }),
       syntaxHighlighting(classHighlighter),
       livePreviewHost.of(hostRef),
       livePreview(),
