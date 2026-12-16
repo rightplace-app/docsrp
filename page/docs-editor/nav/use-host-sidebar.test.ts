@@ -141,10 +141,23 @@ describe("buildDocsSidebarModel", () => {
       ],
     });
     expect(model.notice).toEqual({ text: "A title is required.", tone: "attention" });
-    expect(model.editing).toEqual({ blockId: "files", kind: "create", parentId: folderPath, itemKind: "group" });
+    expect(model.editing).toEqual({ blockId: "files", kind: "create", parentId: "", itemKind: "group" });
     const tree = treeBlock(model);
     const notes = tree.items.find((item) => item.id === `${folderPath}/notes`);
     expect(notes?.children?.[0].badges?.[0]).toMatchObject({ text: "Syncing…", tone: "blue" });
+  });
+
+  it("keeps a folder's item id as the create parent and uses the root key for the resource root", () => {
+    const nested = buildDocsSidebarModel(baseInput({
+      inlineInput: { type: "file", parentPath: `${folderPath}/notes` },
+    }));
+    expect(nested.editing).toEqual({
+      blockId: "files", kind: "create", parentId: `${folderPath}/notes`, itemKind: "leaf",
+    });
+    const root = buildDocsSidebarModel(baseInput({
+      inlineInput: { type: "file", parentPath: folderPath },
+    }));
+    expect(root.editing).toEqual({ blockId: "files", kind: "create", parentId: "", itemKind: "leaf" });
   });
 });
 

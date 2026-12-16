@@ -188,7 +188,7 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
       : {
         blockId: "files",
         kind: "create" as const,
-        parentId: input.inlineInput.parentPath,
+        parentId: input.inlineInput.parentPath === input.folderPath ? "" : input.inlineInput.parentPath,
         itemKind: input.inlineInput.type === "folder" ? "group" as const : "leaf" as const,
       }
     : null;
