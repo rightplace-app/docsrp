@@ -359,7 +359,10 @@ export function useHostSidebar({ ctx, modelInput, handlers }: UseHostSidebarOpti
   const setSidebar = workspaceApi?.setSidebar;
   const onSidebarAction = workspaceApi?.onSidebarAction;
   const openSidebarMenu = workspaceApi?.openSidebarMenu;
-  const [hostSidebar, setHostSidebar] = useState(false);
+  // Do not let the old in-page navigator flash while the first host sidebar
+  // publish is in flight: a host with setSidebar is a host-sidebar host from
+  // the first frame. Older hosts without setSidebar keep the in-page fallback.
+  const [hostSidebar, setHostSidebar] = useState(() => typeof setSidebar === "function");
   const model = useMemo(() => buildDocsSidebarModel(modelInput), [modelInput]);
   const menuCallbacksRef = useRef(new Map<string, Map<string, () => void>>());
   const latest = useRef({ handlers, data: modelInput.tree, searchResults: modelInput.search.results, openSidebarMenu });
@@ -383,19 +386,15 @@ export function useHostSidebar({ ctx, modelInput, handlers }: UseHostSidebarOpti
   }, [onSidebarAction, handleAction]);
 
   useEffect(() => {
-    if (typeof setSidebar !== "function") return;
-    let cancelled = false;
+    if (typeof setSidebar !== "function") {
+      setHostSidebar(false);
+      return;
+    }
+    setHostSidebar(true);
     const timer = window.setTimeout(() => {
-      void Promise.resolve(setSidebar(model))
-        .then((shown) => {
-          if (!cancelled && shown === true) setHostSidebar(true);
-        })
-        .catch(() => {});
+      void Promise.resolve(setSidebar(model)).catch(() => {});
     }, 50);
-    return () => {
-      cancelled = true;
-      window.clearTimeout(timer);
-    };
+    return () => window.clearTimeout(timer);
   }, [setSidebar, model]);
 
   useEffect(() => {
