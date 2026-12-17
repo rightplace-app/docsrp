@@ -48,6 +48,8 @@ export interface BuildDocsSidebarModelInput {
   operationNotice: string | null;
   copyProblem: string | null;
   inlineInput: DocsSidebarInlineInput | null;
+  /** The host draws a row action that opens a menu (sidebarFeatures "itemActionMenu"). */
+  itemMenu?: boolean;
 }
 
 export interface DocsSidebarHandlers {
@@ -57,6 +59,8 @@ export interface DocsSidebarHandlers {
   loadChildren(id: string): void;
   handleToolbar(id: string): void;
   buildNodeMenuItems(node: FileNode): ContextMenuItem[];
+  /** The menu of a folder row's "+" button: New file, New folder. */
+  buildAddMenuItems(node: FileNode): ContextMenuItem[];
   buildEmptyMenuItems(): ContextMenuItem[];
   buildStatusMenuItems(): ContextMenuItem[];
   setFavoritesCollapsed(collapsed: boolean): void;
@@ -116,6 +120,8 @@ function sidebarBadgeForFileBadge(badge: FileBadge): SidebarBadge | null {
   }
 }
 
+const ADD_ACTION_ID = "add";
+
 function mapTreeNode(
   node: FileNode,
   input: BuildDocsSidebarModelInput,
@@ -140,6 +146,9 @@ function mapTreeNode(
   };
   if (node.type === "folder" && node.children !== undefined) {
     item.children = node.children.map((child) => mapTreeNode(child, input, uploadsById));
+  }
+  if (node.type === "folder" && input.itemMenu) {
+    item.actions = [{ id: ADD_ACTION_ID, icon: "Plus", label: "New file or folder", menu: true }];
   }
   if (input.sync) {
     const badge = fileBadge(
@@ -324,6 +333,11 @@ export function dispatchDocsSidebarAction(action: SidebarAction, context: DocsSi
       callbacks?.get(action.itemId)?.();
       return;
     }
+    case "itemMenu": {
+      const node = action.actionId === ADD_ACTION_ID ? findNodeById(context.data, action.id) : undefined;
+      presentMenu(action.token, node && node.type === "folder" ? handlers.buildAddMenuItems(node) : [], context);
+      return;
+    }
     case "sectionToggle":
       if (action.id === "favorites") handlers.setFavoritesCollapsed(action.collapsed);
       return;
@@ -363,7 +377,8 @@ export function useHostSidebar({ ctx, modelInput, handlers }: UseHostSidebarOpti
   // publish is in flight: a host with setSidebar is a host-sidebar host from
   // the first frame. Older hosts without setSidebar keep the in-page fallback.
   const [hostSidebar, setHostSidebar] = useState(() => typeof setSidebar === "function");
-  const model = useMemo(() => buildDocsSidebarModel(modelInput), [modelInput]);
+  const itemMenu = workspaceApi?.capabilities?.sidebarFeatures?.includes("itemActionMenu") === true;
+  const model = useMemo(() => buildDocsSidebarModel({ ...modelInput, itemMenu }), [modelInput, itemMenu]);
   const menuCallbacksRef = useRef(new Map<string, Map<string, () => void>>());
   const latest = useRef({ handlers, data: modelInput.tree, searchResults: modelInput.search.results, openSidebarMenu });
   latest.current = { handlers, data: modelInput.tree, searchResults: modelInput.search.results, openSidebarMenu };

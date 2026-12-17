@@ -55,6 +55,15 @@ function treeBlock(model: SidebarModel) {
 }
 
 describe("buildDocsSidebarModel", () => {
+  it("gives folder rows a menu button only when the host draws it", () => {
+    const folders = (itemMenu: boolean) => treeBlock(buildDocsSidebarModel(baseInput({ itemMenu }))).items;
+    const withMenu = folders(true);
+    expect(withMenu[0].actions).toEqual([{ id: "add", icon: "Plus", label: "New file or folder", menu: true }]);
+    expect(withMenu[0].children?.[0].actions).toBeUndefined();
+    expect(withMenu[2].actions).toBeUndefined();
+    expect(folders(false)[0].actions).toBeUndefined();
+  });
+
   it("maps tree items with icon names, tones, children and upload progress", () => {
     const model = buildDocsSidebarModel(baseInput());
     const tree = treeBlock(model);
@@ -169,6 +178,10 @@ function makeHandlers() {
     loadChildren: vi.fn(),
     handleToolbar: vi.fn(),
     buildNodeMenuItems: vi.fn<DocsSidebarHandlers["buildNodeMenuItems"]>(),
+    buildAddMenuItems: vi.fn<DocsSidebarHandlers["buildAddMenuItems"]>(() => [
+      { label: "New file", onAction: vi.fn() },
+      { label: "New folder", onAction: vi.fn() },
+    ]),
     buildEmptyMenuItems: vi.fn<DocsSidebarHandlers["buildEmptyMenuItems"]>(() => [
       { label: "New file", onAction: vi.fn() },
     ]),
@@ -278,6 +291,18 @@ describe("dispatchDocsSidebarAction", () => {
     expect(context.menuCallbacks.has("tok-1")).toBe(false);
     dispatchDocsSidebarAction({ type: "menuItem", token: "tok-1", itemId: "3.0" }, context);
     expect(child).not.toHaveBeenCalled();
+  });
+
+  it("answers a folder's add button with the New file and New folder menu and ignores a file", () => {
+    const { handlers, context, openSidebarMenu } = dispatchContext();
+    dispatchDocsSidebarAction({ type: "itemMenu", token: "tok-add", blockId: "files", id: `${folderPath}/notes`, actionId: "add" }, context);
+    expect(handlers.buildAddMenuItems).toHaveBeenCalledWith({ id: `${folderPath}/notes`, name: "notes", type: "folder" });
+    const calls = openSidebarMenu.mock.calls as unknown as [string, Array<Record<string, unknown>>][];
+    expect(calls[0][1].map((item) => item.label)).toEqual(["New file", "New folder"]);
+
+    dispatchDocsSidebarAction({ type: "itemMenu", token: "tok-file", blockId: "files", id: `${folderPath}/notes/Plan.md`, actionId: "add" }, context);
+    expect(handlers.buildAddMenuItems).toHaveBeenCalledOnce();
+    expect(calls[1][1]).toEqual([]);
   });
 
   it("opens the empty-area and status menus and ignores unknown actions", () => {

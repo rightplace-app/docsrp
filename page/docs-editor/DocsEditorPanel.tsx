@@ -2895,6 +2895,37 @@ export default function DocsEditorPanel({
   );
 
   // Context menu items (shared by the in-page menu and the host sidebar menu)
+  // New file / New folder inside a folder: the folder's context menu and its "+" button.
+  const buildFolderAddMenuItems = useCallback(
+    (node: FileNode): ContextMenuItem[] => {
+      const expand = () => {
+        if (!expandedFolders.includes(node.id)) {
+          setExpandedFolders((prev) => [...prev, node.id]);
+          loadChildren(node.id);
+        }
+      };
+      return [
+        {
+          label: "New file",
+          icon: FilePlus,
+          onAction: () => {
+            expand();
+            setNewDocumentFolder(node.id);
+          },
+        },
+        {
+          label: "New folder",
+          icon: FolderPlus,
+          onAction: () => {
+            expand();
+            setInlineInput({ parentPath: node.id, type: "folder" });
+          },
+        },
+      ];
+    },
+    [expandedFolders, loadChildren],
+  );
+
   const buildNodeMenuItems = useCallback(
     (node: FileNode): ContextMenuItem[] => {
       if (isPhantomNode(node)) return []; // in-flight upload row — no context menu
@@ -2973,28 +3004,7 @@ export default function DocsEditorPanel({
 
       if (node.type === "folder") {
         items.push(
-          {
-            label: "New file",
-            icon: FilePlus,
-            onAction: () => {
-              if (!expandedFolders.includes(node.id)) {
-                setExpandedFolders((prev) => [...prev, node.id]);
-                loadChildren(node.id);
-              }
-              setNewDocumentFolder(node.id);
-            },
-          },
-          {
-            label: "New folder",
-            icon: FolderPlus,
-            onAction: () => {
-              if (!expandedFolders.includes(node.id)) {
-                setExpandedFolders((prev) => [...prev, node.id]);
-                loadChildren(node.id);
-              }
-              setInlineInput({ parentPath: node.id, type: "folder" });
-            },
-          },
+          ...buildFolderAddMenuItems(node),
           { label: "", separator: true, onAction: () => {} },
           {
             label: "Refresh",
@@ -3091,7 +3101,7 @@ export default function DocsEditorPanel({
     },
     [data, selectedFile, folderPath, expandedFolders, loadChildren, reloadFolder, onOpenInNewTab,
       navWidth, navCollapsed, hasItemPrompts, openItemPrompt, copyFilesToClipboard, copyFiles, readFilesFromClipboard,
-      favorites, changeFavorites, setFavoritesCollapsed],
+      favorites, changeFavorites, setFavoritesCollapsed, buildFolderAddMenuItems],
   );
 
   // Context menu handler
@@ -3966,6 +3976,7 @@ export default function DocsEditorPanel({
       else if (id === "mediaLibrary") openMediaLibrary();
     },
     buildNodeMenuItems,
+    buildAddMenuItems: buildFolderAddMenuItems,
     buildEmptyMenuItems,
     buildStatusMenuItems,
     setFavoritesCollapsed: (collapsed) => setFavoritesCollapsed(collapsed),
