@@ -43,10 +43,9 @@ export function createFsHelpers(adapter: DocsDataSource): FsHelpers {
                 depth: 1,
                 foldersOnly: opts?.foldersOnly ?? false,
               }) as unknown as Promise<FileNode[]>,
-              adapter.gitIgnoredPaths({ path: basePath, basePath }).catch((err) => {
-                console.warn("[docs-editor/fs-source] gitIgnoredPaths(roots) failed", err);
-                return [] as string[];
-              }),
+              // Ignored marks are best effort; git refusing (a paired browser,
+              // a folder that is not a repository) shows the entries unmarked.
+              adapter.gitIgnoredPaths({ path: basePath, basePath }).catch(() => [] as string[]),
             ]);
             console.debug("[docs-editor/fs-source] fetchRoots ->", {
               count: entries.length,
@@ -68,10 +67,7 @@ export function createFsHelpers(adapter: DocsDataSource): FsHelpers {
                 depth: 1,
                 foldersOnly: opts?.foldersOnly ?? false,
               }) as unknown as Promise<FileNode[]>,
-              adapter.gitIgnoredPaths({ path: folderId, basePath }).catch((err) => {
-                console.warn("[docs-editor/fs-source] gitIgnoredPaths(children) failed", err);
-                return [] as string[];
-              }),
+              adapter.gitIgnoredPaths({ path: folderId, basePath }).catch(() => [] as string[]),
             ]);
             console.debug("[docs-editor/fs-source] fetchChildren ->", {
               folderId,

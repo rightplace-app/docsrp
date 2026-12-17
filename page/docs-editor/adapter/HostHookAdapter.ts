@@ -148,8 +148,13 @@ export class HostHookAdapter implements DocsDataSource {
   moveFiles(args: { sourcePaths: string[]; destDir: string; basePath: string }) {
     return this.invoke<string[]>("@rightplace/docs.moveFiles", args);
   }
+  /** Best effort: a folder that is not a git repository, or a paired browser
+   *  (git is not available there), answers with an error the caller turns into
+   *  no marks. Such an error is expected, so it is not logged. */
   gitIgnoredPaths(args: { path: string; basePath: string }) {
-    return this.invoke<string[]>("@rightplace/docs.gitIgnoredPaths", args);
+    const fn = this.h["@rightplace/docs.gitIgnoredPaths"];
+    if (typeof fn !== "function") return Promise.reject(new Error('docs-editor: host method "@rightplace/docs.gitIgnoredPaths" not registered'));
+    return Promise.resolve(fn(args)).then((res) => res as string[]);
   }
 
   // ── Clipboard ─────────────────────────────────────────────────────────
