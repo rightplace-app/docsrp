@@ -204,7 +204,7 @@ export default function PdfViewer({
   useEffect(() => {
     if (!usePdfjs) {
       if (pdfDoc) {
-        pdfDoc.destroy();
+        void pdfDoc.loadingTask.destroy();
         setPdfDoc(null);
       }
       return;
@@ -215,7 +215,7 @@ export default function PdfViewer({
         const b64 = (await m["@rightplace/docs.readFileBase64"]({ path, basePath })) as string;
         const doc = await pdfjsLib.getDocument({ data: b64ToBytes(b64) }).promise;
         if (cancelled) {
-          doc.destroy();
+          void doc.loadingTask.destroy();
           return;
         }
         setPdfDoc(doc);
@@ -286,7 +286,7 @@ export default function PdfViewer({
         if (cancelled) return;
         doc = await pdfjsLib.getDocument({ data: b64ToBytes(b64) }).promise;
         if (cancelled) {
-          void doc.destroy();
+          void doc.loadingTask.destroy();
           doc = null;
           return;
         }
@@ -297,7 +297,8 @@ export default function PdfViewer({
     })();
     return () => {
       cancelled = true;
-      if (doc) void doc.destroy();
+      // pdf.js 6 has no `doc.destroy()`: calling it threw here and took the whole Docs page down.
+      if (doc) void doc.loadingTask.destroy();
       setTextDoc(null);
     };
   }, [m, path, basePath, usePdfjs, reloadToken, docRev]);
