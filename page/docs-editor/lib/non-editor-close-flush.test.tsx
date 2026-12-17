@@ -3,6 +3,7 @@ import { act } from "react";
 import { createRoot } from "react-dom/client";
 import { describe, expect, it, vi } from "vitest";
 import type { AppletCtx, AppletStateApi } from "@rightplace/applet-sdk/v2";
+import { getAppletUiPersistenceStatus } from "@rightplace/applet-sdk/v2";
 import { useNonEditorCloseFlush } from "./non-editor-close-flush";
 
 vi.mock("@rightplace/applet-sdk/v2", () => ({
@@ -59,6 +60,29 @@ describe("useNonEditorCloseFlush", () => {
       const h = makeCtx();
       const state = { flush: vi.fn(async () => {}), getPersistenceStatus: () => ({ pending: false, writing: false, errorCode: null, ...bad }) } as unknown as AppletStateApi;
       const m = mount(h.ctx, state, false);
+      await expect(h.registered[0]({ signal: new AbortController().signal })).rejects.toThrow("APPLET_STATE_FLUSH_INCOMPLETE");
+      m.unmount();
+    }
+  });
+
+  it("lets a view close when only its UI state read failed and nothing is pending", async () => {
+    for (const errorCode of ["APPLET_UI_STATE_READ_FAILED", "APPLET_UI_STATE_READ_TIMEOUT"]) {
+      vi.mocked(getAppletUiPersistenceStatus).mockReturnValueOnce({ revision: 0, hydrating: false, pending: false, writing: false, errorCode });
+      const h = makeCtx();
+      const m = mount(h.ctx, stateOk, false);
+      await expect(h.registered[0]({ signal: new AbortController().signal })).resolves.toBeUndefined();
+      m.unmount();
+    }
+  });
+
+  it("still blocks a UI state write failure or an edit pending after a failed read", async () => {
+    for (const bad of [
+      { errorCode: "APPLET_STATE_WRITE_FAILED" },
+      { errorCode: "APPLET_UI_STATE_READ_FAILED", pending: true },
+    ]) {
+      vi.mocked(getAppletUiPersistenceStatus).mockReturnValueOnce({ revision: 1, hydrating: false, pending: false, writing: false, ...bad });
+      const h = makeCtx();
+      const m = mount(h.ctx, stateOk, false);
       await expect(h.registered[0]({ signal: new AbortController().signal })).rejects.toThrow("APPLET_STATE_FLUSH_INCOMPLETE");
       m.unmount();
     }
