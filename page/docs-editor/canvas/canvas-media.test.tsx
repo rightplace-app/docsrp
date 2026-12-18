@@ -1,8 +1,9 @@
 // @vitest-environment jsdom
 import { webcrypto } from "node:crypto";
-import { mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
+import { existsSync } from "node:fs";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { act } from "react";
 import { createRoot } from "react-dom/client";
@@ -136,6 +137,81 @@ it("reuses a Docs image, stores a dropped image beside it, and reloads both from
       });
       await Promise.all(readFileBase64.mock.results.map(({ value }) => value));
     });
+  } finally {
+    await act(async () => root.unmount());
+    container.remove();
+    vi.unstubAllGlobals();
+    await rm(scratch, { recursive: true, force: true });
+  }
+});
+
+it("follows a rename of the open canvas without loading it again, and saves pending edits first", async () => {
+  (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
+  vi.stubGlobal("crypto", webcrypto);
+  vi.stubGlobal("Image", class {
+    naturalWidth = 48;
+    naturalHeight = 24;
+    onload?: () => void;
+    set src(_value: string) { queueMicrotask(() => this.onload?.()); }
+  });
+  surface.api.updateScene.mockClear();
+  surface.api.addFiles.mockClear();
+  const scratch = await mkdtemp(join(tmpdir(), "docs-canvas-rename-"));
+  const docs = join(scratch, "docs");
+  const before = join(docs, "Old name.rpcanvas");
+  const after = join(docs, "New name.rpcanvas");
+  const droppedPng = join(scratch, "drop.png");
+  const originalScene = JSON.stringify({ version: 2, pages: [{ id: "page", name: "Page 1", elements: [], appState: {} }], fileMetas: [] });
+  await mkdir(before, { recursive: true });
+  await writeFile(join(before, "canvas.json"), originalScene);
+  await writeFile(droppedPng, Buffer.from([137, 80, 78, 71, 3]));
+  const readScene = vi.fn(async ({ path }: { path: string }) => ({ content: await readFile(path, "utf8") }));
+  const writeScene = vi.fn(async ({ path, content }: { path: string; content: string }) => writeFile(path, content));
+  const adapter = {
+    readFile: readScene,
+    readFileBase64: async ({ path }: { path: string }) => (await readFile(path)).toString("base64"),
+    listEntries: async ({ path }: { path: string }) => (await readdir(path)).map((name) => ({ name, type: "file" })),
+    writeFile: writeScene,
+    writeBinary: async ({ path, data }: { path: string; data: number[] }) => {
+      await mkdir(dirname(path), { recursive: true });
+      await writeFile(path, Buffer.from(data));
+    },
+  } as unknown as DocsDataSource;
+  let flush: (() => Promise<void>) | null = null;
+  const registerFlush = (next: (() => Promise<void>) | null) => { flush = next; };
+  const container = document.createElement("div");
+  document.body.append(container);
+  const mount = (filePath: string) => <DocsCanvasHost ctx={{} as AppletCtx} adapter={adapter} filePath={filePath}
+    folderPath={docs} onSaved={() => {}} onOpenMediaLibrary={() => {}} registerFlush={registerFlush} />;
+  const root = createRoot(container);
+  try {
+    await act(async () => root.render(mount(before)));
+    await vi.waitFor(async () => {
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+      expect(surface.api.updateScene).toHaveBeenCalled();
+    });
+    surface.api.getSceneElements.mockImplementation(() => surface.api.updateScene.mock.lastCall?.[0]?.elements ?? []);
+    surface.api.getFiles.mockImplementation(() => Object.fromEntries(surface.api.addFiles.mock.calls.flatMap(([files]) => files.map((file: { id: string }) => [file.id, file]))));
+    const scenesRead = readScene.mock.calls.length;
+
+    // An edit waits in the save debounce when the rename starts: the rename writes it first.
+    await act(async () => { await surface.drop!({ payload: { type: "drop", paths: [droppedPng] } }); });
+    expect(writeScene).not.toHaveBeenCalled();
+    await act(async () => { await flush!(); });
+    expect(writeScene).toHaveBeenCalledWith(expect.objectContaining({ path: join(before, "canvas.json") }));
+    await rename(before, after);
+    await act(async () => root.render(mount(after)));
+    await act(async () => { await new Promise((resolve) => setTimeout(resolve, 0)); });
+
+    // Still the same page: nothing read again, and the next edit goes to the new path only.
+    expect(readScene.mock.calls.length).toBe(scenesRead);
+    writeScene.mockClear();
+    await act(async () => { await surface.drop!({ payload: { type: "drop", paths: [droppedPng] } }); });
+    await act(async () => { await flush!(); });
+    expect(writeScene).toHaveBeenCalledWith(expect.objectContaining({ path: join(after, "canvas.json") }));
+    expect(writeScene.mock.calls.every(([{ path }]) => path.startsWith(after))).toBe(true);
+    expect(existsSync(before)).toBe(false);
+    expect(JSON.parse(await readFile(join(after, "canvas.json"), "utf8")).pages[0].elements).toHaveLength(2);
   } finally {
     await act(async () => root.unmount());
     container.remove();

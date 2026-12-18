@@ -22,6 +22,8 @@ interface Props {
   /** Called after the page saved the package and announced the change. */
   onSaved: () => void;
   onOpenMediaLibrary: (insert: (asset: DocsMediaAsset) => Promise<boolean>) => void;
+  /** Receives the page's "save pending edits now" function, so a rename waits for it. */
+  registerFlush?: (flush: (() => Promise<void>) | null) => void;
 }
 
 function isInside(path: string, root: string): boolean {
@@ -29,9 +31,13 @@ function isInside(path: string, root: string): boolean {
   return path === base || path.startsWith(base + "/") || path.startsWith(base + "\\");
 }
 
-export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onSaved, onOpenMediaLibrary }: Props) {
+export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onSaved, onOpenMediaLibrary, registerFlush }: Props) {
   const savedRef = useRef(onSaved);
   savedRef.current = onSaved;
+  // A rename of the open package changes `filePath` only. The data source reads it from this ref, so
+  // it stays the same object and the page follows the new path without loading the canvas again.
+  const filePathRef = useRef(filePath);
+  filePathRef.current = filePath;
 
   const canvasCtx = useMemo<AppletCtx>(() => ({ ...ctx, resourceFolderPath: filePath }), [ctx, filePath]);
 
@@ -45,6 +51,7 @@ export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onS
     // (design portable-names-and-outside-renames.md 2.4). A rename between the check and the
     // write can still create the old folder: a known window of milliseconds.
     const insidePackage = async <T,>(path: string, write: () => Promise<T>): Promise<T> => {
+      const filePath = filePathRef.current;
       if (isInside(path, filePath)) {
         const entries = await adapter
           .listEntries({ path: filePath, basePath: folderPath, depth: 1 }, { errorPresentation: "caller" })
@@ -65,13 +72,14 @@ export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onS
       saveAssetBytes: ({ path, basePath, data }) =>
         insidePackage(path, () => adapter.writeBinary({ path, basePath: base(path, basePath), data })),
       loadImage: (meta) => adapter.readFileBase64({
-        path: meta.mediaPath ? resolveCanvasMediaPath(folderPath, meta.mediaPath) : pathJoin(filePath, "assets", assetName(meta)),
+        path: meta.mediaPath ? resolveCanvasMediaPath(folderPath, meta.mediaPath) : pathJoin(filePathRef.current, "assets", assetName(meta)),
         basePath: folderPath,
       }),
       saveImage: (meta, data) => adapter.writeBinary({
         path: resolveCanvasMediaPath(folderPath, meta.mediaPath ?? ""), basePath: folderPath, data,
       }),
       listConflictScenes: async () => {
+        const filePath = filePathRef.current;
         const entries = await adapter.listEntries(
           { path: filePath, basePath: folderPath, depth: 1 },
           { errorPresentation: "caller" },
@@ -81,6 +89,7 @@ export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onS
         ).map(({ name }) => name).sort();
       },
       createConflictScene: async (content) => {
+        const filePath = filePathRef.current;
         const name = `canvas (conflict ${crypto.randomUUID()}).json`;
         // A refused scene save is also what a renamed or removed package gives: no copy then.
         await insidePackage(`${filePath}/${name}`, () => adapter.writeFile({
@@ -97,8 +106,9 @@ export default function DocsCanvasHost({ ctx, adapter, filePath, folderPath, onS
       },
       bootstrap: () => Promise.reject(new Error("A Docs canvas package needs no bootstrap")),
     };
-  }, [adapter, filePath, folderPath]);
+  }, [adapter, folderPath]);
 
-  return <CanvasPage key={filePath} ctx={canvasCtx} adapter={canvasAdapter}
-    relativePath={docsRelativePath(filePath, folderPath)} onOpenMediaLibrary={onOpenMediaLibrary} />;
+  return <CanvasPage ctx={canvasCtx} adapter={canvasAdapter}
+    relativePath={docsRelativePath(filePath, folderPath)} onOpenMediaLibrary={onOpenMediaLibrary}
+    registerFlush={registerFlush} />;
 }

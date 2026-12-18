@@ -40,6 +40,11 @@ interface Props {
   adapter: CanvasDataSource;
   relativePath: string;
   onOpenMediaLibrary: (insert: (asset: DocsMediaAsset) => Promise<boolean>) => void;
+  /**
+   * Receives a function that writes the pending edits now and waits for every save in flight, so a
+   * rename can move the package only after the scene on disk is current (null on unmount).
+   */
+  registerFlush?: (flush: (() => Promise<void>) | null) => void;
 }
 
 interface QueuedStockImage {
@@ -238,7 +243,7 @@ function dataUrlToBytes(dataUrl: string): Uint8Array {
   return bytes;
 }
 
-export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibrary }: Props) {
+export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibrary, registerFlush }: Props) {
   const resourceId = ctx.resourceId;
   const folderPath = ctx.resourceFolderPath ?? null;
   const isLight = useIsLight();
@@ -290,9 +295,9 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
   const excalidrawApiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
 
-  useEffect(() => {
-    folderPathRef.current = folderPath;
-  }, [folderPath]);
+  // The package path follows a rename of the open canvas without a reload: every read and write
+  // takes the current path from this ref, and a new path alone never starts a load.
+  folderPathRef.current = folderPath;
 
   useEffect(() => { docRef.current = doc; }, [doc]);
   useEffect(() => { activePageIdRef.current = activePageId; }, [activePageId]);
@@ -302,6 +307,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
   }, []);
 
   const loadCanvas = useCallback(async () => {
+    const folderPath = folderPathRef.current;
     if (!folderPath || resourceDeletedRef.current) {
       switchingRef.current = false;
       return;
@@ -421,6 +427,11 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       }
     } catch (cause) {
       if (resourceDeletedRef.current || loadGenRef.current !== gen) return;
+      // Renamed while it was being read: read it again at its new path instead of failing.
+      if (folderPathRef.current !== folderPath) {
+        void loadCanvasRef.current();
+        return;
+      }
       loadedRef.current = false;
       latestSceneRef.current = null;
       docRef.current = null;
@@ -430,11 +441,16 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       console.error("[canvas] failed to load canvas.json:", cause);
       setLoading(false);
     }
-  }, [adapter, folderPath, sceneName, setActivePageId]);
+  }, [adapter, sceneName, setActivePageId]);
 
+  // Load when the page opens, the data source changes or another scene is chosen; not when the
+  // package was renamed (folderPath alone), so a rename keeps the open canvas as it is.
+  const loadCanvasRef = useRef(loadCanvas);
+  loadCanvasRef.current = loadCanvas;
   useEffect(() => {
-    loadCanvas();
-  }, [loadCanvas]);
+    void loadCanvasRef.current();
+  }, [adapter, sceneName]);
+
 
   const sync = useResourceSync(resourceId, {
     onMetaChange: () => {
@@ -464,6 +480,14 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       setResourceDeleted(true);
     },
   });
+
+  // A followed rename is announced by Docs as a content change; it is our own move, not new content.
+  const followedPathRef = useRef(folderPath);
+  useEffect(() => {
+    if (followedPathRef.current === folderPath) return;
+    followedPathRef.current = folderPath;
+    sync.markLocalSave();
+  }, [folderPath, sync]);
 
   const flushSave = useCallback(async () => {
     saveTimerRef.current = null;
@@ -984,6 +1008,23 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
     saveTimerRef.current = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
   }, [doc, flushSave]);
+
+  const flushPending = useCallback(async () => {
+    if (saveTimerRef.current && !resourceDeletedRef.current) {
+      clearTimeout(saveTimerRef.current);
+      saveTimerRef.current = null;
+      await flushSave();
+    }
+    const fp = folderPathRef.current;
+    if (fp) await pendingSaves.get(fp);
+  }, [flushSave]);
+  const flushPendingRef = useRef(flushPending);
+  flushPendingRef.current = flushPending;
+  useEffect(() => {
+    if (!registerFlush) return;
+    registerFlush(() => flushPendingRef.current());
+    return () => registerFlush(null);
+  }, [registerFlush]);
 
   // Save on unmount if pending edits exist.
   useEffect(() => {

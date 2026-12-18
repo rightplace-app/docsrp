@@ -1369,6 +1369,12 @@ export default function DocsEditorPanel({
   const registerPanelFlush = useCallback((handle: OpenPanelFlush | null) => {
     panelFlushRef.current = handle;
   }, []);
+  // The open canvas registers how to write its pending scene now, so renaming it waits for that
+  // write instead of letting a late save reach the old path.
+  const canvasFlushRef = useRef<(() => Promise<void>) | null>(null);
+  const registerCanvasFlush = useCallback((flush: (() => Promise<void>) | null) => {
+    canvasFlushRef.current = flush;
+  }, []);
   // Whether the Markdown editor holds the open document (set at render).
   const textEditorOpenRef = useRef(false);
   const [leavePrompt, setLeavePrompt] = useState<{ resolve: (discard: boolean) => void } | null>(null);
@@ -1806,7 +1812,7 @@ export default function DocsEditorPanel({
 
   // P1-A: the open document follows a rename made outside the editor (on this device by the sync
   // Mirror or Finder, or on another device), found through the file id in the folder's file states.
-  // HTML and DBML stay mounted (they read the path from a ref); the other panels open at the new path.
+  // HTML, DBML and Canvas stay mounted (they read the path from a ref); the other panels open at the new path.
   const followedToRef = useRef<string | null>(null);
   // A followed rename of the open CSV: DocsSheetHost moves its unsaved edits to the new path.
   const sheetRenamedFromRef = useRef<{ from: string; to: string } | null>(null);
@@ -3540,6 +3546,7 @@ export default function DocsEditorPanel({
               hadPendingMarkdownAutoSave = true;
             }
             if (!browserMode) await guardedWriter.settled(openBefore);
+            if (isCanvasPath(openBefore)) await canvasFlushRef.current?.();
           }
           await runTrackedFileOperation(() => renameEntry(id, newPath, folderPath));
           const moves = [{ from: id, to: newPath }];
@@ -3825,8 +3832,9 @@ export default function DocsEditorPanel({
 
   const hasTextEditor = hasFile && !openIsImage && !sourceLanguage && !openIsHtml && !openIsPdf && !openIsDocx && !openIsCanvas && !openIsCsv && !openIsDbml && !openIsExcel;
   textEditorOpenRef.current = hasTextEditor;
-  // HTML and DBML are keyed by the open session, not the path: a followed rename keeps them mounted
-  // (they read the current path from a ref), so their unsaved text and unmount flush go to the new path.
+  // HTML, DBML and Canvas are keyed by the open session, not the path: a followed rename keeps them
+  // mounted (they read the current path from a ref), so their unsaved edits and unmount flush go to
+  // the new path and a renamed canvas is not loaded again.
   if (panelSessionRef.current.path !== openFileRef.current) {
     const followed = followedToRef.current !== null && followedToRef.current === openFileRef.current;
     panelSessionRef.current = { path: openFileRef.current, key: followed ? panelSessionRef.current.key : panelSessionRef.current.key + 1 };
@@ -4286,9 +4294,10 @@ export default function DocsEditorPanel({
               />
             )}
             {hasFile && openIsCanvas && (
-              <DocsCanvasHost key={openFileRef.current} ctx={ctx} adapter={adapter}
+              <DocsCanvasHost key={panelSessionKey} ctx={ctx} adapter={adapter}
                 filePath={openFileRef.current as string} folderPath={folderPath}
                 onOpenMediaLibrary={openCanvasMediaLibrary}
+                registerFlush={registerCanvasFlush}
                 onSaved={() => {
                   sync.markLocalSave();
                   if (resourceId) void adapter.notifyResourceContentChanged({ resourceId }).catch(console.error);
