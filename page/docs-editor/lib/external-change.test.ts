@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { externalChangeAction, isOutsideChange } from "./external-change";
+import { dataChangeAction, externalChangeAction, isOutsideChange } from "./external-change";
 
 describe("external change to the open note", () => {
   it("reloads when nothing is unsaved, on desktop and in the browser", () => {
@@ -13,5 +13,13 @@ describe("external change to the open note", () => {
   it("the echo of the panel's own save is not an outside change", () => {
     expect(isOutsideChange("# A\n", "# A\n")).toBe(false);
     expect(isOutsideChange("# A\nremote\n", "# A\n")).toBe(true);
+  });
+  it("a data change leaves the note alone when the disk text is our own save", () => {
+    expect(dataChangeAction({ diskText: "# A\n", saved: "# A\n", busy: false })).toBe("none");
+    expect(dataChangeAction({ diskText: "# A\n", saved: "# A\n", busy: true })).toBe("none");
+  });
+  it("a data change reloads a clean note and protects unsaved edits", () => {
+    expect(dataChangeAction({ diskText: "# A\nagent\n", saved: "# A\n", busy: false })).toBe("reload");
+    expect(dataChangeAction({ diskText: "# A\nagent\n", saved: "# A\n", busy: true })).toBe("protect");
   });
 });

@@ -53,7 +53,7 @@ import { BrowserDocsDraftStore, type BrowserDocsDraft } from "./lib/browser-draf
 import { createFilteredFsSource } from "./lib/filtered-fs-source.js";
 import { SOURCE_FILE_EXTENSIONS, displayName, docsItemIcon, docsKind, docsRelativePath, docsSidebarItemStyle, docsSidebarRowStyle, renamedEntryName, sourceFileLanguage } from "./lib/docs-nav.js";
 import { afterEdit, afterSave, loadedGuard, textToSave, type EditOrigin, type SaveGuard } from "./lib/save-guard.js";
-import { externalChangeAction, isOutsideChange } from "./lib/external-change.js";
+import { dataChangeAction, externalChangeAction, isOutsideChange } from "./lib/external-change.js";
 import { checkEntryName, collisionKey, nameProblemMessage, pathTooLong } from "./lib/file-name.js";
 import { FileChangedError, FileUnavailableError, createGuardedWriter } from "./lib/guarded-write.js";
 import { openFileStateKey, openPathOfKey, renameChangesKind, renamedKey } from "./lib/rename-follow.js";
@@ -82,7 +82,7 @@ import { useDocsFileTree } from "./lib/use-docs-file-tree.js";
 import { createClipboardHelpers } from "./lib/clipboard-files.js";
 import { insertStockImage } from "./lib/stockImageInsert.js";
 import type { DocsDataSource } from "./adapter/index.js";
-import { convertFileSrc, getCurrentWebview, importFiles, listen, openDialog, revealItemInDir, startDrag } from "../host.js";
+import { convertFileSrc, getCurrentWebview, importFiles, listen, onAppletDataChanged, openDialog, revealItemInDir, startDrag } from "../host.js";
 import {
   ChevronRight,
   Star,
@@ -867,6 +867,8 @@ export default function DocsEditorPanel({
   // reload deep folders without re-subscribing on every expand/collapse.
   const expandedFoldersRef = useRef(expandedFolders);
   expandedFoldersRef.current = expandedFolders;
+  // Set below, beside the content-change handling it shares.
+  const checkOpenFileAfterDataChangeRef = useRef<() => void>(() => {});
 
   // Full refresh: reload the root AND every expanded folder's children, so a
   // change ANYWHERE in the tree (not just at the root) is reflected. Debounced
@@ -901,9 +903,16 @@ export default function DocsEditorPanel({
   //      folder outside `rightplace/`) the moment the user returns.
   //   4. a gentle poll while the tab is active AND visible — the backstop that
   //      makes it behave like a true watch even for uncovered folders.
+  //   5. `ctx.sdk.dataChanges` — Core's signal after any write method of this
+  //      Applet on this Resource, including an agent's `rprp execute` (which
+  //      emits neither 1 nor 2). The open note is checked in its own effect.
   useEffect(() => {
     if (appletVisibility !== "visible") return;
     const unlistenDocs = listen("docs-changed", () => refreshTree());
+    const unlistenData = onAppletDataChanged(() => {
+      refreshTree();
+      checkOpenFileAfterDataChangeRef.current();
+    });
     const unlistenRes = listen("resource-updated", (e) => {
       const payload = e.payload as {
         resourceId?: string;
@@ -922,6 +931,7 @@ export default function DocsEditorPanel({
     return () => {
       unlistenDocs.then((f) => f());
       unlistenRes.then((f) => f());
+      unlistenData.then((f) => f()).catch(() => {});
       window.removeEventListener("focus", onFocus);
       document.removeEventListener("visibilitychange", onVisible);
     };
@@ -1682,6 +1692,29 @@ export default function DocsEditorPanel({
       }
     },
   });
+
+  // `ctx.sdk.dataChanges` also fires after this panel's own save, and names no file: read the
+  // open note and act only when its disk text differs from what this panel last read or wrote.
+  checkOpenFileAfterDataChangeRef.current = () => {
+    const fp = openFileRef.current;
+    // A save or file operation in flight completes with its own data change; check then.
+    if (!fp || pendingFileOperationsRef.current > 0) return;
+    const isCurrentFile = openFileRef.capture();
+    readFileContent(fp, folderPath, CALLER_PRESENTS_ERROR)
+      .then((diskText) => {
+        if (!isCurrentFile() || pendingFileOperationsRef.current > 0) return;
+        const action = dataChangeAction({
+          diskText,
+          saved: guardRef.current.saved,
+          busy: isDirtyRef.current || !!autoSaveTimerRef.current,
+        });
+        if (action === "protect") protectUnsavedFile(fp, "This document changed elsewhere. Your edits are still here.");
+        else if (action === "reload") loadFileIntoEditor(fp);
+      })
+      .catch((error: unknown) => {
+        if (isCurrentFile() && isDocsFileUnavailable(error)) handleUnavailableFile(fp);
+      });
+  };
 
   // Tag click: placeholder until SidebarSearch gains an imperative handle for external queries
   const handleTagClick = useCallback((_tag: string) => {

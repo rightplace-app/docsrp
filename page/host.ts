@@ -134,6 +134,17 @@ export function listen<T = unknown>(name: string, cb: EventCallback<T>): Promise
 }
 
 /**
+ * Called after a write or delete method of this Applet completed on this page's Resource
+ * (ctx.sdk.dataChanges): an agent through `rprp`, another window, or this page's own save.
+ * Core assigns the subscription's Applet and Resource. A host without it never calls back.
+ */
+export function onAppletDataChanged(cb: () => void): Promise<() => void> {
+  const changes = current?.sdk.dataChanges;
+  if (!changes) return Promise.resolve(() => {});
+  return changes.subscribe(cb);
+}
+
+/**
  * The system Open dialog (ctx.sdk.dialog): a path, paths, or null. `filesAndDirectories`: files
  * and folders in one picker where the system has one (macOS); a Core without it opens the file
  * picker.

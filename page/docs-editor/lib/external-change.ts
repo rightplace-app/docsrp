@@ -19,3 +19,14 @@ export function externalChangeAction(state: ExternalChangeState): "reload" | "pr
 export function isOutsideChange(diskText: string, saved: string): boolean {
   return diskText !== saved;
 }
+
+/**
+ * After a write method of this Applet completed on this Resource (`ctx.sdk.dataChanges`: an
+ * agent through `rprp`, another window, or this panel's own save), what the open note does once
+ * its disk text is read. The signal names no file and does not tell this panel's own save apart,
+ * so the disk text decides: unchanged is the echo of our own save, "none".
+ */
+export function dataChangeAction(state: { diskText: string; saved: string; busy: boolean }): "none" | "reload" | "protect" {
+  if (!isOutsideChange(state.diskText, state.saved)) return "none";
+  return state.busy ? "protect" : "reload";
+}
