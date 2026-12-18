@@ -93,6 +93,16 @@ export function fileUrl(path: string, basePath: string): Promise<string> {
   return url;
 }
 
+/**
+ * A file inside this Docs folder as a `data:` URL. A document that runs without an origin of its
+ * own (the HTML preview) cannot load the folder's file URLs or this page's blob URLs; data it can.
+ */
+export async function fileDataUrl(path: string, basePath: string): Promise<string> {
+  const b64 = await callMethod<string>("@rightplace/docs.readFileBase64", { path, basePath });
+  const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
+  return `data:${MIME[ext] ?? "application/octet-stream"};base64,${String(b64)}`;
+}
+
 /** Forget cached blob URLs (after a file changes). */
 export function forgetFileUrl(path?: string): void {
   for (const [key, url] of urls) {

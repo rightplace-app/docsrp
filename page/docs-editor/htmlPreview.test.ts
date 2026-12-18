@@ -90,8 +90,9 @@ it("reads local JS and CSS without crossing the resource or requesting app route
 describe("HTML project images", () => {
   const base = pathSeparator === "/" ? "/docs" : "C:\\docs";
   const page = pathJoin(base, "site", "pages", "index.html");
-  const fileUrl = (path: string) => "asset://localhost/" + encodeURIComponent(path);
-  const target = fileUrl(pathJoin(base, "site", "media", "my logo.webp"));
+  const urlOf = (path: string) => "asset://localhost/" + encodeURIComponent(path);
+  const fileUrl = async (path: string) => urlOf(path);
+  const target = urlOf(pathJoin(base, "site", "media", "my logo.webp"));
 
   it("maps image candidates and CSS from their own files, keeping inline and remote images", async () => {
     const read = vi.fn(async () => '/* url(ignore.png) */ .a{background:url("../media/my logo.webp")}');
@@ -107,8 +108,8 @@ describe("HTML project images", () => {
     expect(preview.html).toContain('src="' + target + '"');
     expect(preview.html).toContain('url("' + target + '")');
     expect(preview.html).toContain("data:image/png;base64,AA== 1x, " + target + " 2x");
-    expect(preview.html).toContain(fileUrl(pathJoin(base, "site", "pages", "icon.svg")) + "#star");
-    expect(preview.html).toContain(fileUrl(pathJoin(base, "site", "pages", "a.jpg")) + " 1x");
+    expect(preview.html).toContain(urlOf(pathJoin(base, "site", "pages", "icon.svg")) + "#star");
+    expect(preview.html).toContain(urlOf(pathJoin(base, "site", "pages", "a.jpg")) + " 1x");
     expect(preview.html).toContain('src="https://example.org/test.jpg"');
     expect(preview.html).toContain('src="data:image/webp;base64,AA=="');
     expect(preview.html).toContain('href="next.html"');
@@ -125,6 +126,26 @@ describe("HTML project images", () => {
     expect(preview.html).toContain("Still readable");
   });
 });
+
+it("hands each local picture to the preview as data, read once, and reports one that cannot be read", async () => {
+  const base = pathSeparator === "/" ? "/docs" : "C:\\docs";
+  const page = pathJoin(base, "index.html");
+  const read = vi.fn(async (path: string) => {
+    if (path.endsWith("gone.png")) throw new Error("missing file");
+    return "data:image/png;base64,QUJD";
+  });
+  const preview = await prepareHtmlPreview(
+    '<img src="red.png"><img src="./red.png?v=2"><img src="gone.png"><p style="background:url(red.png)">x</p>',
+    page, base, vi.fn(), read,
+  );
+  expect(read.mock.calls.flat().sort()).toEqual([pathJoin(base, "gone.png"), pathJoin(base, "red.png")]);
+  expect(preview.html.match(/src="data:image\/png;base64,QUJD"/g)).toHaveLength(2);
+  expect(preview.html.split("data:image/png;base64,QUJD")).toHaveLength(4);
+  expect(preview.html).toContain('src="data:,"');
+  expect(preview.html).not.toContain("__rp_docs_asset_");
+  expect(preview.missing).toBe(true);
+});
+
 
 it("refreshes a replaced image on reopen and shares one URL within the same view", () => {
   const convert = (path: string) => "asset://localhost/" + encodeURIComponent(path);

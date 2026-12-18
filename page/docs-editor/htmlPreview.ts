@@ -1,5 +1,6 @@
 import { isImagePath } from "./lib/docs-media.js";
-import { previewFileUrls, rewriteCssImages, rewriteDocumentImages } from "./lib/preview-images.js";
+import { rewriteCssImages, rewriteDocumentImages } from "./lib/preview-images.js";
+import { fileDataUrl } from "../host.js";
 import { createDocument } from "@mixmark-io/domino";
 import { pathJoin, pathSegments } from "./lib/path-utils.js";
 import { containsDocsPath } from "./lib/tree-file-operations.js";
@@ -77,18 +78,28 @@ export async function prepareHtmlPreview(
   filePath: string,
   folderPath: string,
   readText: (path: string) => Promise<string>,
-  fileUrl: (path: string) => string = previewFileUrls(),
+  readImage: (path: string) => Promise<string> = (path) => fileDataUrl(path, folderPath),
 ): Promise<{ html: string; assets: PreviewAsset[]; missing: boolean }> {
   // This parser has no browser context. Parsing never executes content or requests URLs.
   const parsed = createDocument(html);
-  // Only the preview copy uses scoped file URLs. Keep the editable source portable.
+  let prefix = "__rp_docs_asset_";
+  while (html.includes(prefix)) prefix += "_";
+  // The preview document has no origin of its own, so it cannot load a file URL of the folder.
+  // Each local picture gets a token here and is read below; the preview receives it as data.
+  // Only the preview copy changes. Keep the editable source portable.
+  const pictures = new Map<string, string>();
   const imageFrom = (owner: string) => (address: string): string | null => {
     const link = address.trim();
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/|#)/i.test(link)) return address;
     const path = resolvePreviewPath(link, owner, folderPath);
     if (!path || !isImagePath(path)) return null;
+    let token = pictures.get(path);
+    if (!token) {
+      token = `${prefix}img${pictures.size}__`;
+      pictures.set(path, token);
+    }
     const hash = link.indexOf("#");
-    return fileUrl(path) + (hash < 0 ? "" : encodeURI(link.slice(hash)).replace(/'/g, "%27"));
+    return token + (hash < 0 ? "" : encodeURI(link.slice(hash)).replace(/'/g, "%27"));
   };
   rewriteDocumentImages(parsed, imageFrom(filePath));
   const locations = Array.from(parsed.querySelectorAll('script[src], link[rel~="stylesheet"][href]' ))
@@ -102,8 +113,6 @@ export async function prepareHtmlPreview(
   const assets: PreviewAsset[] = [];
   let missing = false;
   const reads = new Map<string, Promise<string>>();
-  let prefix = "__rp_docs_asset_";
-  while (html.includes(prefix)) prefix += "_";
   await Promise.all(locations.map(async ({ element, type, attribute, path, address }, index) => {
     if (/^(?:[a-z][a-z0-9+.-]*:|\/\/)/i.test(address.trim())) return;
     if (!path || !(type === "script" ? /\.[cm]?js$/i : /\.css$/i).test(path)) {
@@ -126,15 +135,26 @@ export async function prepareHtmlPreview(
       element.parentNode?.removeChild(element);
     }
   }));
+  // Style sheets name their pictures too, so the pictures are read after the sheets.
+  const data = await Promise.all(Array.from(pictures, async ([path, token]) => {
+    try {
+      return [token, await readImage(path)] as const;
+    } catch {
+      missing = true;
+      return [token, "data:,"] as const;
+    }
+  }));
+  const withPictures = (text: string) => data.reduce((filled, [token, url]) => filled.split(token).join(url), text);
+  for (const asset of assets) asset.source = withPictures(asset.source);
   // Keep the doctype (including any quirks mode) and the original document structure.
   return {
-    html: parsed.documentElement ? Array.from(parsed.childNodes).map((node) => {
+    html: withPictures(parsed.documentElement ? Array.from(parsed.childNodes).map((node) => {
       if (node.nodeType === 10) {
         const { name, publicId, systemId } = node as DocumentType;
         return `<!DOCTYPE ${name}${publicId ? ` PUBLIC "${publicId}"` : systemId ? " SYSTEM" : ""}${systemId ? ` "${systemId}"` : ""}>`;
       }
       return node.nodeType === 1 ? (node as Element).outerHTML : `<!--${node.nodeValue ?? ""}-->`;
-    }).join("") : html,
+    }).join("") : html),
     assets,
     missing,
   };
