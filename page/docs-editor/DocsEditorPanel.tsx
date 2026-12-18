@@ -304,6 +304,14 @@ function isCsvPath(path: string): boolean {
   return /\.csv$/i.test(path);
 }
 
+/** Files another panel shows (canvas, sheet, PDF, HTML, image, source, ...) never load into the
+ *  Markdown editor, so a deferred editor load must not be left pending for them: the stale mark
+ *  kept an open canvas from being moved ("1 left in place") and the tab from closing cleanly. */
+function opensInMarkdownEditor(path: string): boolean {
+  return !(isImagePath(path) || sourceFileLanguage(path) || isHtmlPath(path) || isPdfPath(path) || isDocxPath(path)
+    || isCanvasPath(path) || isCsvPath(path) || isDbmlPath(path) || isExcelPath(path));
+}
+
 /** True for `.dbml` paths — routed to the DbmlDocPanel (editable source + live
  *  React Flow ER diagram, parsed with @dbml/core). */
 function isDbmlPath(path: string): boolean {
@@ -1461,7 +1469,7 @@ export default function DocsEditorPanel({
         });
         return;
       }
-      if (isImagePath(filePath) || sourceFileLanguage(filePath) || isHtmlPath(filePath) || isPdfPath(filePath) || isDocxPath(filePath) || isCanvasPath(filePath) || isCsvPath(filePath) || isDbmlPath(filePath) || isExcelPath(filePath)) return;
+      if (!opensInMarkdownEditor(filePath)) return;
       if (browserMode) {
         setRecoverableDrafts([]);
         if (draftStore) {
@@ -1741,7 +1749,7 @@ export default function DocsEditorPanel({
     if (editorRef.current) {
       loadFileIntoEditor(filePath);
     } else {
-      pendingLoadRef.current = filePath;
+      pendingLoadRef.current = opensInMarkdownEditor(filePath) ? filePath : null;
     }
   }, [data, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, setSelectedFileInfo]);
 
@@ -1807,7 +1815,7 @@ export default function DocsEditorPanel({
       if (editorRef.current) {
         await loadFileIntoEditor(filePath);
       } else {
-        pendingLoadRef.current = filePath;
+        pendingLoadRef.current = opensInMarkdownEditor(filePath) ? filePath : null;
       }
     },
     [setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, data, setSelectedFileInfo, leaveOpenDocument],
@@ -2069,7 +2077,7 @@ export default function DocsEditorPanel({
         if (editorRef.current) {
           loadFileIntoEditor(match.id);
         } else {
-          pendingLoadRef.current = match.id;
+          pendingLoadRef.current = opensInMarkdownEditor(match.id) ? match.id : null;
         }
       } else if (!noteList.current().length || noteList.resolve(target).kind === "none") {
         // Nothing has that name: ask before creating the note.
@@ -2184,7 +2192,7 @@ export default function DocsEditorPanel({
         if (editorRef.current) {
           loadFileIntoEditor(node.id);
         } else {
-          pendingLoadRef.current = node.id;
+          pendingLoadRef.current = opensInMarkdownEditor(node.id) ? node.id : null;
         }
         // Push file switch to navigation history
         if (!NavHistory.isSuppressed()) {
@@ -2227,6 +2235,12 @@ export default function DocsEditorPanel({
     setTreeMovePending(true);
     setOperationNotice(null);
     try {
+      // As a rename does: the open canvas writes its pending scene first, so a late save cannot
+      // reach the old path after the move.
+      const openBeforeMove = openFileRef.current;
+      if (openBeforeMove && isCanvasPath(openBeforeMove) && paths.some((path) => containsDocsPath(path, openBeforeMove))) {
+        await canvasFlushRef.current?.();
+      }
       const result = await runTrackedFileOperation(async () => {
         const entries = await adapter.listEntries({ path: destination, basePath: folderPath, depth: 1 }) as FileNode[];
         return moveSelectedDocsEntries({
@@ -3717,7 +3731,7 @@ export default function DocsEditorPanel({
       if (editorRef.current) {
         loadFileIntoEditor(filePath);
       } else {
-        pendingLoadRef.current = filePath;
+        pendingLoadRef.current = opensInMarkdownEditor(filePath) ? filePath : null;
       }
     },
     [setPersistedOpenFilePath, setSelectedFile, onFileOpen, loadFileIntoEditor, leaveOpenDocument],
