@@ -153,7 +153,9 @@ describe("buildDocsSidebarModel", () => {
     expect(model.editing).toEqual({ blockId: "files", kind: "create", parentId: "", itemKind: "group" });
     const tree = treeBlock(model);
     const notes = tree.items.find((item) => item.id === `${folderPath}/notes`);
-    expect(notes?.children?.[0].badges?.[0]).toMatchObject({ text: "Syncing…", tone: "blue" });
+    // A pending file shows no text; it is marked `syncing` and Core decides when to draw the wave.
+    expect(notes?.children?.[0].badges).toBeUndefined();
+    expect(notes?.children?.[0].syncing).toBe(true);
   });
 
   it("keeps a folder's item id as the create parent and uses the root key for the resource root", () => {

@@ -1629,10 +1629,13 @@ export default function DocsEditorPanel({
   }, [folderSync, folderSyncView]);
   const sidebarSyncStatus = useMemo<DocsSidebarSyncStatus | null>(() => {
     if (!folderSync || !folderSyncView) return null;
+    // Sync stays quiet in the sidebar: the status line appears only when the folder needs a look
+    // (paused, turned off elsewhere). The sync switch lives in the Resource's settings.
+    if (syncDot(folderSyncView.kind) !== "attention") return null;
     const canRepairHere = folderSync.canRepair && folderSync.status.state === "syncing" && folderSync.status.code !== HISTORY_UNREADABLE;
     return {
       text: statusText(folderSyncView.kind),
-      tone: syncDot(folderSyncView.kind) === "attention" ? "attention" : "muted",
+      tone: "attention",
       menu: !folderSync.busy || canRepairHere,
     };
   }, [folderSync, folderSyncView]);
@@ -3134,6 +3137,7 @@ export default function DocsEditorPanel({
   const buildEmptyMenuItems = useCallback(
     (): ContextMenuItem[] => {
       const parentPath = folderPath;
+      const syncItems = buildStatusMenuItems();
       return [
         {
           label: "New file",
@@ -3169,9 +3173,17 @@ export default function DocsEditorPanel({
           icon: ExternalLink,
           onAction: () => revealItemInDir(parentPath),
         },
+        // Sync stays quiet in the sidebar (no status line while healthy), so its controls,
+        // including "Repair sync from this device", stay reachable here.
+        ...(syncItems.length > 0
+          ? [
+            { label: "", separator: true, onAction: () => {} },
+            { label: "Sync", icon: Cloud, onAction: () => {}, children: syncItems },
+          ]
+          : []),
       ];
     },
-    [folderPath, reloadFolder, copyFiles, readFilesFromClipboard],
+    [folderPath, reloadFolder, copyFiles, readFilesFromClipboard, buildStatusMenuItems],
   );
 
   // Empty-space context menu handler

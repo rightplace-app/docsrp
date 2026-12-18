@@ -113,8 +113,9 @@ function sidebarBadgeForFileBadge(badge: FileBadge): SidebarBadge | null {
       return { text: SYNC_STRINGS.tree.conflictCopy, tone: "default", title: SYNC_STRINGS.tree.conflictCopy };
     case "conflict":
       return { text: "Sync conflict", tone: "amber", title: "Sync conflict" };
+    // Sync stays quiet: a pending file is marked `syncing` (no text); Core draws a soft wave
+    // behind it only once it has been syncing for 10 seconds (sidebarFeatures "itemSyncing").
     case "pending":
-      return { text: SYNC_STRINGS.header.syncing, tone: "blue", title: SYNC_STRINGS.header.syncing };
     default:
       return null;
   }
@@ -159,6 +160,7 @@ function mapTreeNode(
     );
     const mapped = sidebarBadgeForFileBadge(badge);
     if (mapped) item.badges = [mapped];
+    if (badge === "pending") item.syncing = true;
   }
   return item;
 }
