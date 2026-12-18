@@ -60,6 +60,14 @@
   font-family: inherit;
 }
 
+/* Room below the last line: half the editor's height, so the end of a note is never pressed
+   against the footer. CodeMirror's own theme sets `.cm-content` padding with the same
+   specificity and is injected later, so this needs one more class to win. The frame is the
+   editor pane, so vh is the editor's height. */
+.comp-docs-live-editor .cm-editor .cm-content {
+  padding-bottom: 50vh;
+}
+
 .comp-docs-live-editor .cm-line {
   padding: 0;
 }
