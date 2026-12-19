@@ -129,17 +129,44 @@
 }
 
 /* Lists and tasks */
+.comp-docs-live-editor .cm-rp-task-line {
+  --rp-indent-step: 1.65em;
+  --rp-marker-width: 1.55em;
+  padding-left: calc(var(--rp-list-level, 0) * var(--rp-indent-step) + var(--rp-marker-width)) !important;
+  text-indent: calc(-1 * var(--rp-marker-width));
+}
+.comp-docs-live-editor .cm-rp-task-cont {
+  --rp-indent-step: 1.65em;
+  --rp-marker-width: 1.55em;
+  padding-left: calc(var(--rp-list-level, 0) * var(--rp-indent-step) + var(--rp-marker-width)) !important;
+  text-indent: 0;
+}
+.comp-docs-live-editor .cm-rp-bullet-line {
+  --rp-indent-step: 1.65em;
+  --rp-marker-width: 1.25em;
+  padding-left: calc(var(--rp-list-level, 0) * var(--rp-indent-step) + var(--rp-marker-width)) !important;
+  text-indent: calc(-1 * var(--rp-marker-width));
+}
+.comp-docs-live-editor .cm-rp-bullet-cont {
+  --rp-indent-step: 1.65em;
+  --rp-marker-width: 1.25em;
+  padding-left: calc(var(--rp-list-level, 0) * var(--rp-indent-step) + var(--rp-marker-width)) !important;
+  text-indent: 0;
+}
 .comp-docs-live-editor .cm-rp-bullet {
   display: inline-block;
-  min-width: 0.9em;
+  width: 1.25em;
+  text-indent: 0;
   color: #9e77ed;
   font-weight: 600;
 }
 .comp-docs-live-editor .cm-rp-task {
   width: 0.95em;
   height: 0.95em;
-  margin: 0 0.35em 0 0;
-  vertical-align: -0.1em;
+  margin: 0 0.6em 0 0;
+  vertical-align: middle;
+  position: relative;
+  top: -0.09em;
   accent-color: #3b82f6;
   cursor: pointer;
 }

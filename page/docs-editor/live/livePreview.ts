@@ -183,6 +183,12 @@ function lineTouched(state: EditorState, from: number, to: number): boolean {
   return touches(state, start, end);
 }
 
+function indentLevel(ws: string): number {
+  let cols = 0;
+  for (let i = 0; i < ws.length; i++) cols += ws[i] === "\t" ? 4 : 1;
+  return cols / 2;
+}
+
 const CODE_NODES = new Set(["InlineCode", "FencedCode", "CodeBlock", "HTMLBlock", "CommentBlock"]);
 
 function inCode(state: EditorState, pos: number): boolean {
@@ -291,12 +297,65 @@ function build(view: EditorView): DecorationSet {
             out.push(Decoration.replace({ widget }).range(node.from, node.to));
             return false;
           }
+          case "ListItem": {
+            const listName = node.node.parent?.name;
+            const task = node.node.getChild("Task");
+            const isTask = !!task;
+            if (!isTask && listName !== "BulletList") return;
+            const firstLine = state.doc.lineAt(node.from);
+            const firstIndent = /^(\s*)/.exec(firstLine.text)?.[1] ?? "";
+            const level = indentLevel(firstIndent);
+            const content = task ?? node.node.getChild("Paragraph");
+            const contentEndLine = content ? state.doc.lineAt(content.to).number : firstLine.number;
+            const cls = isTask ? "cm-rp-task-cont" : "cm-rp-bullet-cont";
+            for (let n = firstLine.number + 1; n <= contentEndLine; n++) {
+              const contLine = state.doc.line(n);
+              if (contLine.from > to || contLine.to < from) continue;
+              if (!contLine.text.trim()) continue;
+              out.push(Decoration.line({
+                class: cls,
+                attributes: { style: `--rp-list-level: ${level};` },
+              }).range(contLine.from));
+              const lead = /^(\s+)/.exec(contLine.text)?.[1];
+              if (lead && !touches(state, contLine.from, contLine.from + lead.length - 1)) {
+                out.push(hide.range(contLine.from, contLine.from + lead.length));
+              }
+            }
+            // An empty continuation line right after the item (e.g. just created with Shift+Enter)
+            // is not yet part of the Task/Paragraph node; keep the caret aligned under the item text.
+            if (contentEndLine < state.doc.lines) {
+              const nextLine = state.doc.line(contentEndLine + 1);
+              if (nextLine.from <= to && nextLine.to >= from && /^[ \t]+$/.test(nextLine.text)
+                && indentLevel(nextLine.text) >= level + 1) {
+                out.push(Decoration.line({
+                  class: cls,
+                  attributes: { style: `--rp-list-level: ${level};` },
+                }).range(nextLine.from));
+                if (!touches(state, nextLine.from, nextLine.to - 1)) {
+                  out.push(hide.range(nextLine.from, nextLine.to));
+                }
+              }
+            }
+            return;
+          }
           case "ListMark": {
             const item = node.node.parent;
             const listName = item?.parent?.name;
-            const isTask = !!item?.getChild("Task");
-            if (listName === "BulletList" && !isTask && !touches(state, node.from, node.to + 1)) {
-              out.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, node.to));
+            const isTask = !!item?.getChild("Task") || !!item?.getChild("Paragraph")?.getChild("Task");
+            if (listName === "BulletList" && !isTask && !touches(state, node.from, node.to)) {
+              const line = state.doc.lineAt(node.from);
+              const indent = /^(\s*)/.exec(line.text)?.[1] ?? "";
+              const start = line.from + indent.length;
+              const level = indentLevel(indent);
+              out.push(Decoration.line({
+                class: "cm-rp-bullet-line",
+                attributes: { style: `--rp-list-level: ${level};` },
+              }).range(line.from));
+              if (indent.length > 0 && !touches(state, line.from, start)) {
+                out.push(hide.range(line.from, start));
+              }
+              const afterSpace = state.sliceDoc(node.to, node.to + 1) === " " ? node.to + 1 : node.to;
+              out.push(Decoration.replace({ widget: new BulletWidget() }).range(node.from, afterSpace));
             }
             return;
           }
@@ -306,9 +365,18 @@ function build(view: EditorView): DecorationSet {
             // Hide the list mark before the box: `- [ ]` reads as one checkbox.
             const line = state.doc.lineAt(node.from);
             const listMark = /^(\s*)([-*+]|\d+[.)])\s+$/.exec(state.sliceDoc(line.from, node.from));
-            const start = listMark ? line.from + listMark[1].length : node.from;
-            out.push(Decoration.replace({ widget: new CheckboxWidget(checked, node.from) }).range(start, node.to));
-            if (checked) out.push(lineClass("cm-rp-task-done").range(line.from));
+            const indent = listMark ? listMark[1] : "";
+            const start = listMark ? line.from + indent.length : node.from;
+            const level = indentLevel(indent);
+            out.push(Decoration.line({
+              class: checked ? "cm-rp-task-line cm-rp-task-done" : "cm-rp-task-line",
+              attributes: { style: `--rp-list-level: ${level};` },
+            }).range(line.from));
+            if (indent.length > 0 && !touches(state, line.from, start)) {
+              out.push(hide.range(line.from, start));
+            }
+            const afterSpace = state.sliceDoc(node.to, node.to + 1) === " " ? node.to + 1 : node.to;
+            out.push(Decoration.replace({ widget: new CheckboxWidget(checked, node.from) }).range(start, afterSpace));
             return;
           }
           case "Blockquote": {
@@ -638,6 +706,14 @@ function wireTable(wrap: HTMLElement, view: EditorView): void {
   const cellOf = (target: EventTarget | null) =>
     target instanceof HTMLElement ? target.closest<HTMLElement>("[data-rp-table-row]") : null;
 
+  wrap.addEventListener("mousedown", (event) => {
+    if (event.button === 2) {
+      // Prevent macOS/Chromium right-click word-selection from leaking out of
+      // the block widget and selecting text below the table.
+      event.preventDefault();
+      event.stopPropagation();
+    }
+  });
   wrap.addEventListener("beforeinput", (event) => {
     const type = (event as InputEvent).inputType;
     if (view.state.readOnly || type === "insertParagraph" || type === "insertLineBreak" || type.startsWith("format")) {
