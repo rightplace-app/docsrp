@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { buildDocsTabPath, hostSupportsTabQuery, parseDocsTabPath, resolveTabFile, toRelativePath } from "./docs-tab-path";
+import { buildDocsSeedTabPath, buildDocsTabPath, hostSupportsTabQuery, parseDocsSeedTabId, parseDocsTabPath, resolveTabFile, toRelativePath } from "./docs-tab-path";
 import { createNewTabAdapter, openFileInNewTab } from "./open-in-new-tab";
 
 describe("docs tab path", () => {
@@ -94,5 +94,41 @@ describe("new tab adapter", () => {
 
   it("without an adapter nothing is opened", async () => {
     expect(await openFileInNewTab(null, { path: "A.md", name: "A.md", sessionState: {} })).toBe(false);
+  });
+
+  it("enables on framed hosts that expose workspaces.openResource even before capabilities.tabQuery is advertised", async () => {
+    const openTab = vi.fn(async (_args: Record<string, unknown>) => ({}));
+    const openResource = vi.fn(async (_args: Record<string, unknown>) => ({}));
+    const iframeSdk = {
+      workspaces: {
+        openTab,
+        openResource,
+        getFocusedPaneId: () => Promise.reject(new Error("WORKSPACE_API_UNAVAILABLE_IN_IFRAME")),
+      },
+    };
+    expect(hostSupportsTabQuery(ctxOf(iframeSdk))).toBe(true);
+    const adapter = createNewTabAdapter(ctxOf(iframeSdk), target, () => "short123");
+    expect(adapter).not.toBeNull();
+    await adapter!.open({ path: "/p/docs/n/Sprints/Sprint 4.md", name: "Sprint 4.md", sessionState: {} });
+    expect(openTab).toHaveBeenCalledWith({
+      type: "resource",
+      resourceId: "res-1",
+      path: "/tab/resource/res-1?docsTab=short123&file=Sprints%2FSprint%204.md",
+    });
+  });
+
+  it("falls back to openResource with a seed when an older host rejects a long tabPath", async () => {
+    const openTab = vi.fn(async () => { throw new Error("tabPath is invalid"); });
+    const openResource = vi.fn(async (_args: Record<string, unknown>) => ({}));
+    const iframeSdk = { workspaces: { openTab, openResource } };
+    const adapter = createNewTabAdapter(ctxOf(iframeSdk), target, () => "seed1234")!;
+    await adapter.open({ path: "/p/docs/n/Notes/긴 파일 이름.md", name: "긴 파일 이름.md", sessionState: {} });
+    expect(openResource).toHaveBeenCalledWith({
+      resourceId: "res-1",
+      tabPath: buildDocsSeedTabPath("res-1", "seed1234"),
+      seed: { file: "Notes/긴 파일 이름.md" },
+    });
+    expect(parseDocsSeedTabId(buildDocsSeedTabPath("res-1", "seed1234"))).toBe("seed1234");
+    expect(parseDocsSeedTabId(buildDocsTabPath("res-1", "A.md", "seed1234"))).toBeNull();
   });
 });

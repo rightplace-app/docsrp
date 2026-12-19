@@ -4170,7 +4170,33 @@ export default function DocsEditorPanel({
                 <div className="comp-docs-nav__favorites">
                   {favorites.length === 0 && <p className={"comp-docs-nav__empty text-sm text-muted-foreground " + sidebarNavigation.row}>Add favorites from a file’s menu.</p>}
                   {favorites.map((path) => (
-                    <div className="comp-docs-nav__favorite flex items-center gap-0.5" key={path}>
+                    <div className="comp-docs-nav__favorite flex items-center gap-0.5" key={path}
+                      onContextMenu={(event) => {
+                        event.preventDefault();
+                        event.stopPropagation();
+                        const fullPath = pathJoin(folderPath, path);
+                        const fileName = pathBasename(path);
+                        const items: ContextMenuItem[] = [];
+                        if (onOpenInNewTab) {
+                          items.push({
+                            label: "Open in New Tab",
+                            icon: SquareArrowOutUpRight,
+                            onAction: () => onOpenInNewTab(fullPath, fileName, {
+                              openFilePath: fullPath,
+                              selectedFile: [fullPath],
+                              expandedFolders,
+                              navigatorWidth: navWidth,
+                              navigatorCollapsed: navCollapsed,
+                            }),
+                          });
+                        }
+                        items.push({
+                          label: "Remove from Favorites",
+                          icon: StarOff,
+                          onAction: () => changeFavorites((paths) => paths.filter((item) => item !== path)),
+                        });
+                        setCtxMenu({ x: event.clientX, y: event.clientY, items });
+                      }}>
                       <button type="button" className={"comp-docs-nav__shortcut min-w-0 flex-1 text-left hover:bg-foreground/5 aria-[current=true]:bg-foreground/10 " + sidebarNavigation.row}
                         style={docsSidebarRowStyle}
                         title={path}

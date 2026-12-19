@@ -8,7 +8,7 @@ const mocks = vi.hoisted(() => ({
   listeners: [] as Array<(event: { payload: unknown }) => void>,
 }));
 
-vi.mock("@tauri-apps/api/event", () => ({
+vi.mock("../../host.js", () => ({
   listen: vi.fn(
     async (_event: string, listener: (event: { payload: unknown }) => void) => {
       mocks.listeners.push(listener);

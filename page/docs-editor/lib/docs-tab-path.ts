@@ -32,6 +32,11 @@ export function buildDocsTabPath(resourceId: string, relativeFile: string, docsT
   return `/tab/resource/${resourceId}?docsTab=${encodeURIComponent(docsTab)}&file=${encodeURIComponent(relativeFile)}`;
 }
 
+/** A seed-backed tab path for a file whose encoded query would exceed an older host's path limit. */
+export function buildDocsSeedTabPath(resourceId: string, docsTab: string): string {
+  return `/tab/resource/${resourceId}?docsTab=${encodeURIComponent(docsTab)}`;
+}
+
 /** What a tab's path asks for; null for the primary tab (no query) or a malformed one. */
 export function parseDocsTabPath(tabPath: string | undefined | null): DocsTabTarget | null {
   if (!tabPath) return null;
@@ -50,6 +55,24 @@ export function parseDocsTabPath(tabPath: string | undefined | null): DocsTabTar
   return { docsTab, file };
 }
 
+/** Returns the `docsTab` id when the tab path carries `docsTab` without an inline `file` (seed fallback). */
+export function parseDocsSeedTabId(tabPath: string | undefined | null): string | null {
+  if (!tabPath) return null;
+  const q = tabPath.split("#", 1)[0];
+  const at = q.indexOf("?");
+  if (at < 0) return null;
+  let params: URLSearchParams;
+  try {
+    params = new URLSearchParams(q.slice(at + 1));
+  } catch {
+    return null;
+  }
+  const docsTab = params.get("docsTab");
+  const file = params.get("file");
+  if (!docsTab || file) return null;
+  return docsTab;
+}
+
 /** The absolute file on this device, or null when the relative path is unsafe. */
 export function resolveTabFile(folder: string, relativeFile: string): string | null {
   if (!isSafeRelative(relativeFile)) return null;
@@ -57,11 +80,14 @@ export function resolveTabFile(folder: string, relativeFile: string): string | n
 }
 
 /**
- * Whether the host can hand a tab's query to the new mount: the explicit marker
- * `ctx.sdk.workspaces.capabilities.tabQuery === true` (trusted tier). `ctx.tabPath` itself cannot be the
- * marker: it is undefined on a tab without a query (the primary tab).
+ * Whether the host can hand a tab's query to the new mount: either the explicit marker
+ * `ctx.sdk.workspaces.capabilities.tabQuery === true` or a framed host that exposes
+ * `ctx.sdk.workspaces.openResource` (introduced after `ctx.tabPath` support in the iframe tier).
+ * `ctx.tabPath` itself cannot be the marker: it is undefined on the primary tab.
  */
 export function hostSupportsTabQuery(ctx: unknown): boolean {
-  const workspaces = (ctx as { sdk?: { workspaces?: { capabilities?: { tabQuery?: unknown } } } } | null | undefined)?.sdk?.workspaces;
-  return workspaces?.capabilities?.tabQuery === true;
+  const workspaces = (ctx as {
+    sdk?: { workspaces?: { capabilities?: { tabQuery?: unknown }; openResource?: unknown } };
+  } | null | undefined)?.sdk?.workspaces;
+  return workspaces?.capabilities?.tabQuery === true || typeof workspaces?.openResource === "function";
 }

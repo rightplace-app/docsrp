@@ -68,6 +68,10 @@ describe("docs applet.json — schema + scopes", () => {
     const unknown = manifest.scopes.filter((s) => !known.has(s));
     expect(unknown, `Unknown scope(s): ${unknown.join(", ")}`).toEqual([]);
   });
+
+  it("declares places:write so Open in New Tab can open a Resource tab in the iframe tier", () => {
+    expect(manifest.scopes).toContain("places:write");
+  });
 });
 
 describe("docs applet.json — methods array", () => {
