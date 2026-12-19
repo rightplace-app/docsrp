@@ -13,7 +13,7 @@ import {
 } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentWithTab, redo, undo } from "@codemirror/commands";
 import { markdown, markdownLanguage } from "@codemirror/lang-markdown";
-import { LanguageDescription, syntaxHighlighting } from "@codemirror/language";
+import { LanguageDescription, syntaxHighlighting, syntaxTree } from "@codemirror/language";
 import { Compartment, EditorSelection, EditorState, type Extension } from "@codemirror/state";
 import { drawSelection, dropCursor, EditorView, keymap } from "@codemirror/view";
 import { classHighlighter } from "@lezer/highlight";
@@ -206,6 +206,35 @@ function extractDroppedImageUrl(dt: DataTransfer | null): { src: string; alt: st
     return { src: uri, alt: "" };
   }
   return null;
+}
+
+/** Shift+Enter inside a list/task item inserts a continuation line indented to match the item text. */
+export function insertListContinuation(view: EditorView): boolean {
+  const { state } = view;
+  const sel = state.selection.main;
+  if (!sel.empty) return false;
+  const line = state.doc.lineAt(sel.head);
+  let itemIndent: string | null = null;
+  const direct = /^(\s*)(?:[-*+]|\d+[.)])\s+(?:\[[ xX]\]\s+)?/.exec(line.text);
+  if (direct) {
+    itemIndent = direct[1];
+  } else {
+    let node: ReturnType<ReturnType<typeof syntaxTree>["resolveInner"]> | null = syntaxTree(state).resolveInner(sel.head, -1);
+    while (node && node.name !== "ListItem") node = node.parent;
+    if (node) {
+      const firstLine = state.doc.lineAt(node.from);
+      itemIndent = /^(\s*)/.exec(firstLine.text)?.[1] ?? "";
+    }
+  }
+  if (itemIndent === null) return false;
+  const insert = `\n${itemIndent}  `;
+  view.dispatch({
+    changes: { from: sel.from, to: sel.to, insert },
+    selection: EditorSelection.cursor(sel.from + insert.length),
+    userEvent: "input",
+    scrollIntoView: true,
+  });
+  return true;
 }
 
 /** ArrowUp leaves the editor (to the title above it) only from the first visual line. */
@@ -463,6 +492,7 @@ export const LiveMarkdownEditor = forwardRef<LiveMarkdownEditorRef, LiveMarkdown
         { key: "Mod-k", run: (view) => editWikiLink(view) || editLink(view) },
         ...completionKeymap,
         { key: "ArrowUp", run: (view) => arrowUpAtTop(view, propsRef.current.onArrowUpAtTop) },
+        { key: "Shift-Enter", run: (view) => insertListContinuation(view) },
         ...historyKeymap,
         indentWithTab,
         ...defaultKeymap,
