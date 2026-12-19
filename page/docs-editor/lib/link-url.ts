@@ -3,7 +3,7 @@
 
 import { EditorSelection } from "@codemirror/state";
 import type { EditorView } from "@codemirror/view";
-import { linkAt, linkDestination, setLinkUrl } from "../live/linkPopover.js";
+import { linkAt, linkDestination, setLinkUrl } from "@rightplace/markdown-editor";
 
 /** The address to store and open, or null when the input is not a usable url. Anything
  *  without http:// or https:// gets https:// assumed. */

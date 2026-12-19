@@ -27,13 +27,13 @@ import {
 } from "./lib/state-atoms.js";
 import { useResourceSync } from "./lib/use-resource-sync.js";
 import { shouldRefreshDocsTree } from "./lib/resource-events.js";
-import { LiveMarkdownEditor, type LiveMarkdownEditorRef } from "./live/LiveMarkdownEditor.js";
-import { applyTableOp, type TableOp } from "./live/table.js";
-import { linkAt } from "./live/linkPopover.js";
+import { LiveMarkdownEditor, type LiveMarkdownEditorRef } from "@rightplace/markdown-editor";
+import { applyTableOp, type TableOp } from "@rightplace/markdown-editor";
+import { linkAt } from "@rightplace/markdown-editor";
 import { insertUrlLink, normalizeLinkUrl } from "./lib/link-url.js";
 import { toMarkdownImageSrc } from "@rightplace/markdown-editor";
 import { createEditorDocumentIdentity } from "@rightplace/markdown-editor";
-import { captureLiveImageTarget, insertNativeImageDrop } from "./live/imageTarget.js";
+import { captureLiveImageTarget, insertLiveNativeImageDrop as insertNativeImageDrop } from "@rightplace/markdown-editor";
 import { findNodeById } from "@rightplace/file-navigator";
 // Include the navigator implementation that owns the sidebar slots in the
 // Applet bundle. Older Core UI import maps expose a tree without those slots.

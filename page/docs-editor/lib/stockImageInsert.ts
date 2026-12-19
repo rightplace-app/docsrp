@@ -1,5 +1,5 @@
 import type { NormalizedImage } from "@rightplace/stock-images-picker";
-import type { EditorImageTarget } from "../live/imageTarget.js";
+import type { LiveEditorImageTarget as EditorImageTarget } from "@rightplace/markdown-editor";
 
 export type StockImageInsertResult = "inserted" | "changed" | "cancelled" | "partial";
 

@@ -1,6 +1,6 @@
 import { useCallback } from "react";
 import { callMethod } from "../host.js";
-import type { LiveCommands } from "./live/commands.js";
+import type { LiveCommands } from "@rightplace/markdown-editor";
 
 function callDocs<T>(verb: string, params: Record<string, unknown>): Promise<T> {
   return callMethod<T>(`@rightplace/docs.${verb}`, params);
