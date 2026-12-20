@@ -12,7 +12,7 @@ export async function fetchStockImageToTemp(
   callStockImages: StockImageMethodCaller,
   url: string,
 ): Promise<string> {
-  const tempPath = await callStockImages("@rightplace/stock-images.fetchToTemp", { url });
+  const tempPath = await callStockImages("@wiredwp.com/stock-images.fetchToTemp", { url });
   if (typeof tempPath !== "string" || tempPath.length === 0) {
     throw new Error("Stock image downloader returned no temp path");
   }

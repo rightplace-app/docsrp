@@ -1208,9 +1208,14 @@ export default function DocsEditorPanel({
     stockTargetRef.current = null;
     setStockPickerOpen(false);
   }, []);
+  // A framed page may call only its own methods: Docs' backend forwards the picker's
+  // calls to @wiredwp.com/stock-images by the method's verb.
   const callStockImages = useCallback(
     (name: string, params: Record<string, unknown>) =>
-      (ctx.methods as Record<string, (p: unknown) => Promise<unknown>>)[name](params),
+      (ctx.methods as Record<string, (p: unknown) => Promise<unknown>>)["@rightplace/docs.callStockImages"]({
+        method: name.slice(name.lastIndexOf(".") + 1),
+        params,
+      }),
     [ctx],
   );
   const handleStockPick = useCallback(
@@ -1230,7 +1235,7 @@ export default function DocsEditorPanel({
           image,
           isCancelled: () => stockTargetRef.current !== target,
           download: async (selected) => {
-            const result = (await callStockImages("@rightplace/stock-images.download", {
+            const result = (await callStockImages("@wiredwp.com/stock-images.download", {
               provider: selected.provider,
               id: selected.id,
               url: selected.full,
@@ -1238,7 +1243,7 @@ export default function DocsEditorPanel({
             })) as { url: string };
             return result.url;
           },
-          fetchToTemp: async (url) => (await callStockImages("@rightplace/stock-images.fetchToTemp", { url })) as string,
+          fetchToTemp: async (url) => (await callStockImages("@wiredwp.com/stock-images.fetchToTemp", { url })) as string,
           readTemp: async (path) => (await fetch(convertFileSrc(path))).blob(),
           saveImage: saveImageToMedia,
           attribution: buildAttribution,

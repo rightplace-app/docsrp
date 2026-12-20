@@ -15,7 +15,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.14.9",
+  "version": "0.14.10",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -104,6 +104,17 @@
     "resource_sync:manage",
     "places:write",
     "network:http"
+  ],
+  "uses": [
+    {
+      "applet": "@wiredwp.com/stock-images",
+      "methods": [
+        "search",
+        "featured",
+        "download",
+        "fetchToTemp"
+      ]
+    }
   ],
   "nativeCapabilities": {
     "browserIsolatedMethods": [
@@ -1237,6 +1248,40 @@
         "type": "string",
         "description": "Absolute path of the downloaded temp file"
       },
+      "tags": [
+        "kind:action",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.callStockImages",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "The page's stock image picker: forwards search, featured, download or fetchToTemp to @wiredwp.com/stock-images with params unchanged and returns its result unchanged.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "enum": [
+              "search",
+              "featured",
+              "download",
+              "fetchToTemp"
+            ]
+          },
+          "params": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "method"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {},
       "tags": [
         "kind:action",
         "safety:write"

@@ -780,9 +780,14 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
     stockQueueRef.current.clearQueued();
     setStockQueue([]);
   }, [hasDesignBundle]);
+  // A framed page may call only its own methods: Docs' backend forwards the picker's
+  // calls to @wiredwp.com/stock-images by the method's verb.
   const callStockImages = useCallback(
     (name: string, params: Record<string, unknown>) =>
-      (ctx.methods as Record<string, (p: unknown) => Promise<unknown>>)[name](params),
+      (ctx.methods as Record<string, (p: unknown) => Promise<unknown>>)["@rightplace/docs.callStockImages"]({
+        method: name.slice(name.lastIndexOf(".") + 1),
+        params,
+      }),
     [ctx],
   );
 
@@ -956,7 +961,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       setStockQueue(queue.queuedItems());
       setStockImport({ id: importId, status: "Resolving image…" });
       try {
-        const { url } = (await callStockImages("@rightplace/stock-images.download", {
+        const { url } = (await callStockImages("@wiredwp.com/stock-images.download", {
           provider: image.provider,
           id: image.id,
           url: image.full,
