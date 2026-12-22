@@ -161,3 +161,21 @@ fn init_keeps_the_sync_join_pending_code() {
     let error = files::init_resource(&ctx(), json!({ "resourceId": "R1" })).unwrap_err();
     assert_eq!(error.code.as_deref(), Some("failed"));
 }
+
+#[test]
+fn list_entries_keeps_file_size_and_modification_times() {
+    set_realm(rp_applet_guest::Realm::Shared);
+    set_op_handler(|op, _| Ok(match op {
+        "localFs.openResourceRoot" => json!({ "rootGrantId": "G1" }),
+        "localFs.resourceRoot.listEntries" => json!([
+            { "name": "note.md", "type": "file", "size": 12, "modifiedAt": 1700000000000u64 },
+            { "name": "sub", "type": "directory", "size": 96, "modifiedAt": 1700000000001u64 },
+        ]),
+        other => panic!("unexpected operation {other}"),
+    }));
+    let listed = files::list_entries(&ctx(), json!({ "path": "/p/docs", "basePath": "/p/docs" })).unwrap();
+    assert_eq!(listed, json!([
+        { "id": "/p/docs/sub", "name": "sub", "type": "folder", "modifiedAt": 1700000000001u64 },
+        { "id": "/p/docs/note.md", "name": "note.md", "type": "file", "size": 12, "modifiedAt": 1700000000000u64 },
+    ]));
+}

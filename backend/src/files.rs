@@ -13,18 +13,35 @@ const SKIP: &[&str] = &["node_modules", ".git", ".DS_Store", "__pycache__", ".ne
 pub const HOME_TEMPLATE: &str = include_str!("home.md");
 
 fn list(root: &Root, base: &str, rel: &str, depth: u32, folders_only: bool) -> Result<Vec<Value>, MethodError> {
-    let mut entries: Vec<(String, bool)> = root
-        .list_entries(rel, json!({ "foldersOnly": folders_only }))?
+    let listed = root.call("listEntries", rel, json!({ "options": { "foldersOnly": folders_only } }))?;
+    let mut entries: Vec<(&str, bool, &Value)> = listed
+        .as_array()
         .into_iter()
-        .filter(|(name, is_dir)| {
-            !SKIP.contains(&name.as_str()) && name != "." && name != ".." && !name.contains(['/', '\\', '\0']) && (!folders_only || *is_dir)
+        .flatten()
+        .filter_map(|entry| {
+            let name = entry["name"].as_str()?;
+            match entry["type"].as_str()? {
+                "file" => Some((name, false, entry)),
+                "directory" => Some((name, true, entry)),
+                _ => None,
+            }
+        })
+        .filter(|(name, is_dir, _)| {
+            !SKIP.contains(name) && *name != "." && *name != ".." && !name.contains(['/', '\\', '\0']) && (!folders_only || *is_dir)
         })
         .collect();
-    entries.sort_by(|(a, a_dir), (b, b_dir)| b_dir.cmp(a_dir).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
+    entries.sort_by(|(a, a_dir, _), (b, b_dir, _)| b_dir.cmp(a_dir).then_with(|| a.to_lowercase().cmp(&b.to_lowercase())));
     let mut out = Vec::with_capacity(entries.len());
-    for (name, is_dir) in entries {
-        let child = if rel.is_empty() { name.clone() } else { format!("{rel}/{name}") };
+    for (name, is_dir, entry) in entries {
+        let child = if rel.is_empty() { name.to_owned() } else { format!("{rel}/{name}") };
         let mut item = json!({ "id": absolute(base, &child), "name": name, "type": if is_dir { "folder" } else { "file" } });
+        // As `cmd_fs_list_entries`: a modification time for both kinds, a size for files only.
+        if let Some(modified) = entry["modifiedAt"].as_u64() {
+            item["modifiedAt"] = json!(modified);
+        }
+        if let (false, Some(size)) = (is_dir, entry["size"].as_u64()) {
+            item["size"] = json!(size);
+        }
         if is_dir && depth > 1 && !name.to_ascii_lowercase().ends_with(".rpcanvas") {
             item["children"] = Value::Array(list(root, base, &child, depth - 1, folders_only)?);
         }
