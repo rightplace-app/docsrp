@@ -15,7 +15,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.14.10",
+  "version": "0.15.0",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.20",
@@ -103,8 +103,32 @@
     "resource_sync:read",
     "resource_sync:manage",
     "places:write",
-    "network:http"
+    "network:http",
+    "data_types:receive"
   ],
+  "optionalScopes": [
+    {
+      "scope": "data_types:receive",
+      "reason": "Create a Markdown file from items dragged in from another Applet"
+    }
+  ],
+  "dataTypes": {
+    "accepts": [
+      {
+        "type": "*",
+        "as": "markdown",
+        "actions": [
+          {
+            "id": "createMarkdown",
+            "label": "Create Markdown file",
+            "method": "createFromData",
+            "resourceType": "docs",
+            "mode": "method"
+          }
+        ]
+      }
+    ]
+  },
   "uses": [
     {
       "applet": "@wiredwp.com/stock-images",
