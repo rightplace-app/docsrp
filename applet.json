@@ -29,7 +29,7 @@
   "name": "Docs",
   "description": "Create and edit Markdown documents, CSV spreadsheets and multi-page canvases in one library.",
   "deleteMessage": "If this Docs Applet uses an external path, deleting it only unlinks that folder from this project. The external files stay in place.",
-  "agent_instruction": "Manage markdown documents inside a docs resource. The applet mixes THREE identifier conventions — mind them: fs ops take `path`+`basePath` (absolute; basePath = configJson.folderPath from `rprp resource get <resourceId>`), graph/publish ops take `projectId` (`rprp context project`), and search/linkAudit take `resourceId` directly. File ops (path+basePath): listEntries, readFile, writeFile, createFile, createFolder, rename, copyFiles, moveFiles, delete. Doc-graph ops (projectId, plus folderPath for scanLinks/getUnlinkedMentions): scanLinks, getBacklinks, getUnlinkedMentions, getTags. Templates (folderPath): listTemplates, getTemplate. Publish administration (projectId): createSite, setAcl, getAcl. Content publication is performed by the explicit pub-store workflow, not private sync. Composed verbs (resourceId): searchDocs (path+text query across the resource) and linkAudit (broken/orphan-link rollup). Teardown of a published site is UI-only (no agent tool). See each skill for exact call shapes.",
+  "agent_instruction": "Manage markdown documents inside a docs resource. The applet mixes THREE identifier conventions — mind them: fs ops take `path`+`basePath` (absolute; basePath = configJson.folderPath from `rprp resource get <resourceId>`), graph/publish ops take `projectId` (`rprp context project`), and search/linkAudit take `resourceId` directly. File ops (path+basePath): listEntries, readFile, writeFile, createFile, createFromData (basePath + folder + items: a new Markdown file from typed items), createFolder, rename, copyFiles, moveFiles, delete. Doc-graph ops (projectId, plus folderPath for scanLinks/getUnlinkedMentions): scanLinks, getBacklinks, getUnlinkedMentions, getTags. Templates (folderPath): listTemplates, getTemplate. Publish administration (projectId): createSite, setAcl, getAcl. Content publication is performed by the explicit pub-store workflow, not private sync. Composed verbs (resourceId): searchDocs (path+text query across the resource) and linkAudit (broken/orphan-link rollup). Teardown of a published site is UI-only (no agent tool). See each skill for exact call shapes.",
   "author": "RightPlace Team",
   "icon": "FileText",
   "color": "#3b82f6",
@@ -1399,6 +1399,94 @@
         "additionalProperties": false
       },
       "returnsSchema": {},
+      "tags": [
+        "kind:setter",
+        "safety:write"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.createFromData",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Create a Markdown file from items handed over from another Applet or an agent.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "basePath": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string",
+            "description": "Folder inside the Docs folder, relative to it; empty for the Docs folder itself."
+          },
+          "items": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 50,
+            "items": {
+              "type": "object",
+              "properties": {
+                "type": {
+                  "type": "string"
+                },
+                "value": {},
+                "markdown": {
+                  "type": "string"
+                },
+                "label": {
+                  "type": "string",
+                  "description": "The first item's label becomes the file name."
+                },
+                "originalType": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "type",
+                "value"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "source": {
+            "type": "object",
+            "properties": {
+              "applet": {
+                "type": "string"
+              },
+              "resourceId": {
+                "type": "string"
+              },
+              "title": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            },
+            "additionalProperties": false
+          }
+        },
+        "required": [
+          "basePath",
+          "folder",
+          "items"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object",
+        "properties": {
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "path"
+        ]
+      },
       "tags": [
         "kind:setter",
         "safety:write"
@@ -3721,6 +3809,7 @@
     "@rightplace/docs.copyFiles",
     "@rightplace/docs.createFile",
     "@rightplace/docs.createFolder",
+    "@rightplace/docs.createFromData",
     "@rightplace/docs.createSite",
     "@rightplace/docs.delete",
     "@rightplace/docs.docxExtractText",

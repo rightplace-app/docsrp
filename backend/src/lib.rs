@@ -14,6 +14,7 @@ mod docx;
 mod engine;
 mod file_name;
 mod files;
+mod from_data;
 mod new_document;
 mod pdf;
 mod link_index;
@@ -63,6 +64,7 @@ rp_applet_guest::methods! {
     writeBase64 => write_base64,
     createFile => create_file,
     createDocument => create_document,
+    createFromData => create_from_data,
     recoverCsvOperation => recover_csv_operation,
     runSheetCommand => run_sheet_command,
     createFolder => create_folder,
@@ -141,6 +143,7 @@ delegate! {
     write_base64 => files::write_base64,
     create_file => files::create_file,
     create_document => new_document::create,
+    create_from_data => from_data::create,
     run_sheet_command => sheet::run_sheet_command,
     recover_csv_operation => csv_files::recover_on_open,
     create_folder => files::create_folder,
