@@ -130,6 +130,9 @@ export class HostHookAdapter implements DocsDataSource {
   createDocument(args: { path: string; basePath: string; kind: string }) {
     return this.invoke<void>("@rightplace/docs.createDocument", args);
   }
+  createFromData(args: Parameters<DocsDataSource["createFromData"]>[0]) {
+    return this.invoke<{ path: string }>("@rightplace/docs.createFromData", args);
+  }
   createFile(args: { path: string; basePath: string }) {
     return this.invoke<void>("@rightplace/docs.createFile", args);
   }

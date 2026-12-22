@@ -2,7 +2,7 @@ import { DocLinkPicker, type LinkPickerRequest } from "./DocLinkPicker.js";
 import LinkUrlDialog from "./components/LinkUrlDialog.js";
 import { useState, useMemo, useCallback, useEffect, useLayoutEffect, useRef } from "react";
 import { useSetAtom, useAtomValue } from "jotai";
-import type { AppletCtx, AppletStateApi } from "@rightplace/applet-sdk/v2";
+import type { AppletCtx, AppletStateApi, DataItem, DataSource } from "@rightplace/applet-sdk/v2";
 import {
   flushAppletUiState,
   getAppletUiPersistenceStatus,
@@ -2051,6 +2051,47 @@ export default function DocsEditorPanel({
     [folderPath, adapter, runTrackedFileOperation, noteList, refreshParent, resourceId, sync],
   );
 
+  // Items dragged from another Applet onto this page become a new Markdown file in the Docs folder,
+  // which then opens. The registration outlives renders, so it calls the latest handler.
+  const [dataDropOver, setDataDropOver] = useState(false);
+  const receiveData = useCallback(
+    async ({ items, source }: { items: DataItem[]; source: DataSource }) => {
+      let path: string;
+      try {
+        ({ path } = await runTrackedFileOperation(() => adapter.createFromData({ basePath: folderPath, folder: "", items, source })));
+      } catch (error) {
+        setCopyProblem(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      noteList.invalidate();
+      void noteList.load(true);
+      refreshParent(folderPath);
+      if (resourceId) {
+        sync.markLocalSave();
+        void adapter.notifyResourceContentChanged({ resourceId }).catch(console.error);
+      }
+      // An open document whose edits cannot be saved stays open; the new file is in the list.
+      await openFileByPath(path).catch(() => {});
+    },
+    [adapter, folderPath, runTrackedFileOperation, noteList, refreshParent, resourceId, sync, openFileByPath],
+  );
+  const receiveDataRef = useRef(receiveData);
+  receiveDataRef.current = receiveData;
+  const dataTypes = ctx.sdk?.dataTypes;
+  useEffect(() => {
+    const el = docsRootRef.current;
+    if (!el || !dataTypes) return;
+    try {
+      return dataTypes.dropTarget(el, {
+        types: ["*"],
+        onOver: setDataDropOver,
+        onDrop: (drop) => { void receiveDataRef.current(drop); },
+      });
+    } catch {
+      return; // "Receive items" is not allowed for Docs: the page takes no drops.
+    }
+  }, [dataTypes]);
+
   // The Links panel (a widget panel) learns which Markdown note is open, and asks the page to open
   // a note at a line or to create a missing one (same bridged-atom wiring as the PDF pages widget).
   const publishOpenFile = useBridgedAtomSetter<DocsOpenFile | null>(DOCS_OPEN_FILE_KEY);
@@ -4064,7 +4105,7 @@ export default function DocsEditorPanel({
   return (
     <div
       ref={docsRootRef}
-      className="comp-docs-editor relative flex h-full w-full bg-background"
+      className={`comp-docs-editor relative flex h-full w-full bg-background${dataDropOver ? " comp-docs-editor--data-drop-over" : ""}`}
       data-applet-visibility={appletVisibility}
       style={{
         "--rp-doc-line-width": contentWidthValue(contentWidth),
@@ -4074,6 +4115,7 @@ export default function DocsEditorPanel({
       } as React.CSSProperties}
     >
       {isDragOver && <div className="absolute inset-0 z-50 border-2 border-primary/40 pointer-events-none" />}
+      {dataDropOver && <div className="comp-docs-editor__data-drop absolute inset-0 z-50 border-2 border-primary pointer-events-none" />}
       {rootFetchError && (
         <div className="comp-docs-root-error absolute inset-0 z-30 flex flex-col items-center justify-center bg-background/90 gap-2 px-6 pointer-events-none">
           <p className="font-medium opacity-90">Failed to load files</p>

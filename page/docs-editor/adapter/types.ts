@@ -1,5 +1,6 @@
 // Adapter contract for the docs bundle. UI imports `DocsDataSource`; the
 // HostHookAdapter routes every method through `ctx.hooks.<verb>`.
+import type { DataItem, DataSource } from "@rightplace/applet-sdk/v2";
 
 /** Error-display option understood by current hosts and ignored by older ones. */
 export interface DocsReadOptions {
@@ -119,6 +120,8 @@ export interface DocsDataSource {
   /** OOM-safe binary write — bytes as a single base64 string, not a per-byte array. */
   writeBase64(args: { path: string; basePath: string; base64: string }): Promise<void>;
   createDocument(args: { path: string; basePath: string; kind: string }): Promise<void>;
+  /** A new Markdown file from items handed over by another Applet; the first free name is used. */
+  createFromData(args: { basePath: string; folder: string; items: DataItem[]; source?: DataSource }): Promise<{ path: string }>;
   createFile(args: { path: string; basePath: string }): Promise<void>;
   createFolder(args: { path: string; basePath: string }): Promise<void>;
   trash(args: { path: string; basePath: string }): Promise<void>;
