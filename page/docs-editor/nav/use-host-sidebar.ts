@@ -10,6 +10,7 @@ import type { DocsSidebarSearchResult } from "../components/DocsSidebarSearch.js
 import { docsItemIcon, docsRelativePath, displayName } from "../lib/docs-nav.js";
 import { fileBadge, type FileBadge, type FileStatesView } from "../lib/docs-sync.js";
 import { SYNC_STRINGS } from "../lib/sync-status-strings.js";
+import { itemsContext, type ContextRequest, type DocsPlace } from "../lib/copy-context.js";
 import { pathBasename, pathJoin } from "../lib/path-utils.js";
 
 export interface DocsSidebarUpload {
@@ -50,6 +51,29 @@ export interface BuildDocsSidebarModelInput {
   inlineInput: DocsSidebarInlineInput | null;
   /** The host draws a row action that opens a menu (sidebarFeatures "itemActionMenu"). */
   itemMenu?: boolean;
+  /** Where the items are, for the rpid of a row. Null: rows carry none. */
+  contextPlace?: DocsPlace | null;
+  /** The host lets a row be dragged onto a chat (sidebarFeatures "itemContext"). */
+  itemContext?: boolean;
+}
+
+/** More selected rows than this are dragged one by one: every row carries the whole request. */
+const MAX_DRAGGED_TOGETHER = 20;
+
+/** The rpid request of a row, the same as its "Copy rpid": a row of a selection hands over all of it. */
+function rowContexts(input: BuildDocsSidebarModelInput): (path: string, type: "file" | "folder") => { context?: ContextRequest } {
+  const place = input.contextPlace;
+  if (!place || !input.itemContext) return () => ({});
+  const selected = input.selectedFile.length > 1 && input.selectedFile.length <= MAX_DRAGGED_TOGETHER
+    ? input.selectedFile.flatMap((id) => {
+      const node = findNodeById(input.tree, id);
+      return node && !input.uploads.some((upload) => upload.id === id) ? [{ path: id, type: node.type }] : [];
+    })
+    : [];
+  const together = selected.length > 1 ? itemsContext(place, selected) : null;
+  return (path, type) => ({
+    context: together && selected.some((item) => item.path === path) ? together : itemsContext(place, [{ path, type }]),
+  });
 }
 
 export interface DocsSidebarHandlers {
@@ -127,6 +151,7 @@ function mapTreeNode(
   node: FileNode,
   input: BuildDocsSidebarModelInput,
   uploadsById: Map<string, DocsSidebarUpload>,
+  contextOf: ReturnType<typeof rowContexts>,
 ): SidebarItem {
   const upload = uploadsById.get(node.id);
   if (upload) {
@@ -144,9 +169,10 @@ function mapTreeNode(
     label: displayName(node.name, node.type),
     kind: node.type === "folder" ? "group" : "leaf",
     ...iconFields(node.name, node.type),
+    ...contextOf(node.id, node.type),
   };
   if (node.type === "folder" && node.children !== undefined) {
-    item.children = node.children.map((child) => mapTreeNode(child, input, uploadsById));
+    item.children = node.children.map((child) => mapTreeNode(child, input, uploadsById, contextOf));
   }
   if (node.type === "folder" && input.itemMenu) {
     item.actions = [{ id: ADD_ACTION_ID, icon: "Plus", label: "New file or folder", menu: true }];
@@ -167,6 +193,7 @@ function mapTreeNode(
 
 export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): SidebarModel {
   const uploadsById = new Map(input.uploads.map((upload) => [upload.id, upload]));
+  const contextOf = rowContexts(input);
   const favoriteItems: SidebarItem[] = input.favorites.map((relative) => {
     const id = pathJoin(input.folderPath, relative);
     const name = pathBasename(id);
@@ -174,6 +201,7 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
       id,
       label: displayName(name, "file"),
       ...iconFields(name, "file"),
+      ...contextOf(id, "file"),
     };
   });
   const searchResults = input.search.results === null
@@ -183,6 +211,7 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
       label: entry.name,
       description: entry.directory,
       ...iconFields(entry.name, "file"),
+      ...contextOf(entry.id, "file"),
     }));
   const toolbarItems: SidebarToolbarItem[] = [
     { type: "button", id: "newFile", icon: "FilePlus", label: "New file" },
@@ -227,7 +256,7 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
       {
         type: "tree",
         id: "files",
-        items: input.tree.map((node) => mapTreeNode(node, input, uploadsById)),
+        items: input.tree.map((node) => mapTreeNode(node, input, uploadsById, contextOf)),
         selected: input.selectedFile,
         expanded: input.expandedFolders,
         loading: [...input.loadingIds],
@@ -380,7 +409,8 @@ export function useHostSidebar({ ctx, modelInput, handlers }: UseHostSidebarOpti
   // the first frame. Older hosts without setSidebar keep the in-page fallback.
   const [hostSidebar, setHostSidebar] = useState(() => typeof setSidebar === "function");
   const itemMenu = workspaceApi?.capabilities?.sidebarFeatures?.includes("itemActionMenu") === true;
-  const model = useMemo(() => buildDocsSidebarModel({ ...modelInput, itemMenu }), [modelInput, itemMenu]);
+  const itemContext = workspaceApi?.capabilities?.sidebarFeatures?.includes("itemContext") === true;
+  const model = useMemo(() => buildDocsSidebarModel({ ...modelInput, itemMenu, itemContext }), [modelInput, itemMenu, itemContext]);
   const menuCallbacksRef = useRef(new Map<string, Map<string, () => void>>());
   const latest = useRef({ handlers, data: modelInput.tree, searchResults: modelInput.search.results, openSidebarMenu });
   latest.current = { handlers, data: modelInput.tree, searchResults: modelInput.search.results, openSidebarMenu };

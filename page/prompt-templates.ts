@@ -1,10 +1,7 @@
 // Docs applet — Prompt Templates config (Level 1: dynamic engine + context).
-// Two SCOPES (see 2026-07-02-prompt-templates-design.md + the context-menu
-// pattern skill):
-//   • APPLET scope — opened from the resource-header button. Terse
-//     identity + tools for the whole docs library; no single doc body.
-//   • ITEM scope — opened from a doc's right-click "Get context" menu item.
-//     Scoped to one doc (its path + body).
+// Opened from the resource-header button: identity + tools for the whole docs
+// library, no single doc body. One doc goes to an agent through "Copy rpid" in
+// its menu (docs-editor/lib/copy-context.ts), not through a template.
 //
 // Skill titles/descriptions mirror applet.json `skills[]` so chips render with
 // readable labels without pulling the whole (large) manifest into the bundle.
@@ -13,7 +10,6 @@ import type { PromptTemplateDescriptor, PromptTemplateSkillRef } from "@rightpla
 import libraryOverviewBody from "../prompts/library-overview.md?raw"
 import findDocBody from "../prompts/find-doc.md?raw"
 import searchWorkflowBody from "../prompts/search-workflow.md?raw"
-import editDocBody from "../prompts/edit-open-doc.md?raw"
 
 export const DOCS_PROMPT_SKILLS: PromptTemplateSkillRef[] = [
   { id: "search-and-navigate", title: "Search and Navigate the Docs Library", description: "Find documents by keyword, tag, or folder path." },
@@ -92,45 +88,6 @@ export const DOCS_APPLET_TEMPLATES: PromptTemplateDescriptor[] = [
     suggests: {
       skills: ["search-and-navigate", "create-and-edit-documents"],
       tools: ["@rightplace/docs.readFile", "@rightplace/docs.writeFile", "@rightplace/docs.searchDocs"],
-    },
-  },
-]
-
-/** Item-scope — a doc's right-click "Get context". Scoped to one doc. */
-export const DOCS_ITEM_TEMPLATES: PromptTemplateDescriptor[] = [
-  {
-    id: "edit-doc",
-    title: "Edit this doc",
-    description: "Locate, read, and edit the selected doc via rprp.",
-    body: editDocBody,
-    // Purposeful form — the chosen intent becomes the prompt's stated goal via
-    // {{form.intent}}. Radio renders the choices inline as a segmented control.
-    fields: [
-      {
-        key: "intent",
-        type: "radio",
-        label: "What do you want to do with this doc?",
-        options: [
-          { value: "Understand what this doc covers", label: "Understand" },
-          { value: "Edit and update this doc", label: "Edit" },
-          { value: "Summarize this doc", label: "Summarize" },
-          { value: "Rewrite this doc", label: "Rewrite" },
-        ],
-      },
-    ],
-    sections: [
-      { key: "workflow", label: "Workflow commands", default: true },
-      // Off by default — the full doc body is heavy; the agent can read it via
-      // the workflow's readFile command. User opts in when they want it inline.
-      { key: "content", label: "Doc content", default: false },
-      { key: "notes", label: "Tool notes", default: true },
-    ],
-    // The intent radio already asks "what do you want to do" — keep the custom
-    // box for specifics so the two don't overlap.
-    customPrompt: { label: "Anything specific about {{context.docName}} the agent should know?" },
-    suggests: {
-      skills: ["search-and-navigate", "create-and-edit-documents"],
-      tools: ["@rightplace/docs.readFile", "@rightplace/docs.writeFile", "@rightplace/docs.listEntries", "@rightplace/docs.searchDocs"],
     },
   },
 ]

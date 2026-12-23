@@ -12,7 +12,7 @@ import { Loader2 } from "lucide-react";
 import { methodErrorText } from "../lib/method-error";
 import { DocsErrorDetails } from "../components/DocsErrorDetails";
 import DocsEditorPanel from "../docs-editor/DocsEditorPanel";
-import { DOCS_APPLET_TEMPLATES, DOCS_ITEM_TEMPLATES, DOCS_PROMPT_SKILLS, DOCS_PROMPT_TOOLS } from "../prompt-templates";
+import { DOCS_APPLET_TEMPLATES, DOCS_PROMPT_SKILLS, DOCS_PROMPT_TOOLS } from "../prompt-templates";
 import { createDocsDataSource } from "../docs-editor/adapter/index";
 import { useResourceSync } from "../docs-editor/lib/use-resource-sync";
 import { useSyncTabToFile } from "../lib/tab-file-sync";
@@ -396,7 +396,6 @@ export default function DocsPage({ ctx, state }: Props) {
           onDirtyChange={handleDirtyChange}
           onOpenInNewTab={handleOpenInNewTab}
           appletPromptTemplates={DOCS_APPLET_TEMPLATES}
-          itemPromptTemplates={DOCS_ITEM_TEMPLATES}
           promptSkills={DOCS_PROMPT_SKILLS}
           promptTools={DOCS_PROMPT_TOOLS}
         />

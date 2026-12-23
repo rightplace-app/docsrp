@@ -93,6 +93,25 @@ describe("buildDocsSidebarModel", () => {
     expect(phantom).toMatchObject({ label: "upload.csv", kind: "leaf", icon: "FolderUp", badges: [{ text: "75%" }] });
   });
 
+  it("gives every file and folder row its rpid request where the host can drag it", () => {
+    const contextPlace = { resourceId: "R1", projectId: "P1", folderPath };
+    expect(treeBlock(buildDocsSidebarModel(baseInput({ contextPlace }))).items[0].context).toBeUndefined();
+
+    const model = buildDocsSidebarModel(baseInput({ contextPlace, itemContext: true }));
+    const [notes, , pdf, phantom] = treeBlock(model).items;
+    expect(notes.context).toMatchObject({ kind: "docs.folder", title: "notes" });
+    expect(notes.children?.[0].context).toMatchObject({ kind: "docs.file", title: "Plan.md" });
+    expect(pdf.context).toMatchObject({ kind: "docs.file", title: "Report.pdf" });
+    expect(phantom.context).toBeUndefined();
+
+    // A row of a selection hands over the whole selection; any other row only itself.
+    const ids = [`${folderPath}/notes/Plan.md`, `${folderPath}/Report.pdf`];
+    const [folder, , report] = treeBlock(buildDocsSidebarModel(baseInput({ contextPlace, itemContext: true, selectedFile: ids }))).items;
+    expect(report.context).toMatchObject({ kind: "docs.items" });
+    expect(folder.children?.[0].context).toEqual(report.context);
+    expect(folder.children?.[1].context).toMatchObject({ kind: "docs.file", title: "main.js" });
+  });
+
   it("builds the favorites section, toolbar, status, notice and editing", () => {
     const model = buildDocsSidebarModel(baseInput({
       favoritesCollapsed: false,

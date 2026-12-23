@@ -11,7 +11,7 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Settings2,
-  Trash2,
+  Target, Trash2,
 } from "lucide-react";
 import { hostDialogOpen, hostDialogSave, isAppletBrowserMode } from "../../../host.js";
 import {
@@ -68,6 +68,8 @@ import {
 } from "../components/typedColumns.js";
 import { useCsvFileView } from "../lib/use-csv-file-view.js";
 import { buildFormatMenu } from "../lib/buildFormatMenu.js";
+import { copyContext, contextRecipe, rowRuns, sheetContext, type SheetSelection } from "../../lib/copy-context.js";
+import { installSelectionDrag, type SelectionDrag } from "../lib/selection-drag.js";
 import { columnWidthTarget, docsFileOf, loadDeviceColWidths, saveDeviceColWidths, withColumnWidth, type ColWidths } from "../lib/device-col-widths.js";
 
 // ── Bundle-side replacements for host hooks ──────────────────────────────
@@ -626,11 +628,15 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
   }, [ctx.viewActivity, setSelectionBySheet]);
   flushSelectionPersistenceRef.current = flushSelectionPersistence;
 
+  // Marks the selected cells for dragging onto a chat; set below, where the grid's element is.
+  const markSelectionRef = useRef<() => void>(() => {});
+
   // Callback for SmartTable's onCellRangeChange — updates ref + derives toolbar state
   const handleCellRangeChange = useCallback(
     (range: { minRow: number; maxRow: number; minCol: number; maxCol: number; columnIds: string[] } | null) => {
       if (appletVisibility !== "visible" || ctx.viewActivity?.getSnapshot() === "hidden") return;
       selectionRangeRef.current = range;
+      markSelectionRef.current();
       // Persist selection per-sheet (debounced) so reload restores it.
       // Only write real ranges — `range === null` would clobber the
       // persisted entry on mount-time fires from SmartTable that don't
@@ -1279,18 +1285,78 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
   }, [insertRows, deleteRows, insertCols, deleteCols, runPendingViewOperation, confirm, deviceFile,
     capabilities.cellStyles, ctx, fieldSchema, refetch, refreshColumns, showToast]);
 
-  const cellContextMenu = useCallback((selection: { rowKey: string | null }): ContextMenuItem[] => {
+  // ── The selection as a context for an agent ("Copy rpid", and dragging it onto a chat) ──
+  const contextPlace = useMemo(
+    () => (deviceFile && ctx.resourceId && ctx.resourceFolderPath
+      ? { resourceId: ctx.resourceId, projectId: ctx.projectId, folderPath: ctx.resourceFolderPath }
+      : null),
+    [deviceFile, ctx.resourceId, ctx.projectId, ctx.resourceFolderPath],
+  );
+
+  /** The selected cells in the file's own rows and columns; null when none are. */
+  const selectedCells = useCallback((): SheetSelection | null => {
+    const range = selectionRangeRef.current;
+    const grid = displayGridRef.current;
+    if (!range || !grid || viewUnavailableRef.current) return null;
+    const { minRow, maxRow, minCol, maxCol, columnIds } = range;
+    const letters = columnIds.slice(minCol, maxCol + 1).map(letterToCol).filter((col): col is number => col !== null);
+    if (letters.length === 0) return null;
+    const rows = rowOrderRef.current
+      ? rowRuns(selectedPhysicalRows(minRow, maxRow))
+      : [{ from: minRow, to: maxRow }];
+    if (rows.length === 0) return null;
+    return {
+      rows,
+      cols: { from: Math.min(...letters), to: Math.max(...letters) },
+      allCols: minCol === 0 && maxCol === columnIds.length - 1,
+      allRows: !rowOrderRef.current && minRow === 0 && maxRow >= grid.rowCount - 1,
+    };
+  }, [selectedPhysicalRows]);
+
+  const copyRpidItems = useCallback((selection: SheetSelection | null): ContextMenuItem[] => {
+    if (!contextPlace || !deviceFile || !selection) return [];
+    return [{
+      label: "Copy rpid",
+      icon: Target,
+      onAction: () => {
+        void copyContext(ctx.sdk, sheetContext(contextPlace, deviceFile, selection)).then(
+          (rpid) => showToast({ title: rpid ? `Copied ${rpid}` : "Copied without an rpid", severity: "success" }),
+          (error: unknown) => showToast({ title: "Could not copy the rpid", message: String(error), severity: "error" }),
+        );
+      },
+    }];
+  }, [contextPlace, deviceFile, ctx.sdk, showToast]);
+
+  const cellRpidItems = useCallback((rowKey: string | null, columnId: string): ContextMenuItem[] => {
+    const row = Number(rowKey);
+    if (rowKey === null || !Number.isSafeInteger(row) || row < 0) return [];
+    const col = letterToCol(columnId);
+    const selected = selectedCells();
+    const inSelection = selected !== null && selected.rows.some(({ from, to }) => row >= from && row <= to)
+      && (col === null ? selected.allCols === true : col >= selected.cols.from && col <= selected.cols.to);
+    if (inSelection) return copyRpidItems(selected);
+    // A click outside the selection means what was clicked: that cell, or the row of that number.
+    const lastCol = Math.max(0, (displayGridRef.current?.colCount ?? 1) - 1);
+    return copyRpidItems({
+      rows: [{ from: row, to: row }],
+      cols: col === null ? { from: 0, to: lastCol } : { from: col, to: col },
+      allCols: col === null,
+    });
+  }, [copyRpidItems, selectedCells]);
+
+  const cellContextMenu = useCallback((selection: { rowKey: string | null; columnId: string }): ContextMenuItem[] => {
     const formattingItems = capabilities.cellStyles ? formatContextMenu() : turnOnFormattingMenu?.() ?? [];
     if (selection.rowKey === null) return formattingItems;
     const row = Number(selection.rowKey);
     if (!Number.isSafeInteger(row) || row < 0) return formattingItems;
     return [
+      ...cellRpidItems(selection.rowKey, selection.columnId),
       { label: "Insert row above", onAction: () => void changeGridStructure("insertRows", row, 1) },
       { label: "Insert row below", onAction: () => void changeGridStructure("insertRows", row + 1, 1) },
       { label: "Delete row", icon: Trash2, danger: true, onAction: () => void changeGridStructure("deleteRows", row, 1) },
       ...formattingItems,
     ];
-  }, [capabilities.cellStyles, changeGridStructure, formatContextMenu, turnOnFormattingMenu]);
+  }, [capabilities.cellStyles, cellRpidItems, changeGridStructure, formatContextMenu, turnOnFormattingMenu]);
 
   const [editingField, setEditingField] = useState<ColumnSchema | null>(null);
 
@@ -1298,7 +1364,12 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     const col = letterToCol(columnId);
     if (col === null || col < 0) return [];
     const field = fieldSchema?.find((entry) => entry.colIndex === col);
+    const selected = selectedCells();
+    const lastRow = Math.max(0, (displayGridRef.current?.rowCount ?? 1) - 1);
     const items: ContextMenuItem[] = [
+      ...copyRpidItems(selected?.allRows && col >= selected.cols.from && col <= selected.cols.to
+        ? selected
+        : { rows: [{ from: 0, to: lastRow }], cols: { from: col, to: col }, allRows: true }),
       { label: "Edit column", icon: Settings2, onAction: () => setEditingField(field ?? {
         id: "", colIndex: col, name: columnId, type: "text",
         options: {}, sortOrder: col, isPrimary: false, createdAt: 0, updatedAt: 0,
@@ -1314,7 +1385,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
       });
     }
     return items;
-  }, [fieldSchema, changeGridStructure, saveColumnConfiguration, reportColumnError]);
+  }, [fieldSchema, changeGridStructure, saveColumnConfiguration, reportColumnError, selectedCells, copyRpidItems]);
 
   const tableRows = useMemo(() => {
     if (!displayGrid) return [];
@@ -1472,7 +1543,25 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     setScrolledToBottom(false);
   }, [displayGrid]);
 
-  const gridContainerRef = useRef<HTMLDivElement>(null);
+  const gridContainerRef = useRef<HTMLDivElement | null>(null);
+  const selectionDragRef = useRef<SelectionDrag | null>(null);
+  const attachGrid = useCallback((el: HTMLDivElement | null) => {
+    gridContainerRef.current = el;
+    selectionDragRef.current?.dispose();
+    selectionDragRef.current = el ? installSelectionDrag(el) : null;
+    if (el) markSelectionRef.current();
+  }, []);
+  markSelectionRef.current = () => {
+    const range = selectionRangeRef.current;
+    const single = range && range.minRow === range.maxRow && range.minCol === range.maxCol;
+    const selection = range && !single && ctx.sdk.contextIds ? selectedCells() : null;
+    selectionDragRef.current?.mark(
+      selection && contextPlace && deviceFile ? range : null,
+      selection && contextPlace && deviceFile ? contextRecipe(sheetContext(contextPlace, deviceFile, selection)) : "",
+    );
+  };
+  // Sorting, filtering and inserted rows put other rows under the same positions.
+  useEffect(() => { markSelectionRef.current(); }, [displayGrid, csvView.active, csvView.rowIndices, viewUnavailable, contextPlace]);
   const lastScrollTopRef = useRef<number>(0);
   // Latest active sheet id captured in a ref so the scroll handler can
   // attribute writes to the right sheet without re-binding on every
@@ -2036,7 +2125,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
 
         {/* Grid — memoized inside SpreadsheetGrid so toolbar/popover renders
              don't cascade into the SmartTable subtree */}
-        <div ref={gridContainerRef} className="spreadsheet-grid flex-1 min-h-0">
+        <div ref={attachGrid} className="spreadsheet-grid flex-1 min-h-0">
           {csvView.loading && !csvView.rowIndices && (
             <p role="status" className="px-3 py-2 text-sm">Applying CSV view…</p>
           )}

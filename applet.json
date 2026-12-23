@@ -95,6 +95,7 @@
     "git:read",
     "clipboard:read",
     "clipboard:write",
+    "context_ids:create",
     "pdf:read",
     "pdf:write",
     "methods:invoke",

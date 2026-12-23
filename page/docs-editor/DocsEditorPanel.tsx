@@ -40,7 +40,7 @@ import { findNodeById } from "@rightplace/file-navigator";
 import { FileNavigator } from "@rightplace/file-navigator";
 import { sidebarNavigation } from "@rightplace/file-navigator";
 import type { FileNode } from "@rightplace/file-navigator";
-import { Button, ContextMenu, ResizeHandle, useResize, PromptTemplatesModal, ConfirmDialog, Modal } from "@rightplace/ui";
+import { Button, ContextMenu, ResizeHandle, useResize, PromptTemplatesModal, ConfirmDialog, Modal, useToast } from "@rightplace/ui";
 import { StockImagesPicker, buildAttribution, type NormalizedImage } from "@rightplace/stock-images-picker";
 import type { ContextMenuState, ContextMenuItem, PromptTemplateDescriptor, PromptTemplateSkillRef } from "@rightplace/ui";
 import { createFsHelpers } from "./lib/fs-source.js";
@@ -79,6 +79,7 @@ import { findMarkdownWarning, type MarkdownNoteWarning } from "./lib/protected-n
 import { DOCS_FILE_EXTENSIONS, useDocsSidebarSearch } from "./components/DocsSidebarSearch.js";
 import DocsRenameInput from "./components/DocsRenameInput.js";
 import { useDocsFileTree } from "./lib/use-docs-file-tree.js";
+import { copyContext, itemsContext } from "./lib/copy-context.js";
 import { createClipboardHelpers } from "./lib/clipboard-files.js";
 import { insertStockImage } from "./lib/stockImageInsert.js";
 import type { DocsDataSource } from "./adapter/index.js";
@@ -220,7 +221,6 @@ interface DocsEditorPanelProps {
   appletPromptTemplates?: PromptTemplateDescriptor[];
   /** Item-scope Prompt Templates — opened by a doc's right-click "Get context"
    *  menu item. Scoped to the selected doc (path + body). */
-  itemPromptTemplates?: PromptTemplateDescriptor[];
   /** The docs applet's real skills, for suggestion-chip labels + validation. */
   promptSkills?: PromptTemplateSkillRef[];
   /** The docs applet's real tool names, for suggestion validation. */
@@ -365,7 +365,6 @@ export default function DocsEditorPanel({
   onDirtyChange,
   onOpenInNewTab,
   appletPromptTemplates,
-  itemPromptTemplates,
   promptSkills,
   promptTools,
 }: DocsEditorPanelProps) {
@@ -733,10 +732,8 @@ export default function DocsEditorPanel({
   // header uses (internal identifier `targetContext.*`, user-facing label
   // "Prompt templates").
   const [promptOpen, setPromptOpen] = useState(false);
-  const [promptScope, setPromptScope] = useState<"applet" | "item">("applet");
-  const promptItemRef = useRef<{ path: string; name: string } | null>(null);
+  const showToast = useToast();
   const hasAppletPrompts = (appletPromptTemplates?.length ?? 0) > 0;
-  const hasItemPrompts = (itemPromptTemplates?.length ?? 0) > 0;
 
   const promptBuiltins = useMemo<Record<string, string>>(() => {
     const route =
@@ -759,33 +756,6 @@ export default function DocsEditorPanel({
     return { basePath: esc(folderPath) };
   }, [folderPath, esc]);
 
-  // Item-scope context — the selected doc's path + body. Reads the live editor
-  // when the selected doc is the open one, else reads from disk.
-  const itemPromptContext = useCallback(async (): Promise<Record<string, string>> => {
-    const item = promptItemRef.current;
-    const path = item?.path ?? openFileRef.current ?? "";
-    const name = item?.name ?? (path ? pathBasename(path) : "Doc");
-    const docName = name.replace(/\.md$/i, "") || "Doc";
-    const relPath = path.startsWith(folderPath + "/") ? path.slice(folderPath.length + 1) : path;
-    let content = "";
-    if (path && path === openFileRef.current) content = readNoteText();
-    if (!content && path) { try { content = await runTrackedFileOperation(() => readFileContent(path, folderPath)); } catch { content = ""; } }
-    return {
-      docName: esc(docName),
-      basePath: esc(folderPath),
-      relPath: esc(relPath),
-      docContent: content.trim() ? content.trim() : "_(empty document)_",
-    };
-  }, [folderPath, esc, readFileContent, runTrackedFileOperation]);
-
-  // Open the item-scope modal for a specific doc (file-nav "Get context").
-  const openItemPrompt = useCallback((path: string, name: string) => {
-    if (!hasItemPrompts) return;
-    promptItemRef.current = { path, name };
-    setPromptScope("item");
-    setPromptOpen(true);
-  }, [hasItemPrompts]);
-
   // Header button availability = whole-library (applet-scope) templates exist.
   const setTargetAvailable = useBridgedAtomSetter<boolean>("targetContext.available");
   useEffect(() => {
@@ -793,7 +763,7 @@ export default function DocsEditorPanel({
     return () => setTargetAvailable(false);
   }, [setTargetAvailable, hasAppletPrompts]);
   useBridgedAtomEffect<{ ts: number } | null>("targetContext.open", (msg) => {
-    if (msg && hasAppletPrompts) { setPromptScope("applet"); setPromptOpen(true); }
+    if (msg && hasAppletPrompts) setPromptOpen(true);
   });
 
   // Outline panel
@@ -3028,6 +2998,27 @@ export default function DocsEditorPanel({
     [expandedFolders, loadChildren],
   );
 
+  // What an agent is handed: the same request for "Copy rpid" and for dragging the row.
+  const contextPlace = useMemo(
+    () => (resourceId ? { resourceId, projectId, folderPath } : null),
+    [resourceId, projectId, folderPath],
+  );
+  const copyRpidMenuItem = useCallback(
+    (nodes: FileNode[]): ContextMenuItem => ({
+      label: "Copy rpid",
+      icon: Target,
+      disabled: !contextPlace,
+      onAction: () => {
+        if (!contextPlace) return;
+        void copyContext(ctx.sdk, itemsContext(contextPlace, nodes.map(({ id, type }) => ({ path: id, type })))).then(
+          (rpid) => showToast({ title: rpid ? `Copied ${rpid}` : "Copied without an rpid", severity: "success" }),
+          (error: unknown) => showToast({ title: "Could not copy the rpid", message: String(error), severity: "error" }),
+        );
+      },
+    }),
+    [contextPlace, ctx.sdk, showToast],
+  );
+
   const buildNodeMenuItems = useCallback(
     (node: FileNode): ContextMenuItem[] => {
       if (isPhantomNode(node)) return []; // in-flight upload row — no context menu
@@ -3042,13 +3033,15 @@ export default function DocsEditorPanel({
         const paths = selection.map(({ id }) => id);
         const roots = selectedRoots(paths);
         const items: ContextMenuItem[] = [
+          copyRpidMenuItem(selection),
+          { label: "", separator: true, onAction: () => {} },
           { label: "Copy files", icon: Copy, onAction: () => copyFilesToClipboard(roots) },
           { label: "Copy paths", icon: Clipboard, onAction: () => navigator.clipboard.writeText(paths.join("\n")) },
           { label: "", separator: true, onAction: () => {} },
           { label: `Move ${selection.length} items to Trash`, icon: Trash2, danger: true, onAction: () => setConfirmDelete(selection) },
         ];
         if (onOpenInNewTab && selection.every(({ type }) => type === "file")) {
-          items.unshift({
+          items.splice(2, 0, {
             label: "Open in new tabs",
             icon: SquareArrowOutUpRight,
             onAction: () => {
@@ -3066,16 +3059,7 @@ export default function DocsEditorPanel({
       }
       const items: ContextMenuItem[] = [];
 
-      // "Get context" — the default top item: opens the Prompt Templates modal
-      // scoped to this doc (see the context-menu pattern skill).
-      if (node.type === "file" && hasItemPrompts) {
-        items.push({
-          label: "Get context",
-          icon: Target,
-          onAction: () => openItemPrompt(node.id, node.name),
-        });
-        items.push({ label: "", separator: true, onAction: () => {} });
-      }
+      items.push(copyRpidMenuItem([node]), { label: "", separator: true, onAction: () => {} });
 
       if (node.type === "file") {
         const relative = docsRelativePath(node.id, folderPath);
@@ -3202,7 +3186,7 @@ export default function DocsEditorPanel({
       return items;
     },
     [data, selectedFile, folderPath, expandedFolders, loadChildren, reloadFolder, onOpenInNewTab,
-      navWidth, navCollapsed, hasItemPrompts, openItemPrompt, copyFilesToClipboard, copyFiles, readFilesFromClipboard,
+      navWidth, navCollapsed, copyRpidMenuItem, copyFilesToClipboard, copyFiles, readFilesFromClipboard,
       favorites, changeFavorites, setFavoritesCollapsed, buildFolderAddMenuItems],
   );
 
@@ -4072,7 +4056,8 @@ export default function DocsEditorPanel({
     operationNotice,
     copyProblem,
     inlineInput,
-  }), [folderPath, favorites, favoritesCollapsed, displayData, uploads, selectedFile, expandedFolders, loadingIds,
+    contextPlace,
+  }), [folderPath, contextPlace, favorites, favoritesCollapsed, displayData, uploads, selectedFile, expandedFolders, loadingIds,
     navSearch.query, navSearch.results, folderSync, folderSyncView, sidebarSyncStatus, operationNotice, copyProblem, inlineInput]);
 
   const sidebarHandlers: DocsSidebarHandlers = {
@@ -4704,22 +4689,19 @@ export default function DocsEditorPanel({
         }
       />
 
-      {/* Prompt Templates — applet-scope (header) or item-scope (right-click). */}
-      {(hasAppletPrompts || hasItemPrompts) && (
+      {/* Prompt Templates for the whole library (header button). One item goes to an agent
+          through "Copy rpid" in its menu. */}
+      {hasAppletPrompts && (
         <PromptTemplatesModal
           open={promptOpen}
           onClose={() => setPromptOpen(false)}
-          title={
-            promptScope === "item"
-              ? (promptItemRef.current?.name ?? openFileName ?? "Doc").replace(/\.md$/i, "") || "Doc"
-              : "Docs library"
-          }
-          templates={promptScope === "item" ? (itemPromptTemplates ?? []) : (appletPromptTemplates ?? [])}
+          title="Docs library"
+          templates={appletPromptTemplates ?? []}
           builtins={promptBuiltins}
           availableSkills={promptSkills}
           availableTools={promptTools}
-          context={promptScope === "item" ? itemPromptContext : appletPromptContext}
-          storageKey={`docs:${promptScope}`}
+          context={appletPromptContext}
+          storageKey="docs:applet"
         />
       )}
 
