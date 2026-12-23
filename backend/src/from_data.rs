@@ -1,5 +1,6 @@
-//! `createFromData`: items handed over from another Applet (`ctx.sdk.dataTypes`), or given by an
-//! agent, become one new Markdown file. The items are untrusted whoever calls: nothing in them
+//! `createFromData`: items handed over from another Applet (`ctx.sdk.dataTypes`), sent by the person
+//! from Core's right-click menu (`cmd_data_send`: only `items` and `source`), or given by an agent,
+//! become one new Markdown file. The items are untrusted whoever calls: nothing in them
 //! chooses a path outside `folder`, and an existing file is never replaced.
 use crate::file_name::{check_path, numbered_name, portable_name};
 use crate::lock::with_lock;
@@ -9,6 +10,8 @@ use serde_json::{json, Value};
 
 const MAX_ITEMS: usize = 50;
 const MAX_NAME_CHARS: usize = 80;
+/// The longest `open` address Core takes from a method.
+const MAX_ADDRESS: usize = 2048;
 const URL_TYPE: &str = "@rightplace/core:url";
 const IMAGE_URL_TYPE: &str = "@rightplace/core:image-url";
 
@@ -71,6 +74,24 @@ fn file_name(items: &[Value], source: &Value) -> String {
     portable_name(&format!("{}.md", if stem.is_empty() { "Untitled" } else { stem }))
 }
 
+/// `encodeURIComponent`.
+fn encoded(text: &str) -> String {
+    text.bytes()
+        .map(|b| match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'!' | b'~' | b'*' | b'\'' | b'(' | b')' => (b as char).to_string(),
+            b => format!("%{b:02X}"),
+        })
+        .collect()
+}
+
+/// The app address that opens `file` in a tab of its own, one tab for one file
+/// (`docs-tab-path.ts`); the Docs page itself when that would be too long for the app.
+fn open_address(resource: &str, file: &str) -> String {
+    let tab = file.bytes().fold(0xcbf2_9ce4_8422_2325_u64, |hash, b| (hash ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3));
+    let address = format!("rightplace://app/tab/resource/{resource}?docsTab=sent-{tab:016x}&file={}", encoded(file));
+    if address.len() <= MAX_ADDRESS { address } else { format!("rightplace://app/resource/{resource}") }
+}
+
 pub fn create(ctx: &Ctx, input: Value) -> R {
     let refused = || MethodError::invalid("Validation failed for params");
     let items = input["items"].as_array().ok_or_else(refused)?;
@@ -85,8 +106,11 @@ pub fn create(ctx: &Ctx, input: Value) -> R {
     parts.extend(source_line(source));
     let body = format!("{}\n", parts.join("\n\n"));
 
-    let base = text(&input, "basePath")?;
-    let folder = text(&input, "folder")?;
+    // Core sends no folder: the file goes to the Docs folder itself, and its path is answered
+    // relative to it. "/" stands for that folder while the path is checked.
+    let given = input.get("basePath").map(|_| text(&input, "basePath")).transpose()?;
+    let folder = input.get("folder").map_or_else(|| Ok(String::new()), |_| text(&input, "folder"))?;
+    let base = given.clone().unwrap_or_else(|| "/".to_owned());
     let name = file_name(items, source);
     check_path(&name, false)?;
     let folder = relative(&json!({ "basePath": base, "path": format!("{base}/{folder}") }), "path")?;
@@ -101,7 +125,14 @@ pub fn create(ctx: &Ctx, input: Value) -> R {
                 continue;
             }
             match root.write_text(&candidate, &body, false) {
-                Ok(()) => return Ok(json!({ "path": absolute(&base, &candidate) })),
+                Ok(()) => {
+                    let file = candidate.rsplit('/').next().unwrap_or(&candidate);
+                    return Ok(json!({
+                        "path": given.as_deref().map_or_else(|| candidate.clone(), |base| absolute(base, &candidate)),
+                        "label": format!("Created {file}"),
+                        "open": open_address(resource, &candidate),
+                    }));
+                }
                 Err(error) if error.code.as_deref() == Some("conflict") => continue,
                 Err(error) => return Err(error),
             }
@@ -172,7 +203,7 @@ mod tests {
             json!({ "applet": "@acme/news", "title": "A [good] post", "url": "https://example.org/a (1)" }),
         )
         .unwrap();
-        assert_eq!(made, json!({ "path": "/d/notes/Label.md" }));
+        assert_eq!(made["path"], "/d/notes/Label.md");
         assert_eq!(
             files.borrow()[0],
             ("notes/Label.md".to_owned(), "**hello**\n\nSource: [A \\[good\\] post](https://example.org/a%20%281%29)\n".to_owned())
@@ -184,8 +215,22 @@ mod tests {
         let files = fake_root(&["Label (2).md"]);
         let items = json!([item("text", json!("hello"), None, Some("Label"))]);
         call("", items.clone(), Value::Null).unwrap();
-        assert_eq!(call("", items, Value::Null).unwrap(), json!({ "path": "/d/Label (3).md" }));
+        assert_eq!(call("", items, Value::Null).unwrap()["path"], "/d/Label (3).md");
         assert_eq!(files.borrow().len(), 2);
+    }
+
+    #[test]
+    fn what_core_sends_goes_to_the_docs_folder_and_says_where_it_is() {
+        let files = fake_root(&[]);
+        let items = json!([item("text", json!("hi"), Some("hi"), Some("가 b"))]);
+        let made = create(&ctx(), json!({ "items": items, "source": { "provider": "core-frame", "applet": "@acme/news" } })).unwrap();
+        assert_eq!(files.borrow()[0], ("가 b.md".to_owned(), "hi\n".to_owned()));
+        assert_eq!((&made["path"], &made["label"]), (&json!("가 b.md"), &json!("Created 가 b.md")));
+        let open = made["open"].as_str().unwrap();
+        assert!(open.starts_with("rightplace://app/tab/resource/R1?docsTab=sent-"), "{open}");
+        assert!(open.ends_with("&file=%EA%B0%80%20b.md"), "{open}");
+        assert_eq!(open_address("R1", &"가".repeat(400)), "rightplace://app/resource/R1");
+        assert_eq!(open_address("R1", "a.md"), open_address("R1", "a.md"));
     }
 
     #[test]

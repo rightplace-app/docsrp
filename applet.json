@@ -1439,7 +1439,8 @@
         "type": "object",
         "properties": {
           "basePath": {
-            "type": "string"
+            "type": "string",
+            "description": "The Docs folder's absolute path. Without it the answered path is relative to the Docs folder."
           },
           "folder": {
             "type": "string",
@@ -1480,7 +1481,13 @@
               "applet": {
                 "type": "string"
               },
+              "provider": {
+                "type": "string"
+              },
               "resourceId": {
+                "type": "string"
+              },
+              "surface": {
                 "type": "string"
               },
               "title": {
@@ -1494,8 +1501,6 @@
           }
         },
         "required": [
-          "basePath",
-          "folder",
           "items"
         ],
         "additionalProperties": false
@@ -1504,6 +1509,12 @@
         "type": "object",
         "properties": {
           "path": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "open": {
             "type": "string"
           }
         },
