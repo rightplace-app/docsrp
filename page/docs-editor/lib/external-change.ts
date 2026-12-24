@@ -30,3 +30,13 @@ export function dataChangeAction(state: { diskText: string; saved: string; busy:
   if (!isOutsideChange(state.diskText, state.saved)) return "none";
   return state.busy ? "protect" : "reload";
 }
+
+/** Whether a change event is about `filePath`. An event that names no paths may be about any file. */
+export function concernsFile(paths: readonly string[] | null | undefined, filePath: string, folderPath: string): boolean {
+  if (!paths?.length) return true;
+  const plain = (path: string) => path.replace(/\\/g, "/").replace(/^\.\//, "").replace(/\/+$/, "").normalize("NFC");
+  const file = plain(filePath);
+  const root = `${plain(folderPath)}/`;
+  const relative = file.startsWith(root) ? file.slice(root.length) : file;
+  return paths.map(plain).some((path) => path === file || path === relative || relative.startsWith(`${path}/`) || file.endsWith(`/${path}`));
+}

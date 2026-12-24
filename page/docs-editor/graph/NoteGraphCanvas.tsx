@@ -410,7 +410,7 @@ export function NoteGraphCanvas({ data, focus, selected, hoveredNoteLink, storag
     };
   }, [data, focus, scope, storage]);
   async function link(direction: Direction) {
-    if (!menu || busy) return;
+    if (!menu || busy || !onLink) return;
     setBusy(true);
     setMenu(null);
     setSelection(new Set());
@@ -467,9 +467,9 @@ export function NoteGraphCanvas({ data, focus, selected, hoveredNoteLink, storag
       </div>
       <span className="text-muted-foreground">{bubble.degree} connected {bubble.degree === 1 ? "note" : "notes"}</span>
     </div>}
-    {menu && selected && <div role="menu" className="comp-docs-graph__popup comp-docs-graph__menu" style={menuPosition(menu)}>
+    {menu && selected && (onLink || menu.ids.length === 1) && <div role="menu" className="comp-docs-graph__popup comp-docs-graph__menu" style={menuPosition(menu)}>
       <div className="truncate px-2 py-1 text-muted-foreground">{menu.ids.length === 1 ? menu.ids[0] : `${menu.ids.length} notes`}</div>
-      {options.map(([direction, arrow, label]) => {
+      {onLink && options.map(([direction, arrow, label]) => {
         const done = menu.ids.every(id => {
           const to = data.links.some(e => e.from === selected && e.to === id);
           const from = data.links.some(e => e.from === id && e.to === selected);

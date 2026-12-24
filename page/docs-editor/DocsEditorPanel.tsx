@@ -53,9 +53,11 @@ import { BrowserDocsDraftStore, type BrowserDocsDraft } from "./lib/browser-draf
 import { createFilteredFsSource } from "./lib/filtered-fs-source.js";
 import { SOURCE_FILE_EXTENSIONS, displayName, docsItemIcon, docsKind, docsRelativePath, docsSidebarItemStyle, docsSidebarRowStyle, renamedEntryName, sourceFileLanguage } from "./lib/docs-nav.js";
 import { afterEdit, afterSave, loadedGuard, textToSave, type EditOrigin, type SaveGuard } from "./lib/save-guard.js";
-import { dataChangeAction, externalChangeAction, isOutsideChange } from "./lib/external-change.js";
+import { resolveImageSrc } from "./lib/image-src.js";
+import { concernsFile, dataChangeAction, externalChangeAction, isOutsideChange } from "./lib/external-change.js";
 import { checkEntryName, collisionKey, nameProblemMessage, pathTooLong } from "./lib/file-name.js";
 import { FileChangedError, FileUnavailableError, createGuardedWriter } from "./lib/guarded-write.js";
+import { READ_ONLY_NOTICE, ReadOnlyError, isForeign, isReadOnly, isReadOnlyRefusal, useForeign, useReadOnly } from "./lib/read-only.js";
 import { openFileStateKey, openPathOfKey, renameChangesKind, renamedKey } from "./lib/rename-follow.js";
 import type { DocsSync } from "./lib/use-docs-sync.js";
 import type { OpenPanelFlush } from "./lib/open-panel-flush.js";
@@ -133,8 +135,9 @@ import { getPreparedDocsUiEngine } from "./engine.js";
 import NewDocumentDialog, { type DocumentKind } from "./components/NewDocumentDialog.js";
 import DocsMediaLibrary from "./components/DocsMediaLibrary.js";
 import DocFindPopup from "./components/DocFindPopup.js";
-import DocsSyncControl, { repairText, statusText, syncDot } from "./components/DocsSyncControl.js";
-import { DocsFolderStopped, DocsFolderTaken, DocsMassDelete, DocsRootUnavailable, DocsSyncBadge } from "./components/DocsSyncScreens.js";
+import ReadOnlyLine from "./components/ReadOnlyLine.js";
+import DocsSyncControl, { headerText, repairText, statusText, syncDot } from "./components/DocsSyncControl.js";
+import { DocsAsideLine, DocsFolderStopped, DocsFolderTaken, DocsMassDelete, DocsRootUnavailable, DocsSyncBadge } from "./components/DocsSyncScreens.js";
 import { useDocsSync } from "./lib/use-docs-sync.js";
 import { HISTORY_UNREADABLE, fileBadge, statusView } from "./lib/docs-sync.js";
 import { SYNC_STRINGS } from "./lib/sync-status-strings.js";
@@ -252,14 +255,9 @@ function saveFailureReason(error: unknown): string {
   return text.length > 160 ? `${text.slice(0, 157)}...` : text || "the save failed";
 }
 
-function resolveImageSrc(src: string, folderPath: string): string {
-  if (src.startsWith("http://") || src.startsWith("https://") || src.startsWith("data:")) {
-    return src;
-  }
-  // Decode URL-encoded paths from markdown roundtrip (spaces → %20, / → %2F)
-  const decoded = decodeURIComponent(src);
-  const absPath = decoded.startsWith("/") ? decoded : `${folderPath}/${decoded}`;
-  return convertFileSrc(absPath);
+/** The operation notice for a paste, drop or upload that did not happen. */
+function failureNotice(what: string, error: unknown): string {
+  return isReadOnlyRefusal(error) ? READ_ONLY_NOTICE : `${what}: ${saveFailureReason(error)}`;
 }
 
 function unresolveImageSrc(src: string, folderPath: string): string {
@@ -349,6 +347,8 @@ interface UploadPhantom {
 const PHANTOM_ID_PREFIX = "__rp_upload__:";
 /** How long a browser recovery-copy write may stay pending before its notice shows. */
 const DRAFT_SAVING_NOTICE_DELAY_MS = 500;
+/** As long as Core UI waits with its own line about a missing connection. */
+const OFFLINE_SHOWN_AFTER_MS = 5_000;
 function isPhantomNode(node: { id?: string }): boolean {
   return typeof node.id === "string" && node.id.startsWith(PHANTOM_ID_PREFIX);
 }
@@ -369,6 +369,9 @@ export default function DocsEditorPanel({
   promptTools,
 }: DocsEditorPanelProps) {
   const appletVisibility = useAppletVisibility();
+  // A Viewer reads, searches, copies and exports; every control that writes is left out below.
+  const readOnly = useReadOnly();
+  const foreign = useForeign();
   const preparedEngine = getPreparedDocsUiEngine(ctx);
   const PreparedHtmlEditorPanel = preparedEngine?.renderers.HtmlEditorPanel ?? HtmlEditorPanel;
   const PreparedPdfDocPanel = preparedEngine?.renderers.PdfDocPanel ?? PdfDocPanel;
@@ -774,6 +777,8 @@ export default function DocsEditorPanel({
   const showSourceRef = useRef(false);
   useEffect(() => { showSourceRef.current = showSource; }, [showSource]);
   const [toolbarContainer, setToolbarContainer] = useState<HTMLDivElement | null>(null);
+  // The editor draws its formatting buttons into the element it is given. A Viewer's never joins the page.
+  const [unusedToolbar] = useState(() => document.createElement("div"));
   // useResize is uncontrolled past mount — seed it with the persisted
   // width and write back via onResizeEnd. After hydrate the atom may
   // diverge from useResize's internal size; sync once via the ref-tracked
@@ -1058,8 +1063,12 @@ export default function DocsEditorPanel({
 
     getCurrentWebview()
       .onDragDropEvent(async (event) => {
-        if (cancelled) return;
-        if (event.payload.type === "over") {
+        // The drop is still taken (the page must not open the file), and nothing is made of it.
+        if (cancelled || isReadOnly()) return;
+        if (event.payload.type === "error") {
+          setIsDragOver(false);
+          setOperationNotice(failureNotice("Could not add the dropped files", event.payload.error));
+        } else if (event.payload.type === "over") {
           setIsDragOver(true);
         } else if (event.payload.type === "drop") {
           setIsDragOver(false);
@@ -1105,7 +1114,9 @@ export default function DocsEditorPanel({
               }
             } catch (e) {
               console.error("Image insert failed:", e);
-              if (!cancelled) setImageNotice("Images could not be inserted. Check the document before trying again.");
+              if (cancelled) return;
+              if (isReadOnlyRefusal(e)) setOperationNotice(READ_ONLY_NOTICE);
+              else setImageNotice("Images could not be inserted. Check the document before trying again.");
             }
           }
 
@@ -1117,7 +1128,10 @@ export default function DocsEditorPanel({
             if (sourceDir !== dest) {
               copyFiles(otherPaths, dest, folderPathRef.current)
                 .then(() => reloadFolderRef.current(dest))
-                .catch((e) => console.error("Drop copy failed:", e));
+                .catch((e) => {
+                  console.error("Drop copy failed:", e);
+                  setOperationNotice(failureNotice("Could not add the dropped files", e));
+                });
             }
           }
         } else if (event.payload.type === "leave") {
@@ -1227,7 +1241,8 @@ export default function DocsEditorPanel({
       } catch (e) {
         console.error("[docs] stock image insert failed", e);
         if (stockTargetRef.current === target) {
-          setImageNotice("Image could not be inserted. Check the document before trying again.");
+          if (isReadOnlyRefusal(e)) setOperationNotice(READ_ONLY_NOTICE);
+          else setImageNotice("Image could not be inserted. Check the document before trying again.");
           closeStockPicker();
         }
       } finally {
@@ -1320,10 +1335,21 @@ export default function DocsEditorPanel({
   );
   /** The text of an open document was read from disk: it is the base of its next save. */
   const noteDiskText = useCallback((path: string, text: string) => {
-    if (!browserMode) guardedWriter.noteRead(path, text);
-  }, [browserMode, guardedWriter]);
+    guardedWriter.noteRead(path, text);
+  }, [guardedWriter]);
+  /** What the open panel last read or wrote: the note's text, or the base of the HTML or DBML
+   *  panel. Undefined for a panel that keeps no text (PDF, Word, canvas, sheet, ...). */
+  const textBaseOf = useCallback(async (path: string): Promise<string | undefined> => {
+    if (opensInMarkdownEditor(path)) return guardRef.current.saved;
+    await guardedWriter.settled(path);
+    return guardedWriter.base(path);
+  }, [guardedWriter]);
   const presentSaveRefusal = useCallback((path: string, error: unknown) => {
-    if (error instanceof FileUnavailableError) {
+    if (isReadOnlyRefusal(error)) {
+      // The edits made before the role was lowered stay on screen to be copied.
+      if (openFileRef.current === path) protectUnsavedFile(path, READ_ONLY_NOTICE);
+      else setOperationNotice(READ_ONLY_NOTICE);
+    } else if (error instanceof FileUnavailableError) {
       if (openFileRef.current === path) handleUnavailableFile(path);
       else setOperationNotice(`Your last edits to ${pathBasename(path)} were not saved: it was moved or deleted.`);
     } else if (error instanceof FileChangedError) {
@@ -1586,7 +1612,8 @@ export default function DocsEditorPanel({
     [folderSync],
   );
   const buildStatusMenuItems = useCallback((): ContextMenuItem[] => {
-    if (!folderSync || !folderSyncView) return [];
+    // Somebody else's folder: its owner decides how it is synced.
+    if (foreign || !folderSync || !folderSyncView) return [];
     const view = folderSyncView;
     const items: ContextMenuItem[] = [];
     if (!folderSync.busy) {
@@ -1619,9 +1646,23 @@ export default function DocsEditorPanel({
       });
     }
     return items;
-  }, [folderSync, folderSyncView]);
+  }, [foreign, folderSync, folderSyncView]);
+  // Core closes somebody else's Docs until the server has answered, at every start and after a short
+  // break: only a longer time without a connection is worth a word.
+  const offline = folderSyncView?.kind === "offline";
+  const [offlineLasts, setOfflineLasts] = useState(false);
+  useEffect(() => {
+    if (!offline) return;
+    const timer = setTimeout(() => setOfflineLasts(true), OFFLINE_SHOWN_AFTER_MS);
+    return () => {
+      clearTimeout(timer);
+      setOfflineLasts(false);
+    };
+  }, [offline]);
   const sidebarSyncStatus = useMemo<DocsSidebarSyncStatus | null>(() => {
     if (!folderSync || !folderSyncView) return null;
+    // Core UI says above the page what it means.
+    if (folderSyncView.kind === "offline") return offlineLasts ? { text: headerText("offline"), tone: "muted" } : null;
     // Sync stays quiet in the sidebar: the status line appears only when the folder needs a look
     // (paused, turned off elsewhere). The sync switch lives in the Resource's settings.
     if (syncDot(folderSyncView.kind) !== "attention") return null;
@@ -1629,20 +1670,41 @@ export default function DocsEditorPanel({
     return {
       text: statusText(folderSyncView.kind),
       tone: "attention",
-      menu: !folderSync.busy || canRepairHere,
+      menu: !foreign && (!folderSync.busy || canRepairHere),
     };
-  }, [folderSync, folderSyncView]);
+  }, [foreign, folderSync, folderSyncView, offlineLasts]);
+
+  // Somebody else's Docs: what changed only on this computer lies in a folder beside it.
+  const aside = folderSync?.status.aside;
+  const asidePath = aside?.path;
+  const openAside = useCallback(() => {
+    if (asidePath) revealItemInDir(asidePath).catch(() => setOperationNotice(SYNC_STRINGS.aside.failed));
+  }, [asidePath]);
+  useEffect(() => {
+    if (!asidePath) return;
+    // Core tells nothing when the person takes files out of that folder, so it is asked on the way back.
+    const again = () => { void folderSyncRef.current?.refresh(); };
+    window.addEventListener("focus", again);
+    return () => window.removeEventListener("focus", again);
+  }, [asidePath]);
+
+  // Bumped when somebody else may have changed the open file.
+  const [diskRevision, setDiskRevision] = useState(0);
 
   const sync = useResourceSync(resourceId, {
     onContentChange: (change) => {
       const fp = openFileRef.current;
       console.log(`[content-change] docs onContentChange fp=${fp} editorRef=${!!editorRef.current}`);
-      if (fp) {
+      if (fp && concernsFile(change?.paths, fp, folderPath)) {
+        // Somebody else's change (it names paths) or a missed one: PDF and Word look at their bytes.
+        if (change?.paths || change?.reason === "reconnected") setDiskRevision((revision) => revision + 1);
         const action = externalChangeAction({
           browserMode,
           busy: isDirtyRef.current || !!autoSaveTimerRef.current || pendingFileOperationsRef.current > 0,
         });
         if (action === "protect") {
+          // These write through: their own write methods refuse to overwrite another's change.
+          if (isPdfPath(fp) || isDocxPath(fp)) return;
           protectUnsavedFile(fp, change?.reason === "reconnected"
             ? "The connection to RightPlace was interrupted. Your edits are still here. Check the last save before continuing."
             : "This document changed elsewhere. Your edits are still here.");
@@ -1654,8 +1716,9 @@ export default function DocsEditorPanel({
           if (pendingFileOperationsRef.current > 0) return;
           const isCurrentFile = openFileRef.capture();
           readFileContent(fp, folderPath, CALLER_PRESENTS_ERROR)
-            .then((diskText) => {
-              if (!isCurrentFile() || !isOutsideChange(diskText, guardRef.current.saved)) return;
+            .then(async (diskText) => {
+              const base = await textBaseOf(fp);
+              if (!isCurrentFile() || base === undefined || !isOutsideChange(diskText, base)) return;
               protectUnsavedFile(fp, "This document changed elsewhere. Your edits are still here.");
             })
             .catch((error: unknown) => {
@@ -1676,11 +1739,12 @@ export default function DocsEditorPanel({
     if (!fp || pendingFileOperationsRef.current > 0) return;
     const isCurrentFile = openFileRef.capture();
     readFileContent(fp, folderPath, CALLER_PRESENTS_ERROR)
-      .then((diskText) => {
-        if (!isCurrentFile() || pendingFileOperationsRef.current > 0) return;
+      .then(async (diskText) => {
+        const saved = await textBaseOf(fp);
+        if (saved === undefined || !isCurrentFile() || pendingFileOperationsRef.current > 0) return;
         const action = dataChangeAction({
           diskText,
-          saved: guardRef.current.saved,
+          saved,
           busy: isDirtyRef.current || !!autoSaveTimerRef.current,
         });
         if (action === "protect") protectUnsavedFile(fp, "This document changed elsewhere. Your edits are still here.");
@@ -1845,8 +1909,10 @@ export default function DocsEditorPanel({
   }, [noteDiskText, readFileContent]);
   const writeOpenPanelText = useCallback(
     (path: string, base: string, content: string) =>
-      browserMode ? writeFileContent(path, base, content) : saveOpenTextRef.current(path, content),
-    [browserMode, writeFileContent],
+      browserMode
+        ? writeFileContent(path, base, content).then(() => noteDiskText(path, content))
+        : saveOpenTextRef.current(path, content),
+    [browserMode, noteDiskText, writeFileContent],
   );
   const followOpenFileRename = useCallback((from: string, to: string) => {
     if (openFileRef.current !== from || from === to) return;
@@ -1994,6 +2060,11 @@ export default function DocsEditorPanel({
   // A link to a note that does not exist yet asks before creating it (click) or creates it right
   // after the suggestion inserted the link ("Create note").
   const [createLinkTarget, setCreateLinkTarget] = useState<string | null>(null);
+  /** Asks before creating the note a link names; to a Viewer it only says that there is none. */
+  const offerToCreateNote = useCallback((target: string) => {
+    if (isReadOnly()) setOperationNotice(`"${target}" doesn't exist yet.`);
+    else setCreateLinkTarget(target);
+  }, []);
   const createLinkedNote = useCallback(
     async (target: string): Promise<string | null> => {
       const name = target.trim().normalize("NFC");
@@ -2050,7 +2121,7 @@ export default function DocsEditorPanel({
   const dataTypes = ctx.sdk?.dataTypes;
   useEffect(() => {
     const el = docsRootRef.current;
-    if (!el || !dataTypes) return;
+    if (readOnly || !el || !dataTypes) return;
     try {
       return dataTypes.dropTarget(el, {
         types: ["*"],
@@ -2060,7 +2131,7 @@ export default function DocsEditorPanel({
     } catch {
       return; // "Receive items" is not allowed for Docs: the page takes no drops.
     }
-  }, [dataTypes]);
+  }, [readOnly, dataTypes]);
 
   // The Links panel (a widget panel) learns which Markdown note is open, and asks the page to open
   // a note at a line or to create a missing one (same bridged-atom wiring as the PDF pages widget).
@@ -2074,7 +2145,7 @@ export default function DocsEditorPanel({
   useBridgedAtomEffect<DocsGoto | null>(DOCS_GOTO_KEY, (msg) => {
     if (!msg) return;
     if (msg.create) {
-      setCreateLinkTarget(msg.create);
+      offerToCreateNote(msg.create);
       return;
     }
     if (msg.rel) window.dispatchEvent(new CustomEvent("rp:docs-open-mention", { detail: { file: msg.rel, line: msg.line } }));
@@ -2130,7 +2201,7 @@ export default function DocsEditorPanel({
         }
       } else if (!noteList.current().length || noteList.resolve(target).kind === "none") {
         // Nothing has that name: ask before creating the note.
-        setCreateLinkTarget(target);
+        offerToCreateNote(target);
       } else {
         // Fallback: resolve the path relative to the currently open file's directory
         const fileName = target.endsWith(".md") ? target : `${target}.md`;
@@ -2167,7 +2238,7 @@ export default function DocsEditorPanel({
         });
       }
     },
-    [data, folderPath, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, leaveOpenDocument, noteList, openFileByPath],
+    [data, folderPath, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, leaveOpenDocument, noteList, openFileByPath, offerToCreateNote],
   );
 
 
@@ -2280,6 +2351,7 @@ export default function DocsEditorPanel({
     });
     if (!paths.length) return;
 
+    let refused = false;
     treeMoveInFlight.current = true;
     setTreeMovePending(true);
     setOperationNotice(null);
@@ -2303,7 +2375,10 @@ export default function DocsEditorPanel({
               || !(isDirtyRef.current || saveProblemRef.current || autoSaveTimerRef.current || isLoadingFileRef.current
                 || pendingLoadRef.current || pendingFileOperationsRef.current > 1);
           },
-          rename: (from, to) => renameEntry(from, to, folderPath),
+          rename: (from, to) => renameEntry(from, to, folderPath).catch((error: unknown) => {
+            refused ||= isReadOnlyRefusal(error);
+            throw error;
+          }),
         });
       });
       if (result.moved.length) {
@@ -2335,7 +2410,9 @@ export default function DocsEditorPanel({
           void adapter.notifyResourceContentChanged({ resourceId }).catch(console.error);
         }
       }
-      if (result.failed || result.skipped) {
+      if (refused) {
+        setOperationNotice(READ_ONLY_NOTICE);
+      } else if (result.failed || result.skipped) {
         const details = [
           result.moved.length ? `${result.moved.length} moved.` : "",
           result.skipped ? `${result.skipped} left in place.` : "",
@@ -2796,17 +2873,28 @@ export default function DocsEditorPanel({
     }
   }, [reportSubviewDirty, folderPath, resourceId, sync, runTrackedFileOperation, browserMode, draftStore, clearSavedDraft, settleSave, updateNoteWarning]);
 
+  // The editor does not catch a failed image save, so it is said here; "" inserts nothing.
+  const saveEditorImage = useCallback(async (file: File, ext: string): Promise<string> => {
+    try {
+      return await saveImageToMedia(file, ext);
+    } catch (error) {
+      console.error("[docs] image save failed:", error);
+      setOperationNotice(failureNotice("Could not add the image", error));
+      return "";
+    }
+  }, [saveImageToMedia]);
+
   // Image paste handler
   const handleImagePaste = useCallback(async (file: File): Promise<string> => {
     const ext = file.type.split("/")[1]?.replace("jpeg", "jpg") || "png";
-    return saveImageToMedia(file, ext);
-  }, [saveImageToMedia]);
+    return saveEditorImage(file, ext);
+  }, [saveEditorImage]);
 
   // Image drop handler (HTML5 DnD, not Tauri native)
   const handleImageDrop = useCallback(async (file: File): Promise<string> => {
     const ext = file.name.split(".").pop()?.toLowerCase() || "png";
-    return saveImageToMedia(file, ext);
-  }, [saveImageToMedia]);
+    return saveEditorImage(file, ext);
+  }, [saveEditorImage]);
 
   const copyImagesToMedia = useCallback((sourcePaths: string[]) => {
     const mediaDir = pathJoin(folderPath, MEDIA_DIR);
@@ -2823,9 +2911,15 @@ export default function DocsEditorPanel({
       filters: [{ name: "Images", extensions: ["png", "jpg", "jpeg", "gif", "webp", "svg"] }],
     });
     if (!selected) return null;
-    const [copiedPath] = await copyImagesToMedia([String(selected)]);
-    if (!copiedPath) throw new Error("The selected image could not be copied.");
-    return convertFileSrc(copiedPath);
+    try {
+      const [copiedPath] = await copyImagesToMedia([String(selected)]);
+      if (!copiedPath) throw new Error("The selected image could not be copied.");
+      return convertFileSrc(copiedPath);
+    } catch (error) {
+      console.error("[docs] image insert failed:", error);
+      setOperationNotice(failureNotice("Could not add the image", error));
+      return null;
+    }
   }, [copyImagesToMedia]);
 
   type MediaTarget =
@@ -2874,6 +2968,39 @@ export default function DocsEditorPanel({
     setMediaLibraryMode(null);
   }, []);
   useEffect(() => () => { mediaTarget.current = null; }, []);
+
+  // The role changed while the page is open (kept in a ref: only the change itself runs it).
+  const roleChangedRef = useRef<() => void>(() => {});
+  roleChangedRef.current = () => {
+    const open = openFileRef.current;
+    // A change refused a moment before the role arrived said the sentence that now stands by itself, or is over.
+    const unlessNotice = (text: string | null) => text === READ_ONLY_NOTICE ? null : text;
+    setOperationNotice(unlessNotice);
+    setCopyProblem(unlessNotice);
+    if (!readOnly) {
+      // Edits refused before are still in the editor; the next change or leaving the note saves them.
+      if (saveProblem === READ_ONLY_NOTICE) {
+        saveProblemRef.current = null;
+        setSaveProblem(null);
+      }
+      return;
+    }
+    // What was about to write is closed.
+    setNewDocumentFolder(null);
+    setInlineInput(null);
+    setConfirmDelete(null);
+    setCreateLinkTarget(null);
+    setLinkUrlDialog(null);
+    setPicker(null);
+    setCtxMenu(null);
+    closeStockPicker();
+    if (mediaTarget.current) closeMediaLibrary();
+    // Unsaved text is kept to be copied. A PDF's changes are in its file already.
+    if (open && (textEditorOpenRef.current || panelFlushRef.current) && (isDirtyRef.current || autoSaveTimerRef.current)) {
+      protectUnsavedFile(open, READ_ONLY_NOTICE);
+    }
+  };
+  useEffect(() => { roleChangedRef.current(); }, [readOnly]);
 
   const listMediaAssets = useCallback((signal: AbortSignal) => listDocsMediaAssets(adapter, folderPath, signal), [adapter, folderPath]);
   const importMediaAssets = useCallback(async () => {
@@ -2947,7 +3074,7 @@ export default function DocsEditorPanel({
         });
       } catch (error) {
         const reason = error instanceof Error ? error.message : String(error);
-        setOperationNotice(`Could not move "${node.name}" to the Trash. ${reason}`);
+        setOperationNotice(isReadOnlyRefusal(error) ? reason : `Could not move "${node.name}" to the Trash. ${reason}`);
         refreshParent(pathDirname(node.id));
       }
     },
@@ -2970,6 +3097,7 @@ export default function DocsEditorPanel({
   // New file / New folder inside a folder: the folder's context menu and its "+" button.
   const buildFolderAddMenuItems = useCallback(
     (node: FileNode): ContextMenuItem[] => {
+      if (readOnly) return [];
       const expand = () => {
         if (!expandedFolders.includes(node.id)) {
           setExpandedFolders((prev) => [...prev, node.id]);
@@ -2995,7 +3123,7 @@ export default function DocsEditorPanel({
         },
       ];
     },
-    [expandedFolders, loadChildren],
+    [readOnly, expandedFolders, loadChildren],
   );
 
   // What an agent is handed: the same request for "Copy context" and for dragging the row.
@@ -3019,6 +3147,18 @@ export default function DocsEditorPanel({
     [contextPlace, ctx.sdk, showToast],
   );
 
+  const pasteInto = useCallback(async (destination: string) => {
+    try {
+      const paths = await readFilesFromClipboard();
+      if (paths.length === 0) return;
+      await copyFiles(paths, destination, folderPath);
+      reloadFolder(destination);
+    } catch (error) {
+      console.error("[docs] paste failed:", error);
+      setOperationNotice(failureNotice("Could not paste", error));
+    }
+  }, [copyFiles, folderPath, readFilesFromClipboard, reloadFolder]);
+
   const buildNodeMenuItems = useCallback(
     (node: FileNode): ContextMenuItem[] => {
       if (isPhantomNode(node)) return []; // in-flight upload row — no context menu
@@ -3037,9 +3177,13 @@ export default function DocsEditorPanel({
           { label: "", separator: true, onAction: () => {} },
           { label: "Copy files", icon: Copy, onAction: () => copyFilesToClipboard(roots) },
           { label: "Copy paths", icon: Clipboard, onAction: () => navigator.clipboard.writeText(paths.join("\n")) },
-          { label: "", separator: true, onAction: () => {} },
-          { label: `Move ${selection.length} items to Trash`, icon: Trash2, danger: true, onAction: () => setConfirmDelete(selection) },
         ];
+        if (!readOnly) {
+          items.push(
+            { label: "", separator: true, onAction: () => {} },
+            { label: `Move ${selection.length} items to Trash`, icon: Trash2, danger: true, onAction: () => setConfirmDelete(selection) },
+          );
+        }
         if (onOpenInNewTab && selection.every(({ type }) => type === "file")) {
           items.splice(2, 0, {
             label: "Open in new tabs",
@@ -3089,16 +3233,16 @@ export default function DocsEditorPanel({
       }
 
       if (node.type === "folder") {
+        const add = buildFolderAddMenuItems(node);
+        if (add.length > 0) items.push(...add, { label: "", separator: true, onAction: () => {} });
         items.push(
-          ...buildFolderAddMenuItems(node),
-          { label: "", separator: true, onAction: () => {} },
           {
             label: "Refresh",
             icon: RefreshCw,
             onAction: () => reloadFolder(node.id),
           },
         );
-      } else {
+      } else if (!readOnly) {
         const parentPath = pathDirname(node.id);
         items.push(
           {
@@ -3145,17 +3289,13 @@ export default function DocsEditorPanel({
         },
       );
 
+      if (readOnly) return items;
+
       if (node.type === "folder") {
         items.push({
           label: "Paste",
           icon: ClipboardPaste,
-          onAction: async () => {
-            const paths = await readFilesFromClipboard();
-            if (paths.length > 0) {
-              await copyFiles(paths, node.id, folderPath);
-              reloadFolder(node.id);
-            }
-          },
+          onAction: () => pasteInto(node.id),
         });
       }
 
@@ -3186,8 +3326,8 @@ export default function DocsEditorPanel({
       return items;
     },
     [data, selectedFile, folderPath, expandedFolders, loadChildren, reloadFolder, onOpenInNewTab,
-      navWidth, navCollapsed, copyRpidMenuItem, copyFilesToClipboard, copyFiles, readFilesFromClipboard,
-      favorites, changeFavorites, setFavoritesCollapsed, buildFolderAddMenuItems],
+      navWidth, navCollapsed, copyRpidMenuItem, copyFilesToClipboard, pasteInto,
+      favorites, changeFavorites, setFavoritesCollapsed, buildFolderAddMenuItems, readOnly],
   );
 
   // Context menu handler
@@ -3215,6 +3355,9 @@ export default function DocsEditorPanel({
     (): ContextMenuItem[] => {
       const parentPath = folderPath;
       const syncItems = buildStatusMenuItems();
+      const refresh: ContextMenuItem = { label: "Refresh", icon: RefreshCw, onAction: () => reloadFolder(parentPath) };
+      const reveal: ContextMenuItem = { label: "Reveal in Finder", icon: ExternalLink, onAction: () => revealItemInDir(parentPath) };
+      if (readOnly) return [refresh, { label: "", separator: true, onAction: () => {} }, reveal];
       return [
         {
           label: "New file",
@@ -3227,29 +3370,15 @@ export default function DocsEditorPanel({
           onAction: () => setInlineInput({ parentPath, type: "folder" }),
         },
         { label: "", separator: true, onAction: () => {} },
-        {
-          label: "Refresh",
-          icon: RefreshCw,
-          onAction: () => reloadFolder(parentPath),
-        },
+        refresh,
         { label: "", separator: true, onAction: () => {} },
         {
           label: "Paste",
           icon: ClipboardPaste,
-          onAction: async () => {
-            const paths = await readFilesFromClipboard();
-            if (paths.length > 0) {
-              await copyFiles(paths, parentPath, folderPath);
-              reloadFolder(parentPath);
-            }
-          },
+          onAction: () => pasteInto(parentPath),
         },
         { label: "", separator: true, onAction: () => {} },
-        {
-          label: "Reveal in Finder",
-          icon: ExternalLink,
-          onAction: () => revealItemInDir(parentPath),
-        },
+        reveal,
         // Sync stays quiet in the sidebar (no status line while healthy), so its controls,
         // including "Repair sync from this device", stay reachable here.
         ...(syncItems.length > 0
@@ -3260,7 +3389,7 @@ export default function DocsEditorPanel({
           : []),
       ];
     },
-    [folderPath, reloadFolder, copyFiles, readFilesFromClipboard, buildStatusMenuItems],
+    [readOnly, folderPath, reloadFolder, pasteInto, buildStatusMenuItems],
   );
 
   // Empty-space context menu handler
@@ -3274,7 +3403,8 @@ export default function DocsEditorPanel({
   );
 
   const openExternalLink = useCallback((rawUrl: string) => {
-    const url = normalizeLinkUrl(rawUrl) ?? rawUrl.trim();
+    // What is not a web or mail address (javascript:, data:, ...) is not opened.
+    const url = normalizeLinkUrl(rawUrl);
     if (!url) return;
     const openExternally = () => {
       const opener = ctx.sdk?.openExternal;
@@ -3420,12 +3550,17 @@ export default function DocsEditorPanel({
       e.preventDefault();
 
       if (hasSelection) {
+        if (!view.state.readOnly) {
+          items.push({ label: "Cut", shortcut: "\u2318X", onAction: () => { view.focus(); document.execCommand("cut"); } });
+        }
         items.push(
-          { label: "Cut", shortcut: "\u2318X", onAction: () => { view.focus(); document.execCommand("cut"); } },
           { label: "Copy", shortcut: "\u2318C", onAction: () => { view.focus(); document.execCommand("copy"); } },
         );
       }
-      if (!view.state.readOnly) {
+      if (view.state.readOnly) {
+        // A note that takes no typing takes no Cmd+A either, and a selection by hand reaches only what is drawn.
+        items.push({ label: "Copy all", onAction: () => navigator.clipboard.writeText(readNoteText()) });
+      } else {
         // The editor holds Markdown text, so a paste is always the clipboard's text.
         items.push({
           label: "Paste",
@@ -3449,7 +3584,7 @@ export default function DocsEditorPanel({
       items.push(...paneItems());
       setCtxMenu({ x: e.clientX, y: e.clientY, items });
     },
-    [browserMode, ctx.sdk?.clipboard, adapter, folderPath, projectId, openRel, ctxPaneId, ctxTabId, openFileRef, splitPane, closeTab, closePane],
+    [browserMode, ctx.sdk?.clipboard, adapter, folderPath, projectId, openRel, ctxPaneId, ctxTabId, openFileRef, splitPane, closeTab, closePane, readNoteText],
   );
 
   // ── Upload (files and folders) ──────────────────────────────────
@@ -3491,6 +3626,7 @@ export default function DocsEditorPanel({
       });
     } catch (e) {
       console.error("[docs] upload dialog failed:", e);
+      setOperationNotice(failureNotice("Could not upload", e));
       return;
     }
     if (!selected) return;
@@ -3508,6 +3644,7 @@ export default function DocsEditorPanel({
         if (out?.[0]) created.push(out[0]);
       } catch (e) {
         console.error("[docs] upload copy failed:", p, e);
+        setOperationNotice(failureNotice(`Could not upload ${pathBasename(p)}`, e));
         if (!firstError) firstError = e instanceof Error ? e.message : String(e);
       }
       copied += 1;
@@ -3881,6 +4018,7 @@ export default function DocsEditorPanel({
     },
 
     "docs.insertAtSelection": async ({ text }: { text: string }) => {
+      if (isReadOnly()) throw new ReadOnlyError();
       editorRef.current?.replaceSelection(text);
       const cursor = editorRef.current?.getCursor() ?? 0;
       if (resourceId) {
@@ -4006,7 +4144,7 @@ export default function DocsEditorPanel({
               {displayName(node.name, node.type)}
             </span>
           )}
-          {node.type === "folder" && !(inlineInput?.type === "rename" && inlineInput.originalPath === node.id) && (
+          {node.type === "folder" && !readOnly && !(inlineInput?.type === "rename" && inlineInput.originalPath === node.id) && (
             <button
               type="button"
               className="comp-docs-nav__add ml-auto"
@@ -4030,7 +4168,7 @@ export default function DocsEditorPanel({
         </span>
       );
     },
-    [folderPath, resourceId, inlineInput, handleRename, handleInlineCancel, folderSync, folderSyncView, addToFolder],
+    [readOnly, folderPath, resourceId, inlineInput, handleRename, handleInlineCancel, folderSync, folderSyncView, addToFolder],
   );
 
   // Build creating / renamingId props for FileNavigator
@@ -4053,12 +4191,14 @@ export default function DocsEditorPanel({
     search: { query: navSearch.query, results: navSearch.results },
     sync: folderSync && folderSyncView ? { on: folderSyncView.on, files: folderSync.files } : null,
     status: sidebarSyncStatus,
+    asideFiles: aside?.files,
     operationNotice,
     copyProblem,
     inlineInput,
     contextPlace,
-  }), [folderPath, contextPlace, favorites, favoritesCollapsed, displayData, uploads, selectedFile, expandedFolders, loadingIds,
-    navSearch.query, navSearch.results, folderSync, folderSyncView, sidebarSyncStatus, operationNotice, copyProblem, inlineInput]);
+    readOnly,
+  }), [readOnly, folderPath, contextPlace, favorites, favoritesCollapsed, displayData, uploads, selectedFile, expandedFolders, loadingIds,
+    navSearch.query, navSearch.results, folderSync, folderSyncView, sidebarSyncStatus, aside, operationNotice, copyProblem, inlineInput]);
 
   const sidebarHandlers: DocsSidebarHandlers = {
     handleFileSelect: (ids, node, modified) => { void handleFileSelect(ids, node, modified); },
@@ -4077,6 +4217,7 @@ export default function DocsEditorPanel({
     buildAddMenuItems: buildFolderAddMenuItems,
     buildEmptyMenuItems,
     buildStatusMenuItems,
+    openAside,
     setFavoritesCollapsed: (collapsed) => setFavoritesCollapsed(collapsed),
     handleTreeDrop: (targetId, ids) => { void handleTreeDrop(targetId, ids); },
     handleRename: (id, name) => { void handleRename(id, name); },
@@ -4086,6 +4227,41 @@ export default function DocsEditorPanel({
   };
 
   const { hostSidebar } = useHostSidebar({ ctx, modelInput: sidebarModelInput, handlers: sidebarHandlers });
+
+  // The buttons that only change how a note is shown: they end the editing toolbar, and are all of a Viewer's.
+  const noteViewButtons = (
+    <>
+      <button
+        onClick={openMdFind}
+        className="comp-docs-search-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
+        title="Search in document (⌘F)"
+      >
+        <Search size={14} />
+      </button>
+      <button
+        onClick={() => setShowGraph(!showGraph)}
+        aria-pressed={showGraph}
+        className="comp-docs-graph-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
+        title="Graph"
+        aria-label="Graph"
+      >
+        <Network size={14} />
+      </button>
+      <button
+        onClick={() => {
+          setReviewSourceFile(null);
+          setShowSource(!showSource);
+        }}
+        className={`comp-docs-source-toggle flex items-center justify-center w-7 h-7 rounded hover:opacity-100 hover:bg-foreground/[0.06] ${showSource ? "opacity-100 bg-foreground/[0.08]" : "opacity-70"}`}
+        title="Show Markdown marks"
+        aria-pressed={showSource}
+      >
+        <Code2 size={14} />
+      </button>
+    </>
+  );
+  // Edits that a lowered role kept from being saved: their banner says the quiet line's sentence itself.
+  const editsRefused = saveProblem === READ_ONLY_NOTICE;
 
   return (
     <div
@@ -4108,7 +4284,12 @@ export default function DocsEditorPanel({
         </div>
       )}
       {folderSync && folderSyncView?.screen === "massDelete" && folderSync.status.massDelete && (
-        <DocsMassDelete hold={folderSync.status.massDelete} busy={folderSync.busy} onResolve={folderSync.resolveMassDelete} />
+        <DocsMassDelete
+          hold={folderSync.status.massDelete}
+          sharedWithOthers={folderSync.status.sharedWithOthers}
+          busy={folderSync.busy}
+          onResolve={folderSync.resolveMassDelete}
+        />
       )}
       {folderSync && folderSyncView?.screen === "rootUnavailable" && <DocsRootUnavailable />}
       {folderSync && folderSyncView?.screen === "folderTaken" && (
@@ -4144,9 +4325,9 @@ export default function DocsEditorPanel({
         onContextMenu={handleContextMenu}
         onEmptyContextMenu={handleEmptyContextMenu}
         onDragOutStart={handleDragOut}
-        internalDrag
-        onDrop={handleTreeDrop}
-        dropTargetRef={dropTargetRef}
+        internalDrag={!readOnly}
+        onDrop={readOnly ? undefined : handleTreeDrop}
+        dropTargetRef={readOnly ? undefined : dropTargetRef}
         creating={navigatorCreating}
         onCreate={handleCreate}
         onCreateCancel={handleInlineCancel}
@@ -4165,21 +4346,25 @@ export default function DocsEditorPanel({
         headerLeading={folderSync && <DocsSyncControl sync={folderSync} files={folderSync.files} />}
         headerActions={
           <div className="comp-docs-nav__actions flex items-center gap-0.5">
-            <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="New file" title="New file"
-              onClick={() => setNewDocumentFolder(folderPath)}>
-              <FilePlus size={16} />
-            </button>
-            <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="New folder" title="New folder"
-              onClick={() => {
-                navSearch.clear();
-                setInlineInput({ parentPath: folderPath, type: "folder" });
-              }}>
-              <FolderPlus size={16} />
-            </button>
-            <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="Upload" title="Upload"
-              onClick={() => void handleUpload()}>
-              <Upload size={16} />
-            </button>
+            {!readOnly && (
+              <>
+                <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="New file" title="New file"
+                  onClick={() => setNewDocumentFolder(folderPath)}>
+                  <FilePlus size={16} />
+                </button>
+                <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="New folder" title="New folder"
+                  onClick={() => {
+                    navSearch.clear();
+                    setInlineInput({ parentPath: folderPath, type: "folder" });
+                  }}>
+                  <FolderPlus size={16} />
+                </button>
+                <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="Upload" title="Upload"
+                  onClick={() => void handleUpload()}>
+                  <Upload size={16} />
+                </button>
+              </>
+            )}
             <button type="button" className={"comp-docs-nav__action " + sidebarNavigation.action} aria-label="Media library" title="Media library"
               onClick={openMediaLibrary}>
               <Images size={16} />
@@ -4191,6 +4376,7 @@ export default function DocsEditorPanel({
           alternateBody: navSearch.alternateBody,
           beforeTree: (
             <>
+              {aside && <DocsAsideLine files={aside.files} onOpen={openAside} />}
               <button type="button" className={"comp-docs-nav__section comp-docs-nav__section--toggle nav-section-title w-full hover:bg-foreground/5 " + sidebarNavigation.row}
                 style={docsSidebarRowStyle}
                 aria-expanded={!favoritesCollapsed} onClick={() => setFavoritesCollapsed(!favoritesCollapsed)}>
@@ -4269,9 +4455,16 @@ export default function DocsEditorPanel({
       <div className="comp-docs-editor__workspace relative flex min-w-0 flex-1 flex-col overflow-hidden" inert={treeMovePending}>
         {hasTextEditor && (
           <div
-            ref={setToolbarContainer}
+            key={readOnly ? "read" : "write"}
+            ref={readOnly ? undefined : setToolbarContainer}
             className={`comp-docs-editor__toolbar shrink-0 empty:hidden ${isFileLoaded ? "" : "invisible"}`}
-          />
+          >
+            {readOnly && (
+              <div className="comp-docs-editor__read-toolbar flex items-center justify-end px-1" style={{ height: "var(--toolbar-height)" }}>
+                {noteViewButtons}
+              </div>
+            )}
+          </div>
         )}
         {/* Floats over the editor so showing it never moves the text. */}
         {browserMode && draftSaving && !draftStorageUnavailable && (
@@ -4284,6 +4477,7 @@ export default function DocsEditorPanel({
         )}
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
           <div className="comp-docs-editor__content relative flex min-w-0 flex-1 flex-col overflow-hidden" style={editorBackgroundStyle}>
+            {!editsRefused && <ReadOnlyLine />}
             {operationNotice && (
               <div role="status" className="comp-docs-operation-notice flex items-center gap-2 border-b border-header-border px-2 py-1">
                 <span className="flex-1">{operationNotice}</span>
@@ -4319,7 +4513,7 @@ export default function DocsEditorPanel({
               </div>
             ))}
             {(saveProblem || copyProblem || (recoveryPath !== null && recoveryPath === openFileRef.current)) && (
-              <div className="comp-docs-save-problem flex items-center gap-3 border-b border-border px-3 py-2" role="alert">
+              <div className="comp-docs-save-problem flex items-center gap-3 border-b border-border px-3 py-2" role={(copyProblem ?? saveProblem) === READ_ONLY_NOTICE ? "status" : "alert"}>
                 <span className="comp-docs-save-problem__message flex-1">{copyProblem ?? saveProblem ?? "A previous save needs to be checked."}</span>
                 {browserMode && (saveProblem || (recoveryPath !== null && recoveryPath === openFileRef.current)) && (
                   <Button size="sm" variant="outline" onClick={() => {
@@ -4382,6 +4576,7 @@ export default function DocsEditorPanel({
                 findNonce={panelFindNonce}
                 path={openFileRef.current as string}
                 basePath={folderPath}
+                diskRevision={diskRevision}
                 onDirtyChange={reportSubviewDirty}
                 onFolderChanged={() => reloadFolder(folderPath)}
                 onSaved={() => {
@@ -4399,9 +4594,11 @@ export default function DocsEditorPanel({
                 findNonce={panelFindNonce}
                 path={openFileRef.current as string}
                 basePath={folderPath}
+                diskRevision={diskRevision}
                 onDirtyChange={reportSubviewDirty}
                 onFolderChanged={() => reloadFolder(folderPath)}
                 onOpenFile={(p) => { void openFileByPath(p); }}
+                onOpenLink={openExternalLink}
                 onSaved={() => {
                   if (resourceId) {
                     sync.markLocalSave();
@@ -4471,7 +4668,8 @@ export default function DocsEditorPanel({
                 onPointerLeave={showGraph ? () => setHoveredWikiLink(null) : undefined}>
               <LiveMarkdownEditor
                 ref={editorRef}
-                toolbarContainer={toolbarContainer}
+                readOnly={readOnly}
+                toolbarContainer={readOnly ? unusedToolbar : toolbarContainer}
                 scrollHeader={openPath && openIsMarkdown ? (
                   <DocsInlineTitle
                     key={openPath}
@@ -4488,13 +4686,13 @@ export default function DocsEditorPanel({
                 }
                 sourceMode={showSource}
                 onChange={(body) => handleEditorChange(frontmatterRef.current + body, "text")}
-                onImageDrop={handleImageDrop}
+                onImageDrop={readOnly ? undefined : handleImageDrop}
                 onHtmlImageDrop={() => { htmlDropHandledAtRef.current = Date.now(); }}
                 onImageReplace={openImageMediaLibrary}
-                onImagePaste={handleImagePaste}
+                onImagePaste={readOnly ? undefined : handleImagePaste}
                 onImageInsert={handleImageInsert}
                 captureImageInsertionGuard={captureImageInsertionGuard}
-                resolveImageSrc={(src) => resolveImageSrc(src, folderPath)}
+                resolveImageSrc={(src) => resolveImageSrc(src, folderPath, isForeign())}
                 unresolveImageSrc={(src) => unresolveImageSrc(src, folderPath)}
                 onStatsChange={(stats) => {
                   setWordCount(stats.wordCount);
@@ -4534,33 +4732,7 @@ export default function DocsEditorPanel({
                     >
                       <Images size={14} aria-hidden="true" />
                     </button>
-                    <button
-                      onClick={openMdFind}
-                      className="comp-docs-search-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
-                      title="Search in document (⌘F)"
-                    >
-                      <Search size={14} />
-                    </button>
-                    <button
-                      onClick={() => setShowGraph(!showGraph)}
-                      aria-pressed={showGraph}
-                      className="comp-docs-graph-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
-                      title="Graph"
-                      aria-label="Graph"
-                    >
-                      <Network size={14} />
-                    </button>
-                    <button
-                      onClick={() => {
-                        setReviewSourceFile(null);
-                        setShowSource(!showSource);
-                      }}
-                      className={`comp-docs-source-toggle flex items-center justify-center w-7 h-7 rounded hover:opacity-100 hover:bg-foreground/[0.06] ${showSource ? "opacity-100 bg-foreground/[0.08]" : "opacity-70"}`}
-                      title="Show Markdown marks"
-                      aria-pressed={showSource}
-                    >
-                      <Code2 size={14} />
-                    </button>
+                    {noteViewButtons}
                   </div>
                 }
                 className={isFileLoaded ? "min-h-0 flex-1" : "min-h-0 flex-1 invisible"}
@@ -4585,18 +4757,20 @@ export default function DocsEditorPanel({
                   editorRef.current?.search.prev();
                   readMdMatches();
                 }}
-                replaceValue={mdFind.replace}
-                onReplaceValueChange={(v) => {
-                  setMdFind((f) => ({ ...f, replace: v }));
-                }}
-                onReplaceOne={() => {
-                  editorRef.current?.search.replaceOne(mdFind.replace);
-                  readMdMatches();
-                }}
-                onReplaceAll={() => {
-                  editorRef.current?.search.replaceAll(mdFind.replace);
-                  readMdMatches();
-                }}
+                {...(readOnly ? {} : {
+                  replaceValue: mdFind.replace,
+                  onReplaceValueChange: (v: string) => {
+                    setMdFind((f) => ({ ...f, replace: v }));
+                  },
+                  onReplaceOne: () => {
+                    editorRef.current?.search.replaceOne(mdFind.replace);
+                    readMdMatches();
+                  },
+                  onReplaceAll: () => {
+                    editorRef.current?.search.replaceAll(mdFind.replace);
+                    readMdMatches();
+                  },
+                })}
                 caseSensitive={mdFind.caseSensitive}
                 onCaseSensitiveChange={(v) => {
                   setMdFind((f) => ({ ...f, caseSensitive: v }));
@@ -4639,9 +4813,11 @@ export default function DocsEditorPanel({
               data.length === 0 && !loadingIds.has(folderPath) ? (
                 <div className="comp-docs-nav-empty flex-1 flex flex-col items-center justify-center gap-3">
                   <span className="comp-docs-nav-empty__text opacity-70">No files yet</span>
-                  <Button variant="outline" onClick={() => setNewDocumentFolder(folderPath)}>
-                    <FilePlus size={14} /> New file
-                  </Button>
+                  {!readOnly && (
+                    <Button variant="outline" onClick={() => setNewDocumentFolder(folderPath)}>
+                      <FilePlus size={14} /> New file
+                    </Button>
+                  )}
                 </div>
               ) : (
                 <div className="comp-docs-nav-empty flex-1 flex items-center justify-center opacity-70">
@@ -4656,7 +4832,7 @@ export default function DocsEditorPanel({
             <DocsGraphView
               key={resourceId ?? folderPath}
               ctx={ctx} adapter={adapter} folderPath={folderPath} projectId={projectId}
-              currentNote={openRel} revision={linksRev} onLink={linkNotes}
+              currentNote={openRel} revision={linksRev} onLink={readOnly ? undefined : linkNotes}
               preview={async id => {
                 const path = pathJoin(folderPath, ...id.split("/"));
                 if (path === openFileRef.current) return textToSave(guardRef.current) ?? savedMarkdownRef.current;
@@ -4683,7 +4859,7 @@ export default function DocsEditorPanel({
                 <span>{charCount} char{charCount !== 1 ? "s" : ""}</span>
               </>
             )}
-            <span className="docs-footer__autosave text-green-400">Auto Save On</span>
+            {!readOnly && <span className="docs-footer__autosave text-green-400">Auto Save On</span>}
             <span>Markdown</span>
           </>
         }
@@ -4734,7 +4910,7 @@ export default function DocsEditorPanel({
           initialSelectedPath={mediaLibraryInitialPath}
           initialAltText={mediaLibraryInitialAlt}
           replaceImage={mediaTarget.current?.kind === "markdown" && Boolean(mediaTarget.current.replace)}
-          onImport={browserMode ? undefined : importMediaAssets}
+          onImport={browserMode || readOnly ? undefined : importMediaAssets}
           onInsert={mediaLibraryMode === "manage" ? undefined : insertMediaAsset}
           describeImage={mediaLibraryMode === "markdown"}
           onReveal={browserMode ? undefined : revealItemInDir}

@@ -23,6 +23,7 @@ import {
 } from "lucide-react";
 import { isDocsFileUnavailable } from "../lib/docs-file-unavailable.js";
 import type { OpenPanelFlush } from "../lib/open-panel-flush.js";
+import { isReadOnly, useReadOnly } from "../lib/read-only.js";
 import DbmlDiagram from "./DbmlDiagram.js";
 import { parseDbml, type DbmlSchema } from "./parseDbml.js";
 import {
@@ -79,6 +80,7 @@ export default function DbmlDocPanel({
   onSaved,
   registerFlush,
 }: Props) {
+  const readOnly = useReadOnly();
   const [source, setSource] = useState("");
   const [schema, setSchema] = useState<DbmlSchema>(EMPTY_SCHEMA);
   const [parseError, setParseError] = useState<string | null>(null);
@@ -195,7 +197,7 @@ export default function DbmlDocPanel({
 
   // Manual save — write the current buffer to disk.
   const save = useCallback(() => {
-    if (!dirtyRef.current || saving) return;
+    if (!dirtyRef.current || saving || isReadOnly()) return;
     setSaving(true);
     const pending = sourceRef.current;
     void writeFile(filePathRef.current, folderPath, pending)
@@ -403,7 +405,7 @@ export default function DbmlDocPanel({
         {/* Toggle source editor */}
         <DocToolbarButton
           onClick={toggleEditor}
-          title={showEditor ? "Hide source editor" : "Show source editor"}
+          title={`${showEditor ? "Hide" : "Show"} source${readOnly ? "" : " editor"}`}
         >
           {showEditor ? <PanelLeftClose size={14} /> : <PanelLeftOpen size={14} />}
         </DocToolbarButton>
@@ -429,20 +431,23 @@ export default function DbmlDocPanel({
           <Maximize2 size={14} />
         </DocToolbarButton>
 
-        <DocToolbarSeparator />
-
         {/* Save */}
-        <button
-          type="button"
-          className="comp-docs-dbml__btn--save flex h-7 shrink-0 items-center gap-1.5 rounded px-2 opacity-70 hover:opacity-100 hover:bg-foreground/[0.06] disabled:pointer-events-none data-[dirty=true]:opacity-100 data-[dirty=true]:bg-primary data-[dirty=true]:text-primary-foreground data-[dirty=true]:hover:bg-primary/90"
-          onClick={save}
-          disabled={!dirty || saving}
-          data-dirty={dirty}
-          title={dirty ? "Save (Cmd/Ctrl+S)" : "Saved"}
-        >
-          <Save size={14} />
-          <span>{saving ? "Saving…" : dirty ? "Save" : "Saved"}</span>
-        </button>
+        {!readOnly && (
+          <>
+            <DocToolbarSeparator />
+            <button
+              type="button"
+              className="comp-docs-dbml__btn--save flex h-7 shrink-0 items-center gap-1.5 rounded px-2 opacity-70 hover:opacity-100 hover:bg-foreground/[0.06] disabled:pointer-events-none data-[dirty=true]:opacity-100 data-[dirty=true]:bg-primary data-[dirty=true]:text-primary-foreground data-[dirty=true]:hover:bg-primary/90"
+              onClick={save}
+              disabled={!dirty || saving}
+              data-dirty={dirty}
+              title={dirty ? "Save (Cmd/Ctrl+S)" : "Saved"}
+            >
+              <Save size={14} />
+              <span>{saving ? "Saving…" : dirty ? "Save" : "Saved"}</span>
+            </button>
+          </>
+        )}
       </DocToolbar>
 
       {/* Body: source (optional) + diagram */}
@@ -465,6 +470,7 @@ export default function DbmlDocPanel({
                 <CodeEditor
                   value={source}
                   language="plaintext"
+                  readOnly={readOnly}
                   wordWrap="on"
                   lineNumbers="on"
                   minimap={false}

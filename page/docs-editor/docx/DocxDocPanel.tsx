@@ -24,6 +24,9 @@ import { base64ToBytes, sniffMagic } from "./lib/docxBytes.js";
 import DocxViewer from "./DocxViewer.js";
 import DocxConvertReport, { type ConvertReport } from "./DocxConvertReport.js";
 import DocFindPopup from "../components/DocFindPopup.js";
+import { useReadOnly } from "../lib/read-only.js";
+import { sha256BytesHex } from "../lib/guarded-write.js";
+import { CHANGED_BY_OTHER_NOTICE } from "../lib/changed-by-other.js";
 import {
   DocToolbar,
   DocToolbarButton,
@@ -51,6 +54,10 @@ interface Props {
   onOpenFile?: (path: string) => void;
   /** Bumped by DocsEditorPanel when ⌘F fires — opens the find popup. */
   findNonce?: number;
+  /** Bumped by DocsEditorPanel when somebody else may have changed the file. */
+  diskRevision?: number;
+  /** Opens a link of the document, as a Markdown note's link is opened. */
+  onOpenLink?: (url: string) => void;
 }
 
 export default function DocxDocPanel({
@@ -62,7 +69,11 @@ export default function DocxDocPanel({
   onSaved,
   onOpenFile,
   findNonce,
+  diskRevision,
+  onOpenLink,
 }: Props) {
+  // Everything this panel offers besides reading writes a file: its find only serves the replace.
+  const readOnly = useReadOnly();
   const [b64, setB64] = useState<string | null>(null);
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -71,6 +82,22 @@ export default function DocxDocPanel({
   const [report, setReport] = useState<ConvertReport | null>(null);
   const [undoDepth, setUndoDepth] = useState(0);
   const undoRef = useRef<string[]>([]);
+  // SHA-256 of the file as this panel last read or wrote it: an undo writes only over those bytes.
+  const diskShaRef = useRef<string | null>(null);
+  const busyRef = useRef(false);
+  const [notice, setNotice] = useState<string | null>(null);
+  const dropHistory = useCallback(() => {
+    undoRef.current = [];
+    setUndoDepth(0);
+  }, []);
+  const readDisk = useCallback(async () => {
+    try {
+      const raw = (await resolveDocsMethods(ctx, { silent: true })["@rightplace/docs.readFileBase64"]({ path, basePath })) as string;
+      return { b64: raw, sha: await sha256BytesHex(base64ToBytes(raw)) };
+    } catch {
+      return null;
+    }
+  }, [ctx, path, basePath]);
 
   // Find & replace popup. Docx replace is a whole-document sidecar op
   // (docxReplaceText) — there's no incremental match navigation, so the
@@ -119,6 +146,7 @@ export default function DocxDocPanel({
         return;
       }
 
+      diskShaRef.current = await sha256BytesHex(buf);
       setB64(raw);
       setBytes(buf);
     } catch {
@@ -130,11 +158,28 @@ export default function DocxDocPanel({
     void reload();
   }, [reload]);
 
+  const seenRevision = useRef(diskRevision);
+  useEffect(() => {
+    if (seenRevision.current === diskRevision) return;
+    seenRevision.current = diskRevision;
+    void (async () => {
+      const disk = await readDisk();
+      if (!disk || busyRef.current || !diskShaRef.current || disk.sha === diskShaRef.current) return;
+      dropHistory();
+      await reload();
+    })();
+  }, [diskRevision, readDisk, dropHistory, reload]);
+
   /** Snapshot current bytes, run a loud mutation, reload, notify the host. */
   const mutate = useCallback(
     async (fn: (m: ReturnType<typeof resolveDocsMethods>) => Promise<void>) => {
-      if (b64) {
-        undoRef.current.push(b64);
+      busyRef.current = true;
+      // The file as it is now: an older snapshot must not take back what somebody else saved.
+      const disk = await readDisk();
+      if (disk && diskShaRef.current && disk.sha !== diskShaRef.current) dropHistory();
+      const before = disk?.b64 ?? b64;
+      if (before) {
+        undoRef.current.push(before);
         if (undoRef.current.length > UNDO_MAX) undoRef.current.shift();
         setUndoDepth(undoRef.current.length);
       }
@@ -145,30 +190,47 @@ export default function DocxDocPanel({
         await reload();
         onSaved?.();
       } finally {
+        busyRef.current = false;
         setBusy(false);
         onDirtyChange?.(false);
       }
     },
-    [b64, ctx, reload, onDirtyChange, onSaved],
+    [b64, ctx, reload, onDirtyChange, onSaved, readDisk, dropHistory],
   );
 
   const undo = useCallback(async () => {
-    const prev = undoRef.current.pop();
-    setUndoDepth(undoRef.current.length);
-    if (!prev) return;
+    const prev = undoRef.current[undoRef.current.length - 1];
+    if (!prev || busyRef.current) return;
+    busyRef.current = true;
     setBusy(true);
     try {
-      await resolveDocsMethods(ctx)["@rightplace/docs.writeBase64"]({
-        path,
-        basePath,
-        base64: prev,
-      });
+      const expected = diskShaRef.current;
+      try {
+        await resolveDocsMethods(ctx)["@rightplace/docs.writeBase64"]({
+          path,
+          basePath,
+          base64: prev,
+          ...(expected ? { expectedSha256: expected } : {}),
+        });
+      } catch (e) {
+        const disk = await readDisk();
+        if (!disk || !expected || disk.sha === expected) throw e;
+        if (disk.sha !== await sha256BytesHex(base64ToBytes(prev))) {
+          dropHistory();
+          setNotice(CHANGED_BY_OTHER_NOTICE);
+          await reload();
+          return;
+        }
+      }
+      undoRef.current.pop();
+      setUndoDepth(undoRef.current.length);
       await reload();
       onSaved?.();
     } finally {
+      busyRef.current = false;
       setBusy(false);
     }
-  }, [ctx, path, basePath, reload, onSaved]);
+  }, [ctx, path, basePath, reload, onSaved, readDisk, dropHistory]);
 
   const convert = useCallback(async () => {
     setBusy(true);
@@ -218,49 +280,60 @@ export default function DocxDocPanel({
           <ZoomIn size={14} />
         </DocToolbarButton>
 
-        <DocToolbarSeparator />
+        {!readOnly && (
+          <>
+            <DocToolbarSeparator />
 
-        <DocToolbarButton
-          onClick={() => (findOpen ? setFindOpen(false) : openFind())}
-          disabled={busy || !!error}
-          active={findOpen}
-          title="Find and replace (⌘F)"
-        >
-          <Search size={14} />
-        </DocToolbarButton>
-        <DocToolbarButton
-          onClick={() => void undo()}
-          disabled={busy || undoDepth === 0}
-          title="Undo last change"
-        >
-          <Undo2 size={14} />
-        </DocToolbarButton>
+            <DocToolbarButton
+              onClick={() => (findOpen ? setFindOpen(false) : openFind())}
+              disabled={busy || !!error}
+              active={findOpen}
+              title="Find and replace (⌘F)"
+            >
+              <Search size={14} />
+            </DocToolbarButton>
+            <DocToolbarButton
+              onClick={() => void undo()}
+              disabled={busy || undoDepth === 0}
+              title="Undo last change"
+            >
+              <Undo2 size={14} />
+            </DocToolbarButton>
 
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            {/* Raw <button> (not DocToolbarButton) so Radix Slot can merge its
-                ref + props onto a real DOM node; matches DocToolbarButton style. */}
-            <button
-              type="button"
-              disabled={busy || !!error}
-              title="More actions"
-              className="comp-doc-toolbar__btn comp-docs-docx-panel__more flex items-center justify-center w-7 h-7 rounded shrink-0 opacity-70 hover:opacity-100 hover:bg-foreground/[0.06] data-[state=open]:opacity-100 data-[state=open]:bg-foreground/[0.08] disabled:opacity-70 disabled:pointer-events-none"
-            >
-              <MoreHorizontal size={14} />
-            </button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              className="comp-docs-docx-panel__convert gap-2"
-              disabled={busy || !!error}
-              onSelect={() => void convert()}
-            >
-              <FileOutput size={14} />
-              Convert to Markdown
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                {/* Raw <button> (not DocToolbarButton) so Radix Slot can merge its
+                    ref + props onto a real DOM node; matches DocToolbarButton style. */}
+                <button
+                  type="button"
+                  disabled={busy || !!error}
+                  title="More actions"
+                  className="comp-doc-toolbar__btn comp-docs-docx-panel__more flex items-center justify-center w-7 h-7 rounded shrink-0 opacity-70 hover:opacity-100 hover:bg-foreground/[0.06] data-[state=open]:opacity-100 data-[state=open]:bg-foreground/[0.08] disabled:opacity-70 disabled:pointer-events-none"
+                >
+                  <MoreHorizontal size={14} />
+                </button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuItem
+                  className="comp-docs-docx-panel__convert gap-2"
+                  disabled={busy || !!error}
+                  onSelect={() => void convert()}
+                >
+                  <FileOutput size={14} />
+                  Convert to Markdown
+                </DropdownMenuItem>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </>
+        )}
       </DocToolbar>
+
+      {notice && (
+        <div role="status" className="comp-docs-docx-panel__notice flex items-center gap-2 border-b border-header-border px-2 py-1">
+          <span className="flex-1">{notice}</span>
+          <button type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}>×</button>
+        </div>
+      )}
 
       {error ? (
         <div className="comp-docs-docx-panel__error flex-1 flex items-center justify-center p-6 text-center opacity-70">
@@ -270,6 +343,7 @@ export default function DocxDocPanel({
         <DocxViewer
           bytes={bytes}
           zoom={zoom}
+          onOpenLink={onOpenLink}
           onRenderError={(msg) => setError(`Could not render this document: ${msg}`)}
         />
       ) : (
@@ -278,7 +352,7 @@ export default function DocxDocPanel({
         </div>
       )}
 
-      {findOpen && (
+      {findOpen && !readOnly && (
         <DocFindPopup
           className="absolute right-2 top-[calc(var(--toolbar-height)+4px)] z-20"
           query={findQuery}

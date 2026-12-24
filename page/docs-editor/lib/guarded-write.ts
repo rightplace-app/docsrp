@@ -11,6 +11,8 @@
 // over TEXT_HASH_LIMIT bytes, or a known disk text over DISK_HASH_LIMIT bytes, is written as
 // before, without a hash (such a file can still be recreated).
 
+import { isReadOnlyRefusal } from "./read-only.js";
+
 export const TEXT_HASH_LIMIT = 3_900_000;
 export const DISK_HASH_LIMIT = 16 * 1024 * 1024;
 
@@ -40,6 +42,8 @@ export interface GuardedWriter {
   /** The file was renamed: its base follows it. */
   move(from: string, to: string): void;
   forget(path: string): void;
+  /** The text last read from or written to `path`, if any. */
+  base(path: string): string | undefined;
   /** Writes `text` to `path` if the file still holds its base. */
   write(path: string, text: string): Promise<void>;
   /** Resolves when every write queued for `path` so far has finished (either way). */
@@ -47,7 +51,11 @@ export interface GuardedWriter {
 }
 
 export async function sha256Hex(text: string): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(text));
+  return sha256BytesHex(new TextEncoder().encode(text));
+}
+
+export async function sha256BytesHex(bytes: Uint8Array): Promise<string> {
+  const digest = await crypto.subtle.digest("SHA-256", bytes as Uint8Array<ArrayBuffer>);
   return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
@@ -88,6 +96,8 @@ export function createGuardedWriter(deps: GuardedWriterDeps): GuardedWriter {
     try {
       await deps.write(path, text, await sha256Hex(base));
     } catch (error) {
+      // Refused before the file was looked at: nothing to tell apart.
+      if (isReadOnlyRefusal(error)) throw error;
       // Core answers the same for a changed and a missing file, and the shape the refusal
       // reaches the page in is not relied on: one read tells the cases apart.
       let current: string;
@@ -125,6 +135,7 @@ export function createGuardedWriter(deps: GuardedWriterDeps): GuardedWriter {
     forget(path) {
       disk.delete(path);
     },
+    base: (path) => disk.get(path),
     async settled(path) {
       await (chains.get(path) ?? Promise.resolve()).catch(() => undefined);
     },

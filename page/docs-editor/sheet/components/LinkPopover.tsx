@@ -24,8 +24,9 @@ export interface LinkPopoverProps {
   onEditCancel: () => void;
   onOpen: () => void;
   onCopy: () => void;
-  onEditStart: () => void;
-  onRemove: () => void;
+  /** Absent where the sheet can only be read, with `onRemove`. */
+  onEditStart?: () => void;
+  onRemove?: () => void;
 }
 
 export default function LinkPopover(props: LinkPopoverProps) {
@@ -56,7 +57,7 @@ export default function LinkPopover(props: LinkPopoverProps) {
       onMouseEnter={onPopoverMouseEnter}
       onMouseLeave={onPopoverMouseLeave}
     >
-      {linkEditing ? (
+      {linkEditing && onEditStart ? (
         <div className="spreadsheet-link-popup__edit flex items-center gap-1 p-1.5">
           <input
             className="spreadsheet-link-popup__input flex-1 h-7 px-2 bg-transparent border border-border rounded outline-none focus:border-primary min-w-[200px]"
@@ -103,24 +104,28 @@ export default function LinkPopover(props: LinkPopoverProps) {
           >
             <Copy size={13} />
           </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="spreadsheet-link-popup__btn--edit h-7 w-7 px-0"
-            onClick={onEditStart}
-            title="Edit link"
-          >
-            <Pencil size={13} />
-          </Button>
-          <Button
-            variant="ghost"
-            size="sm"
-            className="spreadsheet-link-popup__btn--remove h-7 w-7 px-0"
-            onClick={onRemove}
-            title="Remove link"
-          >
-            <X size={13} />
-          </Button>
+          {onEditStart && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="spreadsheet-link-popup__btn--edit h-7 w-7 px-0"
+              onClick={onEditStart}
+              title="Edit link"
+            >
+              <Pencil size={13} />
+            </Button>
+          )}
+          {onRemove && (
+            <Button
+              variant="ghost"
+              size="sm"
+              className="spreadsheet-link-popup__btn--remove h-7 w-7 px-0"
+              onClick={onRemove}
+              title="Remove link"
+            >
+              <X size={13} />
+            </Button>
+          )}
         </div>
       )}
     </div>,

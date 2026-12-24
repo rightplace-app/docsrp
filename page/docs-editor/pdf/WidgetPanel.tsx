@@ -18,6 +18,7 @@ import { ContextMenu, type ContextMenuState } from "@rightplace/ui";
 import { useBridgedAtom, useBridgedAtomEffect, useBridgedAtomSetter } from "@rightplace/applet-sdk/v2";
 import { pdfiumSerial } from "./lib/pdfiumSerial.js";
 import ConfirmDialog, { type ConfirmState } from "./ConfirmDialog.js";
+import { useReadOnly } from "../lib/read-only.js";
 import {
   PDF_DOC_CHANGED_KEY,
   PDF_EDITED_KEY,
@@ -91,6 +92,7 @@ function Thumb({
   onDragEndPage: () => void;
 }) {
   const key = `${viewer.path}:${page}`;
+  const readOnly = useReadOnly();
   const [src, setSrc] = useState<string | null>(() => cache.get(key) ?? null);
 
   // Which side of THIS card the drop cursor is on (left half → insert before).
@@ -122,7 +124,7 @@ function Thumb({
       data-rp-type="pdf.page"
       data-rp-label={`Page ${page}`}
       data-rp-source={viewer.resourceId}
-      draggable
+      draggable={!readOnly}
       className={`comp-pdf-pages-widget__thumb flex flex-col items-center gap-1 ${
         active ? "comp-pdf-pages-widget__thumb--active" : ""
       } ${selected ? "comp-pdf-pages-widget__thumb--selected" : ""}`}
@@ -143,7 +145,9 @@ function Thumb({
         onDropPage(sideOf(e));
       }}
       onDragEnd={onDragEndPage}
-      title={`Page ${page} — click to view, ⌘/⇧-click to select, drag to reorder, right-click for actions`}
+      title={readOnly
+        ? `Page ${page} — click to view`
+        : `Page ${page} — click to view, ⌘/⇧-click to select, drag to reorder, right-click for actions`}
     >
       {/* Insertion indicator: a bar on the edge where the dragged page will land. */}
       {dropSide && (
@@ -192,6 +196,7 @@ function Thumb({
 
 export default function WidgetPanel() {
   const [viewer] = useBridgedAtom<PdfViewerState | null>(PDF_VIEWER_KEY, null);
+  const readOnly = useReadOnly();
   const goto = useBridgedAtomSetter<PdfGoto>(PDF_GOTO_KEY);
   const publishDocChanged = useBridgedAtomSetter<PdfDocChanged>(PDF_DOC_CHANGED_KEY);
   const publishFolderChanged = useBridgedAtomSetter<PdfFolderChanged>(PDF_FOLDER_CHANGED_KEY);
@@ -388,6 +393,7 @@ export default function WidgetPanel() {
     (page: number, e: React.MouseEvent) => {
       e.preventDefault();
       e.stopPropagation();
+      if (readOnly) return; // every action of this menu writes a file
       // Act on the multi-selection if the right-clicked page is part of it;
       // otherwise reduce the selection to just this page.
       let targets: number[];
@@ -418,7 +424,7 @@ export default function WidgetPanel() {
         ],
       });
     },
-    [sel, extractPages, deletePages],
+    [readOnly, sel, extractPages, deletePages],
   );
 
   if (!viewer || numPages <= 0) {
@@ -497,8 +503,8 @@ export default function WidgetPanel() {
           );
         })}
       </div>
-      <ContextMenu state={ctxMenu} onClose={() => setCtxMenu(null)} />
-      <ConfirmDialog state={confirm} onClose={() => setConfirm(null)} />
+      <ContextMenu state={readOnly ? null : ctxMenu} onClose={() => setCtxMenu(null)} />
+      <ConfirmDialog state={readOnly ? null : confirm} onClose={() => setConfirm(null)} />
     </div>
   );
 }

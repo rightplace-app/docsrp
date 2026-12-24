@@ -13,10 +13,11 @@
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { methodErrorText } from "./lib/method-error.js";
 import { isJoinPending } from "./docs-editor/lib/docs-sync.js";
+import { isForeign, isReadOnly, isReadOnlyRefusal } from "./docs-editor/lib/read-only.js";
 import { DEFAULT_INDEX_HTML } from "./lib/default-index-html.js";
 
 interface InitResourceHook {
-  (params: { resourceId: string; folderPath?: string }): Promise<unknown>;
+  (params: { resourceId: string; folderPath?: string; welcome?: boolean }): Promise<unknown>;
 }
 
 type DocsMethod = (params: Record<string, unknown>) => Promise<unknown>;
@@ -58,12 +59,15 @@ async function seedIndexHtml(ctx: AppletCtx): Promise<void> {
     }
     await writeFile({ path: `${basePath}/${INDEX_SEED_MARKER}`, basePath, content: "seeded\n" });
   } catch (err) {
+    if (isReadOnlyRefusal(err)) return;
     console.error("[docs] index.html seed failed:", err);
   }
 }
 
 /** Mount-time setup of the open Docs Resource. */
 export async function registerLifecycle(ctx: AppletCtx): Promise<void> {
+  // A folder this account can only read is its owner's: nothing is laid down in it.
+  if (isReadOnly()) return;
   // Bracket access by full canonical name — avoids the verb collision check.
   const initResource = (ctx.methods as unknown as Record<string, InitResourceHook | undefined>)[
     "@rightplace/docs.initResource"
@@ -72,13 +76,15 @@ export async function registerLifecycle(ctx: AppletCtx): Promise<void> {
   if (ctx.resourceId && initResource) {
     try {
       const basePath = ctx.resourceFolderPath;
-      await initResource({ resourceId: ctx.resourceId, folderPath: basePath });
+      // Nothing is laid down in somebody else's Docs by opening it: what is written syncs to everybody.
+      await initResource({ resourceId: ctx.resourceId, folderPath: basePath, ...(isForeign() ? { welcome: false } : {}) });
       // Seed the default HTML welcome page — once ever per resource (marker-
       // guarded), so a user-deleted index.html stays deleted.
-      await seedIndexHtml(ctx);
+      if (!isForeign()) await seedIndexHtml(ctx);
     } catch (err) {
       // A synced folder still arriving is not a failure: the page shows "Syncing" and opens it later.
-      if (isJoinPending(err)) return;
+      // Nor is a refusal to write: the page shows the folder as one to view.
+      if (isJoinPending(err) || isReadOnlyRefusal(err)) return;
       console.error("[docs] mount-time bootstrap failed:", err);
       // The page in this same frame shows it (DocsPage).
       window.dispatchEvent(new CustomEvent("docs:bootstrap-error", {

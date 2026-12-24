@@ -2,10 +2,13 @@
 // "Files were removed from this folder" (mass-delete hold) and "Folder not available".
 
 import { useEffect, useState } from "react";
-import { ChevronDown, ChevronRight, FolderX } from "lucide-react";
+import { ChevronDown, ChevronRight, FolderOpen, FolderX } from "lucide-react";
+import { sidebarNavigation } from "@rightplace/file-navigator";
 import { Button, ConfirmDialog } from "@rightplace/ui";
 import { massDeleteDetails, type FileBadge, type FolderOccupancy, type MassDeleteDecision, type MergeOutcome, type MassDeleteHold } from "../lib/docs-sync.js";
-import { SYNC_STRINGS, fill } from "../lib/sync-status-strings.js";
+import { SYNC_STRINGS, asideText, fill } from "../lib/sync-status-strings.js";
+import { docsSidebarRowStyle } from "../lib/docs-nav.js";
+import { useForeign, useReadOnly } from "../lib/read-only.js";
 import { DocsSyncDot } from "./DocsSyncControl.js";
 
 const S = SYNC_STRINGS;
@@ -36,17 +39,39 @@ export function DocsSyncBadge({ badge }: { badge: FileBadge }) {
   );
 }
 
+/**
+ * One quiet line in the file list: how many files of this Docs only this computer has, and the way to them. The
+ * sidebar draws the same line from the model (nav/use-host-sidebar.ts).
+ */
+export function DocsAsideLine({ files, onOpen }: { files: number; onOpen: () => void }) {
+  return (
+    <div className={"comp-docs-aside nav-section-title " + sidebarNavigation.row} style={docsSidebarRowStyle}>
+      <span className="comp-docs-aside__text mr-auto min-w-0 truncate">{asideText(files)}</span>
+      <button type="button" className={"comp-docs-aside__open " + sidebarNavigation.action} title={S.aside.open} aria-label={S.aside.open} onClick={onOpen}>
+        <FolderOpen size={14} />
+      </button>
+    </div>
+  );
+}
+
 export function DocsMassDelete({
   hold,
+  sharedWithOthers = false,
   busy,
   onResolve,
 }: {
   hold: MassDeleteHold;
+  /** This account's own Docs, and other people have it (`status().sharedWithOthers`). */
+  sharedWithOthers?: boolean;
   busy: boolean;
   onResolve: (decision: MassDeleteDecision) => Promise<void>;
 }) {
   const [details, setDetails] = useState(false);
   const [confirming, setConfirming] = useState(false);
+  const readOnly = useReadOnly();
+  const foreign = useForeign();
+  // Everybody has the files of a shared Docs, not only the other devices of one person.
+  const copy = foreign || sharedWithOthers ? S.massDeleteShared : S.massDelete;
   const { shown, more } = massDeleteDetails(hold);
   const resolve = (decision: MassDeleteDecision) => {
     onResolve(decision).catch((error) => {
@@ -59,7 +84,7 @@ export function DocsMassDelete({
       <div className="comp-docs-mass-delete__card flex max-w-md flex-col gap-3">
         <div className="comp-docs-mass-delete__title font-semibold">{S.massDelete.title}</div>
         <div className="comp-docs-mass-delete__body opacity-90">
-          {fill(S.massDelete.body, { removed: hold.removed, total: hold.total })}
+          {fill(copy.body, { removed: hold.removed, total: hold.total })}
         </div>
         <div className="comp-docs-mass-delete__details">
           <button
@@ -83,23 +108,25 @@ export function DocsMassDelete({
           <Button className="comp-docs-mass-delete__restore-button self-start" size="lg" disabled={busy} onClick={() => resolve("restore")}>
             {S.massDelete.restore}
           </Button>
-          <div className="comp-docs-mass-delete__restore-help opacity-70">{S.massDelete.restoreHelp}</div>
+          <div className="comp-docs-mass-delete__restore-help opacity-70">{copy.restoreHelp}</div>
         </div>
-        <Button
-          className="comp-docs-mass-delete__delete-button self-start"
-          variant="ghost"
-          size="sm"
-          disabled={busy}
-          onClick={() => setConfirming(true)}
-        >
-          {S.massDelete.deleteEverywhere}
-        </Button>
+        {!readOnly && (
+          <Button
+            className="comp-docs-mass-delete__delete-button self-start"
+            variant="ghost"
+            size="sm"
+            disabled={busy}
+            onClick={() => setConfirming(true)}
+          >
+            {copy.deleteEverywhere}
+          </Button>
+        )}
       </div>
       <ConfirmDialog
-        open={confirming}
-        title={S.massDelete.confirm.title}
-        description={fill(S.massDelete.confirm.body, { removed: hold.removed })}
-        confirmLabel={S.massDelete.confirm.delete}
+        open={confirming && !readOnly}
+        title={copy.confirm.title}
+        description={fill(copy.confirm.body, { removed: hold.removed })}
+        confirmLabel={copy.confirm.delete}
         cancelLabel={S.massDelete.confirm.cancel}
         variant="warning"
         onConfirm={() => {

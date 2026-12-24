@@ -3,10 +3,13 @@
 
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 
+import { ReadOnlyError, guardWrites, isReadOnly, presentable, setAccessSource } from "./docs-editor/lib/read-only.js";
+
 let current: AppletCtx | null = null;
 
 export function setDocsCtx(ctx: AppletCtx): void {
   current = ctx;
+  setAccessSource(ctx);
 }
 
 export function docsCtx(): AppletCtx {
@@ -16,7 +19,7 @@ export function docsCtx(): AppletCtx {
 
 /** Call a method by its canonical name (this Applet's own, or another's it declares). */
 export function callMethod<T = unknown>(name: string, params?: unknown): Promise<T> {
-  const methods = docsCtx().methods as unknown as Record<string, ((p: unknown) => Promise<unknown>) | undefined>;
+  const methods = guardWrites(docsCtx().methods as unknown as Record<string, ((p: unknown) => Promise<unknown>) | undefined>);
   const method = methods[name];
   if (!method) return Promise.reject(new Error(`${name} is not available`));
   return method(params ?? {}) as Promise<T>;
@@ -158,7 +161,8 @@ export async function openDialog(opts: { multiple?: boolean; directory?: boolean
 type DragDropEvent =
   | { type: "over"; paths?: string[]; position: { x: number; y: number } }
   | { type: "drop"; paths: string[]; position: { x: number; y: number } }
-  | { type: "leave" };
+  | { type: "leave" }
+  | { type: "error"; error: unknown };
 
 /**
  * The webview's file drag-and-drop, from the frame: `over` / `leave` from the page's own drag
@@ -181,8 +185,14 @@ export function getCurrentWebview() {
       window.addEventListener("dragover", over);
       window.addEventListener("dragleave", leave);
       const off = ctx.sdk.drops?.on(async (drop) => {
-        const claimed = await ctx.sdk.localFiles?.claimDrop(drop.receiptId);
-        const paths = [...(claimed?.files ?? []), ...(claimed?.directories ?? [])];
+        let paths: string[];
+        try {
+          const claimed = await ctx.sdk.localFiles?.claimDrop(drop.receiptId);
+          paths = [...(claimed?.files ?? []), ...(claimed?.directories ?? [])];
+        } catch (error) {
+          handler({ payload: { type: "error", error } });
+          return;
+        }
         handler({ payload: { type: "drop", paths, position: last } });
       });
       return Promise.resolve(() => {
@@ -210,6 +220,7 @@ export async function importFiles(
   dest: string,
   base: string,
 ): Promise<string[]> {
+  if (isReadOnly()) throw new ReadOnlyError();
   const norm = (p: string) => p.replace(/\\/g, "/");
   const root = norm(base).replace(/\/+$/, "") + "/";
   const inside = paths.filter((p) => norm(p).startsWith(root));
@@ -217,7 +228,7 @@ export async function importFiles(
   const created: string[] = [];
   if (inside.length > 0) created.push(...(await copyInside(inside, dest, base)));
   if (outside.length > 0) {
-    const copied = (await docsCtx().sdk.localFiles?.copyInto(outside, dest)) ?? [];
+    const copied = (await docsCtx().sdk.localFiles?.copyInto(outside, dest).catch((error: unknown) => { throw presentable(error); })) ?? [];
     const settled = await callMethod<string[]>("@rightplace/docs.settleImported", { paths: copied, basePath: base });
     created.push(...settled);
   }

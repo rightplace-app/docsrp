@@ -3,13 +3,13 @@
 // panel's existing handlers. The page keeps all file logic; this module only maps
 // current state to the generic host model and routes actions to callbacks.
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { AppletCtx, SidebarAction, SidebarItem, SidebarMenuItem, SidebarModel, SidebarToolbarItem, SidebarTone } from "@rightplace/applet-sdk/v2";
+import type { AppletCtx, SidebarAction, SidebarBlock, SidebarItem, SidebarMenuItem, SidebarModel, SidebarToolbarItem, SidebarTone } from "@rightplace/applet-sdk/v2";
 import { findNodeById, type FileNode } from "@rightplace/file-navigator";
 import type { ContextMenuItem } from "@rightplace/ui";
 import type { DocsSidebarSearchResult } from "../components/DocsSidebarSearch.js";
 import { docsItemIcon, docsRelativePath, displayName } from "../lib/docs-nav.js";
 import { fileBadge, type FileBadge, type FileStatesView } from "../lib/docs-sync.js";
-import { SYNC_STRINGS } from "../lib/sync-status-strings.js";
+import { SYNC_STRINGS, asideText } from "../lib/sync-status-strings.js";
 import { itemsContext, type ContextRequest, type DocsPlace } from "../lib/copy-context.js";
 import { pathBasename, pathJoin } from "../lib/path-utils.js";
 
@@ -46,6 +46,8 @@ export interface BuildDocsSidebarModelInput {
   search: { query: string; results: DocsSidebarSearchResult[] | null };
   sync: { on: boolean; files: FileStatesView } | null;
   status: DocsSidebarSyncStatus | null;
+  /** How many files lie beside somebody else's Docs, only on this computer. */
+  asideFiles?: number;
   operationNotice: string | null;
   copyProblem: string | null;
   inlineInput: DocsSidebarInlineInput | null;
@@ -55,6 +57,8 @@ export interface BuildDocsSidebarModelInput {
   contextPlace?: DocsPlace | null;
   /** The host lets a row be dragged onto a chat (sidebarFeatures "itemContext"). */
   itemContext?: boolean;
+  /** The folder can only be read here: nothing that adds, moves or renames is offered. */
+  readOnly?: boolean;
 }
 
 /** More selected rows than this are dragged one by one: every row carries the whole request. */
@@ -87,6 +91,8 @@ export interface DocsSidebarHandlers {
   buildAddMenuItems(node: FileNode): ContextMenuItem[];
   buildEmptyMenuItems(): ContextMenuItem[];
   buildStatusMenuItems(): ContextMenuItem[];
+  /** Shows the folder with the files that only this computer has. */
+  openAside(): void;
   setFavoritesCollapsed(collapsed: boolean): void;
   handleTreeDrop(targetId: string, ids: string[]): void;
   handleRename(id: string, name: string): void;
@@ -146,6 +152,7 @@ function sidebarBadgeForFileBadge(badge: FileBadge): SidebarBadge | null {
 }
 
 const ADD_ACTION_ID = "add";
+const ASIDE_ID = "aside";
 
 function mapTreeNode(
   node: FileNode,
@@ -174,7 +181,7 @@ function mapTreeNode(
   if (node.type === "folder" && node.children !== undefined) {
     item.children = node.children.map((child) => mapTreeNode(child, input, uploadsById, contextOf));
   }
-  if (node.type === "folder" && input.itemMenu) {
+  if (node.type === "folder" && input.itemMenu && !input.readOnly) {
     item.actions = [{ id: ADD_ACTION_ID, icon: "Plus", label: "New file or folder", menu: true }];
   }
   if (input.sync) {
@@ -213,14 +220,27 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
       ...iconFields(entry.name, "file"),
       ...contextOf(entry.id, "file"),
     }));
-  const toolbarItems: SidebarToolbarItem[] = [
+  const adding: SidebarToolbarItem[] = [
     { type: "button", id: "newFile", icon: "FilePlus", label: "New file" },
     { type: "button", id: "newFolder", icon: "FolderPlus", label: "New folder" },
     { type: "button", id: "upload", icon: "Upload", label: "Upload" },
+  ];
+  const toolbarItems: SidebarToolbarItem[] = [
+    ...(input.readOnly ? [] : adding),
     { type: "button", id: "mediaLibrary", icon: "Images", label: "Media library" },
   ];
+  // One line: the section has a button and no rows of its own.
+  const aside: SidebarBlock[] = input.asideFiles
+    ? [{
+      type: "section",
+      id: ASIDE_ID,
+      label: asideText(input.asideFiles),
+      actions: [{ type: "button", id: "open", icon: "FolderOpen", label: SYNC_STRINGS.aside.open }],
+      content: { type: "list", id: "aside-list", items: [] },
+    }]
+    : [];
   const noticeText = input.operationNotice ?? input.copyProblem;
-  const editing = input.inlineInput
+  const editing = input.inlineInput && !input.readOnly
     ? input.inlineInput.type === "rename"
       ? input.inlineInput.originalPath
         ? { blockId: "files", kind: "rename" as const, id: input.inlineInput.originalPath }
@@ -243,6 +263,7 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
       ? { notice: { text: noticeText, tone: input.operationNotice ? "default" as const : "attention" as const } }
       : {}),
     body: [
+      ...aside,
       {
         type: "section",
         id: "favorites",
@@ -261,7 +282,7 @@ export function buildDocsSidebarModel(input: BuildDocsSidebarModelInput): Sideba
         expanded: input.expandedFolders,
         loading: [...input.loadingIds],
         multiSelect: true,
-        draggable: true,
+        draggable: !input.readOnly,
         flyout: true,
       },
     ],
@@ -373,6 +394,8 @@ export function dispatchDocsSidebarAction(action: SidebarAction, context: DocsSi
       if (action.id === "favorites") handlers.setFavoritesCollapsed(action.collapsed);
       return;
     case "sectionAction":
+      if (action.sectionId === ASIDE_ID) handlers.openAside();
+      return;
     case "emptyAction":
       return;
     case "drop":

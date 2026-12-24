@@ -21,6 +21,7 @@ import { Button, Modal, useToast } from "@rightplace/ui";
 import type { DocsDataSource } from "../adapter/types.js";
 import { docsRelativePath } from "../lib/docs-nav.js";
 import { isDocsFileUnavailable } from "../lib/docs-file-unavailable.js";
+import { useReadOnly } from "../lib/read-only.js";
 import { createDataSource, type GridWindow, type ViewRowOrder, type ViewRowWindow } from "./adapter/index.js";
 import { SpreadsheetModel } from "./lib/SpreadsheetModel.js";
 import ResourceSpreadsheetPage from "./pages/SpreadsheetPage.js";
@@ -303,6 +304,7 @@ function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, rea
   changed: { current: () => void };
   onResolved: () => void;
 }) {
+  const readOnly = useReadOnly();
   const [status, setStatus] = useState<SheetStatus | null>(null);
   const [busy, setBusy] = useState(false);
   useEffect(() => {
@@ -317,7 +319,8 @@ function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, rea
     changed.current = check;
     check();
     return () => { live = false; changed.current = () => {}; };
-  }, [adapter, filePath, folderPath, changed, ready]);
+    // Read again when the role changes: it decides what can be done about unsaved edits.
+  }, [adapter, filePath, folderPath, changed, ready, readOnly]);
 
   const decide = async (decision: Decision) => {
     setBusy(true);
@@ -329,6 +332,20 @@ function SheetRecovery({ adapter, filePath, folderPath, changed, sessionKey, rea
       setBusy(false);
     }
   };
+
+  // Every other decision writes the file or its layout.
+  if (readOnly) {
+    if (!status?.unsaved?.cells) return null;
+    const copy = SHEET_STRINGS.viewOnly;
+    return (
+      <div className="comp-docs-view-only-edits flex items-center gap-3 border-b border-border px-3 py-2" role="status">
+        <span className="comp-docs-view-only-edits__text flex-1">{copy.body}</span>
+        <Button size="sm" variant="outline" className="comp-docs-view-only-edits__discard" disabled={busy} onClick={() => void decide("discard")}>
+          {copy.discard}
+        </Button>
+      </div>
+    );
+  }
 
   // Unsaved edits this view made itself are not a recovery.
   const recovered = !!status?.unsaved && (status.unsaved.structure || !editedInThisRun(sessionKey));

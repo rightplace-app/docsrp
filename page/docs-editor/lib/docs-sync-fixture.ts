@@ -15,6 +15,10 @@ export const FIXTURE_STATUS: Record<string, SyncStatus> = {
   off: { enabled: false, state: "off", databaseId: DB, lastSyncedAtMs: 1795600000000, code: null },
   turned_off_elsewhere: { enabled: false, state: "off", databaseId: DB, lastSyncedAtMs: 1795600000000, code: "resource_sync_turned_off_elsewhere" },
   blocked_root_unavailable: { enabled: true, state: "blocked", databaseId: DB, lastSyncedAtMs: null, code: "resource_sync_root_unavailable" },
+  blocked_shared_offline: {
+    enabled: true, state: "blocked", databaseId: DB, lastSyncedAtMs: 1795600000000, code: "resource_shared_offline",
+    aside: { path: "/project/Notes (only on this computer)", files: 3 },
+  },
   blocked_permission_needed: { enabled: true, state: "blocked", databaseId: DB, lastSyncedAtMs: null, code: "resource_sync_permission_needed" },
   blocked_mass_delete_held: {
     enabled: true,

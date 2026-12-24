@@ -168,7 +168,9 @@ fn bytes_base64(params: &Value) -> Result<String, MethodError> {
 pub fn write_binary(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
     let rel = relative(&params, "path")?;
-    Root::open(ctx)?.call("writeBinary", &rel, json!({ "dataBase64": bytes_base64(&params)?, "overwrite": true }))?;
+    Root::open(ctx)?.call("writeBinary", &rel, json!({
+        "dataBase64": bytes_base64(&params)?, "overwrite": true, "expectedSha256": params.get("expectedSha256").and_then(Value::as_str),
+    }))?;
     Ok(Value::Null)
 }
 
@@ -209,7 +211,9 @@ pub fn write_new_binary(ctx: &Ctx, params: Value) -> R {
 pub fn write_base64(ctx: &Ctx, params: Value) -> R {
     refuse_new_non_portable(ctx, &params)?;
     let rel = relative(&params, "path")?;
-    Root::open(ctx)?.call("writeBinary", &rel, json!({ "dataBase64": text(&params, "base64")?, "overwrite": true }))?;
+    Root::open(ctx)?.call("writeBinary", &rel, json!({
+        "dataBase64": text(&params, "base64")?, "overwrite": true, "expectedSha256": params.get("expectedSha256").and_then(Value::as_str),
+    }))?;
     Ok(Value::Null)
 }
 
@@ -620,7 +624,9 @@ fn init_resource_locked(ctx: &Ctx, params: &Value, resource_id: &str) -> R {
             }
         };
         let has_user = root.list_entries("", json!({}))?.iter().any(|(n, _)| n != ".rightplacedoc" && n != ".index-html-seeded");
-        if has_user {
+        // `welcome: false` (somebody else's Docs): only the marker, so no later open seeds it either.
+        let welcome = params.get("welcome").and_then(Value::as_bool).unwrap_or(true);
+        if has_user || !welcome {
             create(".index-html-seeded", "seeded\n")?;
         } else {
             create("HOME.md", HOME_TEMPLATE)?;

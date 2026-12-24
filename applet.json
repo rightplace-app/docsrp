@@ -943,6 +943,9 @@
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "welcome": {
+            "type": "boolean"
+          },
           "resourceId": {
             "type": "string"
           },
@@ -1140,6 +1143,9 @@
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "expectedSha256": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },
@@ -1322,6 +1328,9 @@
       "paramsSchema": {
         "type": "object",
         "properties": {
+          "expectedSha256": {
+            "type": "string"
+          },
           "path": {
             "type": "string"
           },

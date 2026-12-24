@@ -31,7 +31,8 @@ import {
 import DocFindPopup from "./components/DocFindPopup.js";
 import type { OpenPanelFlush } from "./lib/open-panel-flush.js";
 import { isDocsFileUnavailable } from "./lib/docs-file-unavailable.js";
-import { injectViewerStyles, prepareHtmlPreview, renderHtmlPreview, resolveHtmlPreviewLink } from "./htmlPreview.js";
+import { useForeign, useReadOnly } from "./lib/read-only.js";
+import { blockDocumentScripts, injectViewerStyles, prepareHtmlPreview, renderHtmlPreview, resolveHtmlPreviewLink } from "./htmlPreview.js";
 
 interface HtmlEditorPanelProps {
   /** Applet ctx — for per-file view-state persistence (View scroll position). */
@@ -162,6 +163,12 @@ export default function HtmlEditorPanel({
   registerFlush,
 }: HtmlEditorPanelProps) {
   const [mode, setMode] = useState<HtmlMode>("view");
+  // A Viewer reads the source where others edit it.
+  const readOnly = useReadOnly();
+  // Somebody else's page runs no script of its own until asked, for this opening of the file.
+  const foreign = useForeign();
+  const [scriptsAllowed, setScriptsAllowed] = useState(false);
+  const scripts = !foreign || scriptsAllowed;
   const [html, setHtml] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [unreadable, setUnreadable] = useState(false);
@@ -454,17 +461,24 @@ export default function HtmlEditorPanel({
     let current = true;
     void prepareHtmlPreview(html, filePath, folderPath, (path) =>
       readFile(path, folderPath, { errorPresentation: "caller" }),
+      undefined,
+      { scripts },
     ).then(({ html: prepared, assets, missing }) => {
       if (!current) return;
       iframeLoadedRef.current = false;
       setPreview({
-        html: renderHtmlPreview(injectController(injectViewerStyles(prepared), instanceIdRef.current), assets),
+        html: renderHtmlPreview(
+          scripts
+            ? injectController(injectViewerStyles(prepared), instanceIdRef.current)
+            : blockDocumentScripts(injectViewerStyles(prepared), VIEW_CONTROLLER.replace("__IID__", instanceIdRef.current)),
+          assets,
+        ),
         missing,
         version: ++previewVersion.current,
       });
     });
     return () => { current = false; };
-  }, [mode, loaded, html, filePath, folderPath, readFile]);
+  }, [mode, loaded, html, filePath, folderPath, readFile, scripts]);
 
   return (
     <div className="comp-html-editor flex flex-col h-full min-h-0">
@@ -494,7 +508,7 @@ export default function HtmlEditorPanel({
               value: "edit",
               label: (
                 <span className="comp-html-editor__tab inline-flex items-center gap-1">
-                  <Code2 size={12} /> Edit
+                  <Code2 size={12} /> {readOnly ? "Source" : "Edit"}
                 </span>
               ),
             },
@@ -529,6 +543,15 @@ export default function HtmlEditorPanel({
         )}
       </DocToolbar>
 
+      {mode === "view" && !scripts && (
+        <div role="status" className="comp-html-editor__scripts-off flex items-center gap-2 border-b border-header-border px-3 py-1">
+          <span className="flex-1 opacity-70">Scripts in this page are off, because somebody else can change it.</span>
+          <button type="button" className="comp-html-editor__run-scripts rounded px-2 hover:bg-foreground/[0.06]" onClick={() => setScriptsAllowed(true)}>
+            Run scripts
+          </button>
+        </div>
+      )}
+
       <div className="comp-html-editor__body relative flex-1 min-h-0">
         {mode === "view" && findOpen && (
           <DocFindPopup
@@ -562,6 +585,7 @@ export default function HtmlEditorPanel({
           <CodeEditor
             value={html}
             language="html"
+            readOnly={readOnly}
             wordWrap="on"
             lineNumbers="on"
             minimap={false}

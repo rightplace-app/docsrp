@@ -7,6 +7,7 @@
 
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { callMethod } from "../../host.js";
+import { guardWrites } from "../lib/read-only.js";
 
 type Method = (p: unknown) => Promise<unknown>;
 type Methods = Record<string, Method>;
@@ -36,7 +37,7 @@ export function resolveMethods(ctx: AppletCtx, opts?: { silent?: boolean }): Met
       },
     });
   }
-  const base = c.methods ?? c.hooks ?? {};
+  const base = guardWrites(c.methods ?? c.hooks ?? {});
   return new Proxy({} as Methods, {
     get(_t, prop: string | symbol): Method | undefined {
       if (typeof prop !== "string") return undefined;

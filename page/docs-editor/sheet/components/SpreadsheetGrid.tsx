@@ -26,6 +26,7 @@ export interface SpreadsheetGridProps {
   columns: ColumnDef<GridRow>[];
   loading: boolean;
   editable: boolean;
+  /** The grid shows the file's own row order and may be edited: fill handle and formula editor. */
   physicalView: boolean;
   autoSave: boolean;
   resetChangesKey: number;

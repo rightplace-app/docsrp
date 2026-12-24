@@ -22,8 +22,14 @@ export interface SyncStatus {
   lastSyncedAtMs?: number | null;
   code?: string | null;
   massDelete?: MassDeleteHold;
+  /** With `massDelete`, for its owner: other people have this Docs and would lose the files too. */
+  sharedWithOthers?: true;
+  /** Somebody else's Docs: its sync is the owner's, so nothing here can be merged, separated or repaired. */
+  shared?: true;
   /** While `starting` on a first sync: the bytes of the current download step. */
   firstSync?: { doneBytes: number; totalBytes: number };
+  /** Somebody else's Docs: the folder beside it with what changed only on this computer, while files lie there. */
+  aside?: { path: string; files: number };
 }
 
 export type FileSyncState = "synced" | "pending" | "conflict" | "local_only" | "removed";
@@ -96,6 +102,12 @@ export const FOLDER_TAKEN = "resource_sync_folder_taken";
 export const UPDATE_REQUIRED = "sync_v4_update_required";
 /** A joined folder is not attached yet: every resourceRoot op is refused with this until the first import ends. */
 export const JOIN_PENDING = "resource_sync_join_pending";
+/** Somebody else's Docs without a connection, also shortly at every start: nothing is wrong with the folder. */
+export const SHARED_OFFLINE = "resource_shared_offline";
+/** Somebody else's Docs: the folder has to go beside its place, and a program has a file of it open. It is tried again by itself. */
+export const SHARED_FILE_BUSY = "resource_shared_file_busy";
+/** The same, while another Applet of the project cannot be read: its folder may lie in this one. */
+export const SHARED_APPLET_UNREAD = "resource_shared_applet_unread";
 export const FOLDER_OUTSIDE_PROJECT = "resource_sync_folder_outside_project";
 export const FOLDER_MOVED = "resource_sync_folder_moved";
 /** The widest page the host answers (W3b: 200 by default, 500 at most). */
@@ -137,14 +149,15 @@ export function sdkSyncClient(sdk: unknown): DocsSyncClient | null {
 /**
  * Whether this Resource's join is held by a same-name folder with other files. Read BEFORE the first open
  * initialises the folder: a held folder must not be written until the user confirms. Any failure or a host
- * without the surface answers false, so existing Resources open exactly as before.
+ * without the surface answers false, so existing Resources open exactly as before. So does somebody else's
+ * Docs: there is nothing to confirm, and its files are here.
  */
 export async function isFolderTakenHeld(sdk: unknown): Promise<boolean> {
   try {
     const rs = (sdk as { resourceSync?: SdkResourceSync } | null | undefined)?.resourceSync;
     if (!rs?.status || !rs.folderOccupancy || !rs.requestMerge) return false;
     const status = await rs.status();
-    return status?.state === "blocked" && status.code === FOLDER_TAKEN;
+    return status?.state === "blocked" && status.code === FOLDER_TAKEN && !status.shared;
   } catch {
     return false;
   }
@@ -231,7 +244,7 @@ export async function readFileStateChanges(client: DocsSyncClient, view: FileSta
 
 // ── What the screens show ──────────────────────────────────────
 
-export type StatusKind = "synced" | "syncing" | "off" | "paused" | "turnedOffElsewhere";
+export type StatusKind = "synced" | "syncing" | "off" | "offline" | "paused" | "turnedOffElsewhere";
 export type SyncScreen = "massDelete" | "rootUnavailable" | "folderTaken" | "folderStopped" | "historyUnreadable" | "updateRequired" | null;
 
 export interface StatusView {
@@ -254,7 +267,8 @@ export function statusView(status: SyncStatus, files: FileStatesView): StatusVie
     return { kind: "off", on: false, screen: null, firstEnable };
   }
   if (status.state === "blocked") {
-    if (status.code === FOLDER_TAKEN) return { kind: "paused", on: true, screen: "folderTaken", firstEnable: false };
+    if (status.code === SHARED_OFFLINE) return { kind: "offline", on: true, screen: null, firstEnable: false };
+    if (status.code === FOLDER_TAKEN && !status.shared) return { kind: "paused", on: true, screen: "folderTaken", firstEnable: false };
     if (status.code === UPDATE_REQUIRED) return { kind: "paused", on: true, screen: "updateRequired", firstEnable: false };
     if (status.code === FOLDER_OUTSIDE_PROJECT || status.code === FOLDER_MOVED) {
       return {

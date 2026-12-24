@@ -494,10 +494,11 @@ export default function PdfViewer({
     setPlacement(null);
   }, [placement, pagePts, onUtility, path, pageNum]);
 
-  // Drop any in-progress placement when the page or document changes.
+  // Drop any in-progress placement when the page or document changes, or can no longer be edited.
+  const editable = !!onUtility;
   useEffect(() => {
     cancelPlacement();
-  }, [path, pageNum, cancelPlacement]);
+  }, [path, pageNum, editable, cancelPlacement]);
 
   // Hold Space to enter pan mode (Figma-style). Ignore when typing / on a
   // control so Space still activates buttons and types spaces.

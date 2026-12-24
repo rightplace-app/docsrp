@@ -12,6 +12,9 @@ import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { useBridgedAtomEffect } from "@rightplace/applet-sdk/v2";
 import PdfViewer from "./PdfViewer.js";
 import { resolveMethods } from "./pdfMethods.js";
+import { isReadOnly, useReadOnly } from "../lib/read-only.js";
+import { sha256BytesHex } from "../lib/guarded-write.js";
+import { CHANGED_BY_OTHER_NOTICE } from "../lib/changed-by-other.js";
 import {
   PDF_EDITED_KEY,
   PDF_FOLDER_CHANGED_KEY,
@@ -46,6 +49,8 @@ interface Props {
   onSaved?: () => void;
   /** Bumped by DocsEditorPanel when ⌘F fires — forwarded to the viewer. */
   findNonce?: number;
+  /** Bumped by DocsEditorPanel when somebody else may have changed the file. */
+  diskRevision?: number;
 }
 
 export default function PdfDocPanel({
@@ -56,8 +61,10 @@ export default function PdfDocPanel({
   onFolderChanged,
   onSaved,
   findNonce,
+  diskRevision,
 }: Props) {
   const resourceId = (ctx as unknown as { resourceId?: string }).resourceId ?? "";
+  const readOnly = useReadOnly();
 
   // ── Undo/redo (session-only snapshot history) ────────────────────────────
   // Each entry is a full-file snapshot + the rotation accumulator at that point
@@ -73,6 +80,12 @@ export default function PdfDocPanel({
   const [dirty, setDirty] = useState(false);
   const [rotation, setRotation] = useState(0);
   const [viewerRev, setViewerRev] = useState(0);
+  // SHA-256 of the file as this panel last read or wrote it: an undo writes only over those bytes.
+  const diskShaRef = useRef<string | null>(null);
+  // Somebody else changed the file under unsaved history: the next snapshot starts a new one.
+  const outsideRef = useRef(false);
+  const busyRef = useRef(false);
+  const [notice, setNotice] = useState<string | null>(null);
 
   const syncUndoState = useCallback(() => {
     setCanUndo(historyIdxRef.current > 0);
@@ -101,12 +114,59 @@ export default function PdfDocPanel({
     }
   }, [ctx, path, basePath]);
 
+  const readDisk = useCallback(async () => {
+    const b64 = await readOpenB64();
+    return b64 == null ? null : { b64, sha: await sha256BytesHex(b64ToBytes(b64)) };
+  }, [readOpenB64]);
+
+  // Drop the history: the file as it is now is the new "as opened".
+  const startOver = useCallback((disk: { b64: string; sha: string }) => {
+    diskShaRef.current = disk.sha;
+    outsideRef.current = false;
+    historyRef.current = [{ label: "Opened", b64: disk.b64, rotation: 0 }];
+    historyIdxRef.current = 0;
+    savedIdxRef.current = 0;
+    rotationRef.current = 0;
+    setRotation(0);
+    syncUndoState();
+  }, [syncUndoState]);
+
+  // Before an edit of our own: an earlier snapshot must not take back what somebody else saved.
+  const noticeOutsideChange = useCallback(async () => {
+    const disk = await readDisk();
+    if (!disk || !diskShaRef.current || disk.sha === diskShaRef.current) return;
+    startOver(disk);
+    setViewerRev((r) => r + 1);
+  }, [readDisk, startOver]);
+
+  const seenRevision = useRef(diskRevision);
+  useEffect(() => {
+    if (seenRevision.current === diskRevision) return;
+    seenRevision.current = diskRevision;
+    void (async () => {
+      const disk = await readDisk();
+      if (!disk || busyRef.current || !diskShaRef.current || disk.sha === diskShaRef.current) return;
+      if (historyIdxRef.current !== savedIdxRef.current) {
+        outsideRef.current = true;
+        return;
+      }
+      startOver(disk);
+      setViewerRev((r) => r + 1);
+    })();
+  }, [diskRevision, readDisk, startOver]);
+
   // Append a snapshot of the (already-mutated) open file, labelled `label`.
   // Drops any redo tail and caps depth. No-op if the baseline isn't seeded yet.
   const appendSnapshot = useCallback(
     async (label: string) => {
-      const b64 = await readOpenB64();
-      if (b64 == null) return;
+      const disk = await readDisk();
+      if (!disk) return;
+      if (outsideRef.current) {
+        startOver(disk);
+        return;
+      }
+      diskShaRef.current = disk.sha;
+      const b64 = disk.b64;
       const arr = historyRef.current.slice(0, historyIdxRef.current + 1);
       arr.push({ label, b64, rotation: rotationRef.current });
       while (arr.length > MAX_HISTORY) arr.shift();
@@ -114,45 +174,71 @@ export default function PdfDocPanel({
       historyIdxRef.current = arr.length - 1;
       syncUndoState();
     },
-    [readOpenB64, syncUndoState],
+    [readDisk, startOver, syncUndoState],
   );
 
   // Write a snapshot's bytes back to the open file + restore its rotation
-  // accumulator, then bump the viewer so it re-fetches.
+  // accumulator, then bump the viewer so it re-fetches. False: nothing was written.
   const restoreSnapshot = useCallback(
     async (entry: { b64: string; rotation: number }) => {
       const m = resolveMethods(ctx);
+      const expected = diskShaRef.current;
+      const data = b64ToBytes(entry.b64);
+      const written = await sha256BytesHex(data);
       try {
         await m["@rightplace/docs.writeBinary"]({
           path,
           basePath,
-          data: Array.from(b64ToBytes(entry.b64)),
+          data: Array.from(data),
+          ...(expected ? { expectedSha256: expected } : {}),
         });
       } catch (e) {
-        console.error("[docs/pdf] undo/redo restore failed:", e);
-        return;
+        const disk = await readDisk();
+        if (!disk || disk.sha !== written) {
+          if (disk && expected && disk.sha !== expected) {
+            startOver(disk);
+            setViewerRev((r) => r + 1);
+            setNotice(CHANGED_BY_OTHER_NOTICE);
+          } else {
+            console.error("[docs/pdf] undo/redo restore failed:", e);
+          }
+          return false;
+        }
       }
+      diskShaRef.current = written;
       rotationRef.current = entry.rotation;
       setRotation(entry.rotation);
       setViewerRev((r) => r + 1);
       announce();
+      return true;
     },
-    [ctx, path, basePath, announce],
+    [ctx, path, basePath, announce, readDisk, startOver],
   );
 
+  // One restore at a time: a second one would expect the bytes the first is replacing.
+  const restoreAt = useCallback(async (index: number) => {
+    if (busyRef.current) return false;
+    busyRef.current = true;
+    try {
+      return await restoreSnapshot(historyRef.current[index]);
+    } finally {
+      busyRef.current = false;
+    }
+  }, [restoreSnapshot]);
+
   const undo = useCallback(async () => {
-    if (historyIdxRef.current <= 0) return;
-    historyIdxRef.current -= 1;
-    await restoreSnapshot(historyRef.current[historyIdxRef.current]);
+    const index = historyIdxRef.current - 1;
+    if (index < 0 || !(await restoreAt(index))) return;
+    historyIdxRef.current = index;
     syncUndoState();
-  }, [restoreSnapshot, syncUndoState]);
+  }, [restoreAt, syncUndoState]);
 
   const redo = useCallback(async () => {
-    if (historyIdxRef.current >= historyRef.current.length - 1) return;
-    historyIdxRef.current += 1;
-    await restoreSnapshot(historyRef.current[historyIdxRef.current]);
+    const index = historyIdxRef.current + 1;
+    if (index >= historyRef.current.length || !(await restoreAt(index))) return;
+    historyIdxRef.current = index;
     syncUndoState();
-  }, [restoreSnapshot, syncUndoState]);
+  }, [restoreAt, syncUndoState]);
 
   // Save = checkpoint the current state as "saved" (write-through: the file
   // already holds these bytes, so this just moves the marker + clears dirty).
@@ -161,15 +247,19 @@ export default function PdfDocPanel({
     syncUndoState();
   }, [syncUndoState]);
 
+  // A lowered role ends the editing: what was changed is in the file, and nothing can take it back.
+  useEffect(() => {
+    if (readOnly && historyIdxRef.current !== savedIdxRef.current) save();
+  }, [readOnly, save]);
+
   // Discard = revert to the saved snapshot and drop the edits made since.
   const discard = useCallback(async () => {
     const savedIdx = savedIdxRef.current;
-    if (historyIdxRef.current === savedIdx) return;
-    await restoreSnapshot(historyRef.current[savedIdx]);
+    if (historyIdxRef.current === savedIdx || !(await restoreAt(savedIdx))) return;
     historyRef.current = historyRef.current.slice(0, savedIdx + 1);
     historyIdxRef.current = savedIdx;
     syncUndoState();
-  }, [restoreSnapshot, syncUndoState]);
+  }, [restoreAt, syncUndoState]);
 
   // Seed the baseline (index 0 = file as opened) on mount so the first edit is
   // undoable. Keyed by path in the parent, so this runs once per open PDF.
@@ -182,19 +272,20 @@ export default function PdfDocPanel({
     setCanUndo(false);
     setCanRedo(false);
     setDirty(false);
+    setNotice(null);
+    diskShaRef.current = null;
+    outsideRef.current = false;
     if (!path.toLowerCase().endsWith(".pdf")) return;
     let cancelled = false;
     void (async () => {
-      const b64 = await readOpenB64();
-      if (cancelled || b64 == null) return;
-      historyRef.current = [{ label: "Opened", b64, rotation: 0 }];
-      historyIdxRef.current = 0;
-      syncUndoState();
+      const disk = await readDisk();
+      if (cancelled || !disk) return;
+      startOver(disk);
     })();
     return () => {
       cancelled = true;
     };
-  }, [path, readOpenB64, syncUndoState]);
+  }, [path, readDisk, startOver]);
 
   // The pages widget mutated the open doc in place (delete/reorder) → snapshot.
   useBridgedAtomEffect<PdfEdited | null>(PDF_EDITED_KEY, (msg) => {
@@ -211,7 +302,7 @@ export default function PdfDocPanel({
   // ⌘Z / ⌘⇧Z undo/redo, ⌘S save (ignored while typing in a field).
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (!(e.metaKey || e.ctrlKey)) return;
+      if (!(e.metaKey || e.ctrlKey) || isReadOnly()) return;
       const t = e.target as HTMLElement | null;
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.isContentEditable)) return;
       const key = e.key.toLowerCase();
@@ -233,6 +324,8 @@ export default function PdfDocPanel({
   // /Rotate, so we pass the new absolute target and snapshot it.
   const rotateCurrent = useCallback(
     async (delta: number) => {
+      await noticeOutsideChange();
+      busyRef.current = true;
       const next = (((rotationRef.current + delta) % 360) + 360) % 360;
       rotationRef.current = next;
       setRotation(next);
@@ -250,9 +343,10 @@ export default function PdfDocPanel({
       }
       setViewerRev((r) => r + 1);
       await appendSnapshot("Rotate");
+      busyRef.current = false;
       announce();
     },
-    [ctx, path, basePath, appendSnapshot, announce],
+    [ctx, path, basePath, appendSnapshot, announce, noticeOutsideChange],
   );
 
   // Document-level utilities (header "PDF Utilities" dropdown / placement).
@@ -271,6 +365,8 @@ export default function PdfDocPanel({
         addText: "Add text",
         __addImage: "Add image",
       };
+      if (inPlaceLabel[verb]) await noticeOutsideChange();
+      busyRef.current = true;
       let ok = true;
       try {
         if (verb === "__extractText") {
@@ -322,27 +418,34 @@ export default function PdfDocPanel({
         // In-place ops mutate the OPEN doc — force the viewer to re-fetch.
         setViewerRev((r) => r + 1);
       }
+      busyRef.current = false;
       onFolderChanged?.();
       announce();
     },
-    [ctx, basePath, appendSnapshot, onFolderChanged, announce],
+    [ctx, basePath, appendSnapshot, onFolderChanged, announce, noticeOutsideChange],
   );
 
   return (
-    <div className="comp-docs-pdf flex h-full w-full min-w-0 bg-background">
+    <div className="comp-docs-pdf relative flex h-full w-full min-w-0 bg-background">
+      {notice && (
+        <div role="status" className="comp-docs-pdf__notice absolute inset-x-0 bottom-0 z-20 flex items-center gap-2 border-t border-header-border bg-background px-2 py-1">
+          <span className="flex-1">{notice}</span>
+          <button type="button" aria-label="Dismiss message" onClick={() => setNotice(null)}>×</button>
+        </div>
+      )}
       <PdfViewer
         ctx={ctx}
         path={path}
         basePath={basePath}
         reloadToken={viewerRev}
         onRefresh={onFolderChanged}
-        onRotate={rotateCurrent}
-        onUtility={runUtility}
-        onUndo={undo}
+        onRotate={readOnly ? undefined : rotateCurrent}
+        onUtility={readOnly ? undefined : runUtility}
+        onUndo={readOnly ? undefined : undo}
         onRedo={redo}
         canUndo={canUndo}
         canRedo={canRedo}
-        dirty={dirty}
+        dirty={dirty && !readOnly}
         onSave={save}
         onDiscard={discard}
         rotation={rotation}

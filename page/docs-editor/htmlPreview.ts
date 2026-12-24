@@ -71,6 +71,33 @@ export function resolveHtmlPreviewLink(href: string, filePath: string, folderPat
   return path && /\.html?$/i.test(path) ? path : null;
 }
 
+/** Script elements, handler attributes and self-reloads, out of the preview copy. */
+function removeScripts(parsed: Document): void {
+  for (const element of Array.from(parsed.querySelectorAll('script, meta[http-equiv]'))) {
+    if (element.localName === "script" || /^refresh$/i.test(element.getAttribute("http-equiv") ?? "")) {
+      element.parentNode?.removeChild(element);
+    }
+  }
+  for (const element of Array.from(parsed.querySelectorAll("*"))) {
+    for (const { name } of Array.from(element.attributes)) {
+      if (/^on/i.test(name)) element.removeAttribute(name);
+    }
+  }
+}
+
+/**
+ * Lets `controller` run and no script of the document. The preview host draws the document with a
+ * script of its own, so the frame keeps `allow-scripts`; this policy stands first in the document,
+ * before anything of it is parsed, and admits only the one script with its random nonce.
+ */
+export function blockDocumentScripts(html: string, controller: string): string {
+  const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const head = `<meta http-equiv="Content-Security-Policy" content="script-src 'nonce-${nonce}'">`
+    + controller.replace("<script>", `<script nonce="${nonce}">`);
+  const doctype = /^(?:\s|<!--[\s\S]*?-->)*<!doctype[^>]*>/i.exec(html)?.[0] ?? "";
+  return doctype + head + html.slice(doctype.length);
+}
+
 type PreviewAsset = { token: string; source: string; type: "script" | "style" };
 
 export async function prepareHtmlPreview(
@@ -79,6 +106,7 @@ export async function prepareHtmlPreview(
   folderPath: string,
   readText: (path: string) => Promise<string>,
   readImage: (path: string) => Promise<string> = (path) => fileDataUrl(path, folderPath),
+  { scripts = true }: { scripts?: boolean } = {},
 ): Promise<{ html: string; assets: PreviewAsset[]; missing: boolean }> {
   // This parser has no browser context. Parsing never executes content or requests URLs.
   const parsed = createDocument(html);
@@ -101,6 +129,7 @@ export async function prepareHtmlPreview(
     const hash = link.indexOf("#");
     return token + (hash < 0 ? "" : encodeURI(link.slice(hash)).replace(/'/g, "%27"));
   };
+  if (!scripts) removeScripts(parsed);
   rewriteDocumentImages(parsed, imageFrom(filePath));
   const locations = Array.from(parsed.querySelectorAll('script[src], link[rel~="stylesheet"][href]' ))
     .map((element) => {

@@ -68,6 +68,7 @@ import {
   FieldConfigModal,
 } from "../components/typedColumns.js";
 import { useCsvFileView } from "../lib/use-csv-file-view.js";
+import { READ_ONLY_NOTICE, useReadOnly } from "../../lib/read-only.js";
 import { buildFormatMenu } from "../lib/buildFormatMenu.js";
 import { copyContext, contextRecipe, rowRuns, sheetContext, type SheetSelection } from "../../lib/copy-context.js";
 import { installSelectionDrag, type SelectionDrag } from "../lib/selection-drag.js";
@@ -301,7 +302,12 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     // Cross-applet pane navigation isn't surfaced through the SDK yet.
     // Link-to-browser tab seeding (the only call site) is a no-op for now.
   }, []);
-  const showToast = useToast();
+  const toast = useToast();
+  // A change refused to a Viewer says the quiet sentence alone, not that something failed.
+  const showToast = useCallback((shown: Parameters<typeof toast>[0]) => {
+    toast(shown.message === READ_ONLY_NOTICE ? { title: READ_ONLY_NOTICE, severity: "info" } : shown);
+  }, [toast]);
+  const readOnly = useReadOnly();
   const confirm = useConfirm();
   // Persisted UI state — backed by `defineAppletState` atoms via the
   // SpreadsheetViewProviderShell wrapper. Plain `useAtom` resolves to
@@ -507,9 +513,11 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
         void saveDeviceColWidths(ctx, deviceFile, next);
         return;
       }
+      // The layout file is the owner's: a Viewer's width lasts while the sheet is open.
+      if (readOnly) return;
       void runPendingViewOperation(() => setColWidth(col, Math.round(width)));
     },
-    [ctx, deviceFile, runPendingViewOperation, setColWidth],
+    [ctx, deviceFile, readOnly, runPendingViewOperation, setColWidth],
   );
 
   const handleSaveView = useCallback(
@@ -1183,7 +1191,9 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     ];
 
     const typedColumns = new Map(buildTypedColumns(fieldSchema ?? [], {
-      onRenameField: (col, name) => void saveColumnConfiguration(col, { name }).catch(reportColumnError),
+      ...(readOnly ? {} : {
+        onRenameField: (col, name) => void saveColumnConfiguration(col, { name }).catch(reportColumnError),
+      }),
     }).map((column) => [column.id, column]));
 
     for (let c = 0; c < displayGrid.colCount; c++) {
@@ -1246,7 +1256,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     }
 
     return cols;
-  }, [displayGrid, fieldSchema, saveColumnConfiguration, reportColumnError, capabilities.cellStyles, deviceWidths, handleLinkMouseEnter, handleLinkMouseLeave]);
+  }, [displayGrid, fieldSchema, readOnly, saveColumnConfiguration, reportColumnError, capabilities.cellStyles, deviceWidths, handleLinkMouseEnter, handleLinkMouseLeave]);
 
   const changeGridStructure = useCallback(async (
     operation: "insertRows" | "deleteRows" | "insertCols" | "deleteCols",
@@ -1346,6 +1356,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
   }, [copyRpidItems, selectedCells]);
 
   const cellContextMenu = useCallback((selection: { rowKey: string | null; columnId: string }): ContextMenuItem[] => {
+    if (readOnly) return cellRpidItems(selection.rowKey, selection.columnId);
     const formattingItems = capabilities.cellStyles ? formatContextMenu() : turnOnFormattingMenu?.() ?? [];
     if (selection.rowKey === null) return formattingItems;
     const row = Number(selection.rowKey);
@@ -1357,7 +1368,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
       { label: "Delete row", icon: Trash2, danger: true, onAction: () => void changeGridStructure("deleteRows", row, 1) },
       ...formattingItems,
     ];
-  }, [capabilities.cellStyles, cellRpidItems, changeGridStructure, formatContextMenu, turnOnFormattingMenu]);
+  }, [readOnly, capabilities.cellStyles, cellRpidItems, changeGridStructure, formatContextMenu, turnOnFormattingMenu]);
 
   const [editingField, setEditingField] = useState<ColumnSchema | null>(null);
 
@@ -1367,10 +1378,12 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     const field = fieldSchema?.find((entry) => entry.colIndex === col);
     const selected = selectedCells();
     const lastRow = Math.max(0, (displayGridRef.current?.rowCount ?? 1) - 1);
+    const rpid = copyRpidItems(selected?.allRows && col >= selected.cols.from && col <= selected.cols.to
+      ? selected
+      : { rows: [{ from: 0, to: lastRow }], cols: { from: col, to: col }, allRows: true });
+    if (readOnly) return rpid;
     const items: ContextMenuItem[] = [
-      ...copyRpidItems(selected?.allRows && col >= selected.cols.from && col <= selected.cols.to
-        ? selected
-        : { rows: [{ from: 0, to: lastRow }], cols: { from: col, to: col }, allRows: true }),
+      ...rpid,
       { label: "Edit column", icon: Settings2, onAction: () => setEditingField(field ?? {
         id: "", colIndex: col, name: columnId, type: "text",
         options: {}, sortOrder: col, isPrimary: false, createdAt: 0, updatedAt: 0,
@@ -1386,7 +1399,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
       });
     }
     return items;
-  }, [fieldSchema, changeGridStructure, saveColumnConfiguration, reportColumnError, selectedCells, copyRpidItems]);
+  }, [readOnly, fieldSchema, changeGridStructure, saveColumnConfiguration, reportColumnError, selectedCells, copyRpidItems]);
 
   const tableRows = useMemo(() => {
     if (!displayGrid) return [];
@@ -1859,7 +1872,8 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
   cellStylesRef.current = capabilities.cellStyles;
 
   useEffect(() => {
-    if (sheetFileMissing) return;
+    // Save, undo and the style shortcuts all change the file.
+    if (sheetFileMissing || readOnly) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (!e.metaKey && !e.ctrlKey) return;
 
@@ -1897,7 +1911,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     };
     document.addEventListener("keydown", onKeyDown);
     return () => document.removeEventListener("keydown", onKeyDown);
-  }, [sheetFileMissing]);
+  }, [sheetFileMissing, readOnly]);
 
   // ── Link hover handlers ─────────────────────────────────────────────
   const handleLinkPopupEnter = useCallback(() => {
@@ -2068,7 +2082,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     <div className="page-spreadsheet flex h-full flex-col select-none bg-background" data-applet-visibility={appletVisibility}>
       {sheetFileMissing && (
         <p role="status" className="page-spreadsheet__file-missing shrink-0 border-b border-border px-3 py-2">
-          This CSV file was moved or deleted. Editing will resume if the file returns.
+          This CSV file was moved or deleted.{!readOnly && " Editing will resume if the file returns."}
         </p>
       )}
       {csvView.failure && (
@@ -2116,7 +2130,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
           onSetDateFormat={handleSetDateFormat}
         />
 
-        {editingField && (
+        {editingField && !readOnly && (
           <FieldConfigModal
             field={editingField}
             onSave={(patch) => saveColumnConfiguration(editingField.colIndex, patch)}
@@ -2137,8 +2151,8 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
               data={tableRows}
               columns={columns}
               loading={loading || (csvView.loading && !csvView.rowIndices)}
-              editable={!viewUnavailable}
-              physicalView={!csvView.active}
+              editable={!viewUnavailable && !readOnly}
+              physicalView={!csvView.active && !readOnly}
               autoSave={autoSave}
               resetChangesKey={resetChangesKey}
               initialProps={initialPropsForSheet}
@@ -2172,12 +2186,12 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
           onEditCancel={() => setLinkEditing(false)}
           onOpen={handleLinkOpen}
           onCopy={handleLinkCopy}
-          onEditStart={handleLinkEditStart}
-          onRemove={handleLinkRemove}
+          onEditStart={readOnly ? undefined : handleLinkEditStart}
+          onRemove={readOnly ? undefined : handleLinkRemove}
         />
 
         {/* Add rows bar — only when scrolled to bottom */}
-        {scrolledToBottom && (
+        {scrolledToBottom && !readOnly && (
           <div className="spreadsheet-add-rows flex items-center shrink-0 border-t border-border px-3 gap-2" style={{ height: 'var(--toolbar-height)' }}>
             <button
               className="spreadsheet-add-rows__btn text-primary hover:underline"

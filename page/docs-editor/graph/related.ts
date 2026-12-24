@@ -4,7 +4,8 @@ import type { NoteGraph } from "../adapter/types.js";
 export type Direction = "to" | "from" | "both";
 export interface GraphActions {
   preview(id: string): Promise<string>;
-  onLink(ids: string[], direction: Direction): Promise<void>;
+  /** Absent where notes can only be read: the graph then offers no linking. */
+  onLink?(ids: string[], direction: Direction): Promise<void>;
 }
 
 export function planLinks(graph: NoteGraph, current: string, ids: string[], direction: Direction) {

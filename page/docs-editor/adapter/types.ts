@@ -104,7 +104,7 @@ export interface DocsDataSource {
     expectedSha256?: string;
     overwrite?: boolean;
   }): Promise<void>;
-  writeBinary(args: { path: string; basePath: string; data: number[] }): Promise<void>;
+  writeBinary(args: { path: string; basePath: string; data: number[]; expectedSha256?: string }): Promise<void>;
   writeNewBinary(args: { path: string; basePath: string; data: number[] }): Promise<string>;
   /** One Spreadsheet engine command on a `.csv` file (restored Spreadsheet). */
   runSheetCommand(args: {

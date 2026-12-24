@@ -162,6 +162,25 @@ fn init_keeps_the_sync_join_pending_code() {
     assert_eq!(error.code.as_deref(), Some("failed"));
 }
 
+/// A Viewer's write: Core refuses it, and its code reaches the page (not `failed`).
+#[test]
+fn a_refused_write_keeps_the_read_only_code() {
+    use rp_applet_guest::testing::set_op_handler_with_details;
+    set_realm(rp_applet_guest::Realm::Shared);
+    set_op_handler_with_details(|op, _| match op {
+        "localFs.openResourceRoot" => Ok(json!({ "rootGrantId": "G1" })),
+        "localFs.resourceRoot.writeText" => Err((
+            "failed".into(),
+            "resource_read_only".into(),
+            Some(json!({ "kind": "native-capability", "code": "resource_read_only" })),
+        )),
+        other => panic!("unexpected operation {other}"),
+    });
+    let params = json!({ "path": "/p/docs/note.md", "basePath": "/p/docs", "content": "x" });
+    let error = files::write_file(&ctx(), params).unwrap_err();
+    assert_eq!(error.code.as_deref(), Some("resource_read_only"));
+}
+
 #[test]
 fn list_entries_keeps_file_size_and_modification_times() {
     set_realm(rp_applet_guest::Realm::Shared);
@@ -178,4 +197,46 @@ fn list_entries_keeps_file_size_and_modification_times() {
         { "id": "/p/docs/sub", "name": "sub", "type": "folder", "modifiedAt": 1700000000001u64 },
         { "id": "/p/docs/note.md", "name": "note.md", "type": "file", "size": 12, "modifiedAt": 1700000000000u64 },
     ]));
+}
+
+/// Somebody else's Docs (`welcome: false`): an empty folder gets the markers and no welcome note.
+#[test]
+fn init_resource_without_welcome_writes_only_the_markers() {
+    set_realm(rp_applet_guest::Realm::Shared);
+    let written: std::rc::Rc<std::cell::RefCell<Vec<String>>> = Default::default();
+    let seen = written.clone();
+    set_op_handler(move |op, args| Ok(match op {
+        "localFs.openResourceRoot" => json!({ "rootGrantId": "G1" }),
+        "resource.getConfig" => json!({}),
+        "localFs.resourceRoot.exists" => json!(false),
+        "localFs.resourceRoot.listEntries" => json!([]),
+        "localFs.resourceRoot.writeText" => {
+            seen.borrow_mut().push(args["path"].as_str().unwrap().to_owned());
+            serde_json::Value::Null
+        }
+        // The per-Resource lock and the clock are answered as absent values.
+        _ => serde_json::Value::Null,
+    }));
+    files::init_resource(&ctx(), json!({ "resourceId": "R1", "resourceName": "Notes", "welcome": false })).unwrap();
+    assert_eq!(*written.borrow(), vec![".index-html-seeded", ".rightplacedoc"]);
+}
+
+/// A snapshot written back (PDF and Word undo) passes the hash Core compares.
+#[test]
+fn a_binary_write_passes_the_expected_hash() {
+    set_realm(rp_applet_guest::Realm::Shared);
+    let hashes: std::rc::Rc<std::cell::RefCell<Vec<serde_json::Value>>> = Default::default();
+    let seen = hashes.clone();
+    set_op_handler(move |op, args| Ok(match op {
+        "localFs.openResourceRoot" => json!({ "rootGrantId": "G1" }),
+        "localFs.resourceRoot.writeBinary" => {
+            seen.borrow_mut().push(args["expectedSha256"].clone());
+            serde_json::Value::Null
+        }
+        _ => serde_json::Value::Null,
+    }));
+    let base = json!({ "path": "/p/docs/a.docx", "basePath": "/p/docs", "base64": "AA==", "data": [0], "expectedSha256": "abc" });
+    files::write_base64(&ctx(), base.clone()).unwrap();
+    files::write_binary(&ctx(), base).unwrap();
+    assert_eq!(*hashes.borrow(), vec![json!("abc"), json!("abc")]);
 }

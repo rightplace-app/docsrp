@@ -31,13 +31,14 @@ pub struct Root<'a> {
     grant: String,
 }
 
-/// An operation's error as the method's, keeping Core's sync refusal code
-/// (`resource_sync_join_pending` while a joined folder is still arriving).
+/// An operation's error as the method's, keeping the codes of Core's refusals the
+/// page answers in its own way: the sync ones (`resource_sync_join_pending` while a
+/// joined folder is still arriving) and `resource_read_only` (a Viewer's folder).
 /// The guest's own conversion reports such a refusal as `failed`, and the
-/// page needs the code to show "Syncing" instead of an error.
+/// page needs the code to show "Syncing" or its quiet line instead of an error.
 pub fn op_error(error: OpError) -> MethodError {
     match error.owner_code() {
-        Some(code) if code.starts_with("resource_sync_") => MethodError::coded(code.to_owned(), error.message),
+        Some(code) if code.starts_with("resource_sync_") || code == "resource_read_only" => MethodError::coded(code.to_owned(), error.message),
         _ => error.into(),
     }
 }

@@ -2,7 +2,7 @@
 import { describe, expect, it, vi } from "vitest";
 import { createElement } from "react";
 import { renderToStaticMarkup } from "react-dom/server";
-import { DocsMassDelete, DocsRootUnavailable, DocsSyncBadge } from "./DocsSyncScreens";
+import { DocsAsideLine, DocsMassDelete, DocsRootUnavailable, DocsSyncBadge } from "./DocsSyncScreens";
 import { SYNC_STRINGS } from "../lib/sync-status-strings";
 
 const markup = (el: ReturnType<typeof createElement>) => renderToStaticMarkup(el).replace(/&#x27;/g, "'");
@@ -26,6 +26,12 @@ describe("Docs sync screens", () => {
     expect(html).toContain(SYNC_STRINGS.rootUnavailable.title);
     expect(html).toContain(SYNC_STRINGS.rootUnavailable.body);
     expect(html).not.toContain("<button");
+  });
+
+  it("the in-page file list says how many files only this computer has, with a button to their folder", () => {
+    const html = markup(createElement(DocsAsideLine, { files: 1, onOpen: vi.fn() }));
+    expect(html).toContain(">1 file only on this computer<");
+    expect(html).toContain('aria-label="Open folder"');
   });
 
   it("tree marks", () => {

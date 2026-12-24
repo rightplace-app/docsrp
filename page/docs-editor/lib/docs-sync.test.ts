@@ -17,7 +17,7 @@ import {
   type FileStatesParams,
 } from "./docs-sync";
 import { FIXTURE_STATUS, createFixtureSyncClient } from "./docs-sync-fixture";
-import { SYNC_STRINGS, fill } from "./sync-status-strings";
+import { SYNC_STRINGS, asideText, fill } from "./sync-status-strings";
 
 function pagedClient(pages: Record<string, FileStatesAnswer>, calls: FileStatesParams[]): DocsSyncClient {
   const base = createFixtureSyncClient("syncing");
@@ -93,6 +93,10 @@ describe("status view", () => {
     expect(statusView(FIXTURE_STATUS.blocked_mass_delete_held, full)).toMatchObject({ kind: "paused", screen: "massDelete" });
     expect(statusView(FIXTURE_STATUS.blocked_root_unavailable, full)).toMatchObject({ kind: "paused", screen: "rootUnavailable" });
     expect(statusView(FIXTURE_STATUS.blocked_permission_needed, full)).toMatchObject({ kind: "paused", screen: null });
+  });
+
+  it("somebody else's Docs without a connection is offline, not paused", () => {
+    expect(statusView(FIXTURE_STATUS.blocked_shared_offline, full)).toEqual({ kind: "offline", on: true, screen: null, firstEnable: false });
   });
 
   it("gives each tree row its mark", () => {
@@ -174,6 +178,10 @@ describe("mass delete", () => {
   });
 });
 
+it("counts the files that only this computer has", () => {
+  expect([1, 3].map(asideText)).toEqual(["1 file only on this computer", "3 files only on this computer"]);
+});
+
 describe("sdk client", () => {
   it("is null until the host has the whole surface", () => {
     expect(sdkSyncClient({})).toBeNull();
@@ -238,6 +246,9 @@ describe("folder placement", () => {
     expect(statusView({ enabled: true, state: "blocked", code: "resource_sync_folder_outside_project" }, files)).toMatchObject({ kind: "paused", screen: "folderStopped", stopped: "outside" });
     expect(statusView({ enabled: true, state: "blocked", code: "resource_sync_folder_moved" }, files)).toMatchObject({ kind: "paused", screen: "folderStopped", stopped: "moved" });
     expect(statusView({ enabled: true, state: "blocked", code: "something_else" }, files).screen).toBeNull();
+    // Somebody else's Docs: there is nothing to merge.
+    expect(statusView({ enabled: true, state: "blocked", code: "resource_sync_folder_taken", shared: true }, files))
+      .toEqual({ kind: "paused", on: true, screen: null, firstEnable: false });
   });
 
   it("passes folderOccupancy and requestMerge through only when the host has both", () => {
@@ -260,6 +271,13 @@ describe("isFolderTakenHeld (read before the first open writes anything)", () =>
     expect(await isFolderTakenHeld(surface(held))).toBe(true);
     expect(await isFolderTakenHeld(surface(async () => ({ enabled: true, state: "syncing" })))).toBe(false);
     expect(await isFolderTakenHeld(surface(async () => ({ enabled: true, state: "blocked", code: "resource_sync_root_unavailable" })))).toBe(false);
+  });
+  it("is false for somebody else's Docs, whose files are here and which nobody can merge", async () => {
+    const shared = surface(async () => ({ ...(await held()), shared: true }));
+    expect(await isFolderTakenHeld(shared)).toBe(false);
+    const init = vi.fn(async () => {});
+    expect(await openUnlessHeld(shared, init)).toBe("opened");
+    expect(init).toHaveBeenCalledTimes(1);
   });
   it("is false (the Resource opens as today) without the surface, without the calls, or when status() fails", async () => {
     expect(await isFolderTakenHeld({})).toBe(false);

@@ -156,8 +156,9 @@ function Pill({ label, color }: { label: string; color?: string }) {
 
 export interface TypedColumnHandlers {
   /** Inline (double-click) rename from the header. Edit / delete / insert live
-   *  in the header context menu, wired separately at the page. */
-  onRenameField: (col: number, name: string) => void;
+   *  in the header context menu, wired separately at the page. Absent where
+   *  the sheet can only be read. */
+  onRenameField?: (col: number, name: string) => void;
 }
 
 /** Build SmartTable columns from the typed-column schema (already sorted by
@@ -378,7 +379,7 @@ function FieldHeader({
   onRename,
 }: {
   field: ColumnSchema;
-  onRename: (col: number, name: string) => void;
+  onRename?: (col: number, name: string) => void;
 }) {
   const def = fieldTypeDef(field.type);
   const Icon = def.icon;
@@ -388,11 +389,11 @@ function FieldHeader({
   const commit = () => {
     const next = draft.trim();
     setEditing(false);
-    if (next && next !== field.name) onRename(field.colIndex, next);
+    if (next && next !== field.name) onRename?.(field.colIndex, next);
     else setDraft(field.name);
   };
 
-  if (editing) {
+  if (editing && onRename) {
     return (
       <Input
         className="comp-spreadsheet-field-header__rename h-6"
@@ -414,11 +415,11 @@ function FieldHeader({
   return (
     <div
       className="comp-spreadsheet-field-header flex w-full items-center gap-1.5"
-      onDoubleClick={() => {
+      onDoubleClick={onRename && (() => {
         setDraft(field.name);
         setEditing(true);
-      }}
-      title={`${field.name} — double-click to rename, right-click for options`}
+      })}
+      title={onRename ? `${field.name} — double-click to rename, right-click for options` : field.name}
     >
       <Icon size={13} className="comp-spreadsheet-field-header__icon shrink-0 opacity-70" />
       <span className="comp-spreadsheet-field-header__name flex-1 truncate font-medium tracking-tight">

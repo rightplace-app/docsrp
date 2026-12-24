@@ -15,6 +15,7 @@ import {
   parseViewConfig, serializeViewConfig, isEmptyView, type ViewConfig,
 } from "../lib/viewConfig.js";
 import type { SheetView } from "../adapter/types.js";
+import { useReadOnly } from "../../lib/read-only.js";
 
 export interface ViewsMenuProps {
   sheetId: string | null;
@@ -34,6 +35,8 @@ export default function ViewsMenu({ sheetId, views, colCount, canSave, turnOnFor
   const [idMap, setIdMap] = useAtom(activeViewIdBySheetAtom);
   const [draft, setDraft] = useState<ViewConfig | null>(null);
   const [nameModal, setNameModal] = useState<NameModal>(null);
+  // A Viewer picks, filters and sorts; saving a view writes the sheet's layout file.
+  const readOnly = useReadOnly();
 
   if (!sheetId) return null;
 
@@ -101,20 +104,20 @@ export default function ViewsMenu({ sheetId, views, colCount, canSave, turnOnFor
           ))}
           {views.length > 0 && <DropdownMenuSeparator />}
           <DropdownMenuItem onSelect={() => setDraft(cfg)}>Filter &amp; sort…</DropdownMenuItem>
-          {canSave ? (
+          {readOnly ? null : canSave ? (
             <DropdownMenuItem onSelect={() => setNameModal({ mode: "saveAs", value: "" })}>
               Save current as…
             </DropdownMenuItem>
           ) : turnOnFormatting && (
             <DropdownMenuItem onSelect={turnOnFormatting}>Turn on formatting to save views</DropdownMenuItem>
           )}
-          {activeView && <DropdownMenuItem onSelect={() => void update()}>Update “{activeView.name}”</DropdownMenuItem>}
-          {activeView && (
+          {activeView && !readOnly && <DropdownMenuItem onSelect={() => void update()}>Update “{activeView.name}”</DropdownMenuItem>}
+          {activeView && !readOnly && (
             <DropdownMenuItem onSelect={() => setNameModal({ mode: "rename", value: activeView.name })}>
               Rename…
             </DropdownMenuItem>
           )}
-          {activeView && <DropdownMenuItem onSelect={() => void remove()}>Delete view</DropdownMenuItem>}
+          {activeView && !readOnly && <DropdownMenuItem onSelect={() => void remove()}>Delete view</DropdownMenuItem>}
           {!isEmptyView(cfg) && <DropdownMenuItem onSelect={clear}>Clear filters/sorts</DropdownMenuItem>}
         </DropdownMenuContent>
       </DropdownMenu>
@@ -135,7 +138,7 @@ export default function ViewsMenu({ sheetId, views, colCount, canSave, turnOnFor
       </Modal>
 
       {/* Save-as / rename name prompt */}
-      <Modal open={nameModal !== null} onClose={() => setNameModal(null)} className="comp-spreadsheet-views-menu__name-modal">
+      <Modal open={nameModal !== null && !readOnly} onClose={() => setNameModal(null)} className="comp-spreadsheet-views-menu__name-modal">
         <Modal.Header>{nameModal?.mode === "rename" ? "Rename view" : "Save view"}</Modal.Header>
         <Modal.Body>
           <Input

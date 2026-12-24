@@ -8,6 +8,7 @@
 
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
 import { cleanPastedTitle, isRefusedTitleChar, nameProblemMessage } from "../lib/file-name.js";
+import { isReadOnly, useReadOnly } from "../lib/read-only.js";
 
 const NOTICE_MS = 3000;
 export const REMOVED_CHARACTERS_NOTICE = "Removed characters that can't be in a title.";
@@ -67,6 +68,7 @@ interface Props {
 
 export default function DocsInlineTitle({ title, onCommit, onMoveToBody, ref }: Props) {
   const inputRef = useRef<HTMLTextAreaElement>(null);
+  const readOnly = useReadOnly();
   useImperativeHandle(ref, () => ({
     focus: () => {
       const input = inputRef.current;
@@ -137,6 +139,7 @@ export default function DocsInlineTitle({ title, onCommit, onMoveToBody, ref }: 
   }, [say]);
 
   const onPaste = (e: React.ClipboardEvent<HTMLTextAreaElement>) => {
+    if (readOnly) return;
     const text = e.clipboardData.getData("text");
     e.preventDefault();
     const { clean, removed } = cleanPastedTitle(text);
@@ -154,8 +157,8 @@ export default function DocsInlineTitle({ title, onCommit, onMoveToBody, ref }: 
   const commit = useCallback(async () => {
     if (done.current) return;
     const next = value.trim();
-    // Empty or unchanged: the previous name comes back.
-    if (!next || next === title) {
+    // Empty or unchanged: the previous name comes back. So it does when the role was lowered meanwhile.
+    if (!next || next === title || isReadOnly()) {
       restore();
       if (!next) say(nameProblemMessage({ code: "empty" }));
       return;
@@ -210,6 +213,7 @@ export default function DocsInlineTitle({ title, onCommit, onMoveToBody, ref }: 
       <textarea
         ref={inputRef}
         rows={1}
+        readOnly={readOnly}
         value={value}
         aria-label="Title"
         onChange={(e) => setValue(e.target.value.replace(LINE_BREAKS, " "))}

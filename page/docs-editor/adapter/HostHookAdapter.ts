@@ -21,6 +21,7 @@ import type {
   TagEntry,
   TemplateEntry,
 } from "./types.js";
+import { guardWrites, isReadOnlyRefusal } from "../lib/read-only.js";
 
 type HookFn = (args: Record<string, unknown>, options?: DocsReadOptions) => Promise<unknown>;
 
@@ -50,7 +51,7 @@ export class HostHookAdapter implements DocsDataSource {
         ctxAny.methods ? "ctx.methods" : "ctx.hooks (legacy alias)",
       );
     }
-    this.h = (proxy ?? {}) as Record<string, HookFn>;
+    this.h = guardWrites((proxy ?? {}) as Record<string, HookFn>);
   }
 
   private invoke<T>(name: string, args: Record<string, unknown>, options?: DocsReadOptions): Promise<T> {
@@ -65,7 +66,8 @@ export class HostHookAdapter implements DocsDataSource {
       );
     }
     return Promise.resolve(options ? fn(args, options) : fn(args)).then((res) => res as T).catch((err) => {
-      console.error(`[docs-editor/HostHookAdapter] "${name}" failed`, err);
+      // A Viewer's late save (a timer, a closing sheet) is refused as expected.
+      if (!isReadOnlyRefusal(err)) console.error(`[docs-editor/HostHookAdapter] "${name}" failed`, err);
       throw err;
     });
   }

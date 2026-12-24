@@ -16,6 +16,7 @@ import {
 import { CSS } from "@dnd-kit/utilities";
 import { Modal } from "@rightplace/ui";
 import type { CanvasPage } from "./canvas-types.js";
+import { useReadOnly } from "../../lib/read-only.js";
 
 interface CanvasPageDropdownProps {
   pages: CanvasPage[];
@@ -42,6 +43,7 @@ function SortablePageRow({
   onRename: (name: string) => void;
   onDelete: () => void;
 }) {
+  const readOnly = useReadOnly();
   const [editing, setEditing] = useState(false);
   const [editValue, setEditValue] = useState(page.name);
   const inputRef = useRef<HTMLInputElement>(null);
@@ -80,15 +82,17 @@ function SortablePageRow({
         isActive ? "bg-accent" : "hover:bg-accent/50"
       }`}
     >
-      <button
-        className="comp-canvas-page-row__grip shrink-0 cursor-grab opacity-70 hover:opacity-100"
-        {...attributes}
-        {...listeners}
-      >
-        <GripVertical size={14} />
-      </button>
+      {!readOnly && (
+        <button
+          className="comp-canvas-page-row__grip shrink-0 cursor-grab opacity-70 hover:opacity-100"
+          {...attributes}
+          {...listeners}
+        >
+          <GripVertical size={14} />
+        </button>
+      )}
 
-      {editing ? (
+      {editing && !readOnly ? (
         <form
           className="flex items-center gap-1 flex-1 min-w-0"
           onSubmit={(e) => { e.preventDefault(); commitRename(); }}
@@ -120,7 +124,7 @@ function SortablePageRow({
         </span>
       )}
 
-      {!editing && (
+      {!editing && !readOnly && (
         <button
           className="comp-canvas-page-row__rename shrink-0 opacity-70 hover:opacity-100"
           onClick={(e) => {
@@ -133,7 +137,7 @@ function SortablePageRow({
         </button>
       )}
 
-      {canDelete && !editing && (
+      {canDelete && !editing && !readOnly && (
         <button
           className="comp-canvas-page-row__delete shrink-0 opacity-70 hover:opacity-100"
           onClick={(e) => {
@@ -157,6 +161,7 @@ export default function CanvasPageDropdown({
   onDeletePage,
   onReorderPages,
 }: CanvasPageDropdownProps) {
+  const readOnly = useReadOnly();
   const [open, setOpen] = useState(false);
   const [deleteTarget, setDeleteTarget] = useState<string | null>(null);
   const dropdownRef = useRef<HTMLDivElement>(null);
@@ -235,23 +240,25 @@ export default function CanvasPageDropdown({
             </SortableContext>
           </DndContext>
 
-          <div className="border-t border-[var(--color-border-outline)] mt-1 pt-1">
-            <button
-              className="comp-canvas-page-dropdown__add flex items-center gap-1.5 w-full px-1.5 py-1 rounded opacity-70 hover:opacity-100 hover:bg-accent/50"
-              onClick={() => {
-                onAddPage();
-              }}
-            >
-              <Plus size={14} />
-              <span>Add page</span>
-            </button>
-          </div>
+          {!readOnly && (
+            <div className="border-t border-[var(--color-border-outline)] mt-1 pt-1">
+              <button
+                className="comp-canvas-page-dropdown__add flex items-center gap-1.5 w-full px-1.5 py-1 rounded opacity-70 hover:opacity-100 hover:bg-accent/50"
+                onClick={() => {
+                  onAddPage();
+                }}
+              >
+                <Plus size={14} />
+                <span>Add page</span>
+              </button>
+            </div>
+          )}
         </div>
       )}
 
       {/* Delete confirmation modal */}
       <Modal
-        open={!!deleteTarget}
+        open={!!deleteTarget && !readOnly}
         onClose={() => setDeleteTarget(null)}
         maxWidth={340}
       >

@@ -41,6 +41,7 @@ import {
 } from "../state/atoms.js";
 import type { CellStyle, NumberFormat } from "../lib/use-spreadsheet.js";
 import { DATE_FORMAT_PRESETS, DATETIME_FORMAT_PRESETS } from "../lib/formatPresets.js";
+import { useReadOnly } from "../../lib/read-only.js";
 
 // ── Color palette (Google Sheets-style) ──────────────────────────────────
 
@@ -390,6 +391,8 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
     onToggleSeparator,
     onSetDateFormat,
   } = props;
+  // A Viewer's toolbar holds the views and the export.
+  const readOnly = useReadOnly();
 
   // Border style/width/color live in scoped atoms — toolbar is always
   // rendered inside SpreadsheetViewProviderShell so these resolve to the
@@ -468,30 +471,34 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
           <div className="spreadsheet-toolbar__separator w-px h-4 bg-border mx-1" />
         </>
       )}
-      <Button
-        variant="ghost"
-        size="sm"
-        className="spreadsheet-toolbar__btn spreadsheet-toolbar__btn--add-row h-7 px-2 gap-1"
-        onClick={onAddRow}
-        title="Add row"
-      >
-        <Plus size={12} />
-        <Rows3 size={14} />
-        <span>Row</span>
-      </Button>
-      <Button
-        variant="ghost"
-        size="sm"
-        className="spreadsheet-toolbar__btn spreadsheet-toolbar__btn--add-col h-7 px-2 gap-1"
-        onClick={onAddCol}
-        title="Add column"
-      >
-        <Plus size={12} />
-        <Columns3 size={14} />
-        <span>Col</span>
-      </Button>
+      {!readOnly && (
+        <>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="spreadsheet-toolbar__btn spreadsheet-toolbar__btn--add-row h-7 px-2 gap-1"
+            onClick={onAddRow}
+            title="Add row"
+          >
+            <Plus size={12} />
+            <Rows3 size={14} />
+            <span>Row</span>
+          </Button>
+          <Button
+            variant="ghost"
+            size="sm"
+            className="spreadsheet-toolbar__btn spreadsheet-toolbar__btn--add-col h-7 px-2 gap-1"
+            onClick={onAddCol}
+            title="Add column"
+          >
+            <Plus size={12} />
+            <Columns3 size={14} />
+            <span>Col</span>
+          </Button>
+        </>
+      )}
 
-      {capabilities.undo && (
+      {capabilities.undo && !readOnly && (
         <>
           <div className="spreadsheet-toolbar__separator w-px h-4 bg-border mx-1" />
           <Button
@@ -517,7 +524,7 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
 
       {/* Docs CSV sheet with formatting off: the action that turns it on, in
           the place of the formatting tools. */}
-      {dsType !== "spreadsheet" && !capabilities.cellStyles && turnOnFormatting && (
+      {dsType !== "spreadsheet" && !capabilities.cellStyles && turnOnFormatting && !readOnly && (
         <>
           <div className="spreadsheet-toolbar__separator w-px h-4 bg-border mx-1" />
           <Button
@@ -534,7 +541,7 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
 
       {/* Cell formatting — spreadsheet only (CSV has no style support);
           Docs CSV sheets show it only when formatting is on (cellStyles). */}
-      {(dsType === "spreadsheet" || capabilities.cellStyles) && (
+      {(dsType === "spreadsheet" || capabilities.cellStyles) && !readOnly && (
         <>
           <div className="spreadsheet-toolbar__separator w-px h-4 bg-border mx-1" />
 
@@ -887,7 +894,7 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
         </>
       )}
 
-      {capabilities.formulas && (
+      {capabilities.formulas && !readOnly && (
         <Button
           variant="ghost"
           size="sm"
@@ -914,7 +921,7 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
       <div className="flex-1" />
 
       {/* Revert styles — only when auto-save OFF and style changes pending */}
-      {!autoSave && pendingStyleCount > 0 && (
+      {!autoSave && pendingStyleCount > 0 && !readOnly && (
         <Button
           variant="ghost"
           size="sm"
@@ -927,7 +934,7 @@ export default function SpreadsheetToolbar(props: SpreadsheetToolbarProps) {
         </Button>
       )}
       {/* Save button — only when auto-save OFF and dirty */}
-      {!autoSave && isDirty && (
+      {!autoSave && isDirty && !readOnly && (
         <Button
           size="sm"
           className="spreadsheet-toolbar__btn spreadsheet-toolbar__btn--save h-6 px-3 gap-1 bg-green-500 hover:bg-green-600 text-white"

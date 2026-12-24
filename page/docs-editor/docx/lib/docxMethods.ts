@@ -15,6 +15,7 @@
 
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { callMethod } from "../../../host.js";
+import { guardWrites } from "../../lib/read-only.js";
 
 type Method = (p: unknown) => Promise<unknown>;
 type Methods = Record<string, Method>;
@@ -32,5 +33,5 @@ export function resolveDocsMethods(ctx: AppletCtx, opts?: { silent?: boolean }):
     });
   }
 
-  return (c.methods ?? c.hooks ?? {}) as Methods;
+  return guardWrites(c.methods ?? c.hooks ?? {});
 }

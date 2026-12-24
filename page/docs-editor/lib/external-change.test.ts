@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dataChangeAction, externalChangeAction, isOutsideChange } from "./external-change";
+import { concernsFile, dataChangeAction, externalChangeAction, isOutsideChange } from "./external-change";
 
 describe("external change to the open note", () => {
   it("reloads when nothing is unsaved, on desktop and in the browser", () => {
@@ -22,4 +22,13 @@ describe("external change to the open note", () => {
     expect(dataChangeAction({ diskText: "# A\nagent\n", saved: "# A\n", busy: false })).toBe("reload");
     expect(dataChangeAction({ diskText: "# A\nagent\n", saved: "# A\n", busy: true })).toBe("protect");
   });
+});
+
+it("an event that names paths concerns only those files", () => {
+  const concerns = (paths: string[] | undefined) => concernsFile(paths, "/p/notes/sub/a.html", "/p/notes");
+  expect(concerns(undefined)).toBe(true);
+  expect(concerns(["sub/a.html"])).toBe(true);
+  expect(concerns(["sub"])).toBe(true);
+  expect(concerns(["/p/notes/sub/a.html"])).toBe(true);
+  expect(concerns(["a.md", "other/a.html"])).toBe(false);
 });

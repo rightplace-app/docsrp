@@ -34,6 +34,7 @@ import { newCanvasImage } from "./lib/asset-paths.js";
 import { isImagePath, type DocsMediaAsset } from "../lib/docs-media.js";
 import { pathDirname } from "../lib/path-utils.js";
 import { SerialImportQueue } from "./lib/serial-import-queue.js";
+import { READ_ONLY_NOTICE, isReadOnly, isReadOnlyRefusal, useReadOnly } from "../lib/read-only.js";
 
 interface Props {
   ctx: AppletCtx;
@@ -95,6 +96,7 @@ function parseCanvasJson(raw: string): CanvasDocument {
 
 const CANVAS_FILENAME = "canvas.json";
 const SAVE_DEBOUNCE_MS = 1500;
+const SAVE_FAILED = "Your changes could not be saved.";
 // A closing view can still be writing when another view opens the same file.
 const pendingSaves = new Map<string, Promise<void>>();
 
@@ -196,6 +198,7 @@ const SHORTCUT_SECTIONS = [
 ];
 
 function CanvasHelpModal({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const readOnly = useReadOnly();
   return (
     <Modal open={open} onClose={onClose} maxWidth={520}>
       <Modal.Header>
@@ -206,7 +209,7 @@ function CanvasHelpModal({ open, onClose }: { open: boolean; onClose: () => void
       </Modal.Header>
       <Modal.Body>
         <div className="comp-canvas-help space-y-5 px-1 py-2">
-          {SHORTCUT_SECTIONS.map((section) => (
+          {SHORTCUT_SECTIONS.filter(({ title }) => !readOnly || title === "View").map((section) => (
             <div key={section.title}>
               <h3 className="font-medium mb-2 opacity-70">{section.title}</h3>
               <div className="grid grid-cols-[auto_1fr] gap-x-4 gap-y-1.5">
@@ -247,6 +250,8 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
   const resourceId = ctx.resourceId;
   const folderPath = ctx.resourceFolderPath ?? null;
   const isLight = useIsLight();
+  // Excalidraw's own view mode: pages, zoom and export stay, its editing tools go.
+  const readOnly = useReadOnly();
   const [doc, setDoc] = useState<CanvasDocument | null>(null);
   const [canvasViewState, setCanvasViewState] = useAppletViewState(
     ctx,
@@ -492,6 +497,10 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
   const flushSave = useCallback(async () => {
     saveTimerRef.current = null;
     if (!loadedRef.current || resourceDeletedRef.current || !userDirtyRef.current) return;
+    if (isReadOnly()) {
+      setSaveError(READ_ONLY_NOTICE);
+      return;
+    }
 
     const fp = folderPathRef.current;
     const currentDoc = docRef.current;
@@ -567,7 +576,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       // A conflict copy can still refer to the same package assets.
     };
     const pending = (pendingSaves.get(fp) ?? Promise.resolve()).then(save).catch((cause) => {
-      setSaveError("Your changes could not be saved.");
+      setSaveError(isReadOnlyRefusal(cause) ? READ_ONLY_NOTICE : SAVE_FAILED);
       console.error("[canvas] failed to save canvas.json:", cause);
     });
     pendingSaves.set(fp, pending);
@@ -578,6 +587,19 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       if (savedSceneRef.current?.name === sceneName) void loadCanvas();
     }
   }, [adapter, sync, resourceId, sceneName, loadCanvas]);
+
+  // Drawing that a lowered role kept from being saved stays in view until the person lets it go.
+  const showSavedCanvas = useCallback(() => {
+    if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
+    saveTimerRef.current = null;
+    userDirtyRef.current = false;
+    reloadAfterSaveRef.current = false;
+    setSaveError(null);
+    void loadCanvas();
+  }, [loadCanvas]);
+  useEffect(() => {
+    if (!readOnly) setSaveError((error) => error === READ_ONLY_NOTICE ? SAVE_FAILED : error);
+  }, [readOnly]);
 
   const switchScene = useCallback(async (name: string) => {
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -724,7 +746,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       latestSceneRef.current = { elements, appState, files };
       sceneRevisionRef.current = revision;
       // Reloads and viewport changes must not echo a received scene back.
-      if (!previous || (previous === revision && !newImageData)) return;
+      if (!previous || (previous === revision && !newImageData) || isReadOnly()) return;
 
       userDirtyRef.current = true;
       editRevision.current++;
@@ -796,7 +818,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
     async (imagePaths: string[], position?: { x: number; y: number }, sharedAsset?: DocsMediaAsset): Promise<boolean> => {
       const api = excalidrawApiRef.current;
       const fp = folderPathRef.current;
-      if (!loadedRef.current || !api || !fp || imagePaths.length === 0) return false;
+      if (!loadedRef.current || !api || !fp || imagePaths.length === 0 || isReadOnly()) return false;
 
       try {
         const container = canvasContainerRef.current;
@@ -922,7 +944,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
 
     getCurrentWebview()
       .onDragDropEvent(async (event) => {
-        if (cancelled) return;
+        if (cancelled || isReadOnly()) return;
         if (event.payload.type !== "drop") return;
 
         const paths = event.payload.paths.filter(isImagePath);
@@ -1008,6 +1030,8 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       }
       return;
     }
+    // Turning pages keeps the left page's place in the document too; that is no edit of a Viewer's.
+    if (isReadOnly()) return;
     userDirtyRef.current = true;
     editRevision.current++;
     if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
@@ -1121,6 +1145,18 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
     </Select>
   );
 
+  const pageDropdown = doc && activePageId && (
+    <CanvasPageDropdown
+      pages={doc.pages}
+      activePageId={activePageId}
+      onSwitchPage={switchToPage}
+      onAddPage={addPage}
+      onRenamePage={renamePage}
+      onDeletePage={deletePage}
+      onReorderPages={reorderPages}
+    />
+  );
+
   if (error) {
     return (
       <div className="page-resource-canvas page-resource-canvas--error h-full bg-background flex flex-col items-center justify-center gap-2">
@@ -1168,9 +1204,13 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
         }
       `}</style>
       {saveError && (
-        <div role="alert" className="page-resource-canvas__save-error absolute bottom-2 left-2 z-10 flex items-center gap-2 rounded bg-background p-2">
+        <div role={saveError === READ_ONLY_NOTICE ? "status" : "alert"} className="page-resource-canvas__save-error absolute bottom-2 left-2 z-10 flex items-center gap-2 rounded bg-background p-2">
           {saveError}
-          <Button className="page-resource-canvas__retry-save" onClick={() => void flushSave()}>Retry save</Button>
+          {saveError === READ_ONLY_NOTICE ? (
+            <Button className="page-resource-canvas__show-saved" onClick={showSavedCanvas}>Show saved canvas</Button>
+          ) : (
+            <Button className="page-resource-canvas__retry-save" onClick={() => void flushSave()}>Retry save</Button>
+          )}
         </div>
       )}
       {!saveError && imagesMissing && (
@@ -1181,12 +1221,13 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       <CanvasSurface
         initialData={initialData}
         theme={isLight ? THEME.LIGHT : THEME.DARK}
+        viewModeEnabled={readOnly || undefined}
         onChange={handleChange}
         excalidrawAPI={(api) => {
           excalidrawApiRef.current = api;
         }}
         renderTopRightUI={() =>
-          doc && activePageId ? (
+          doc && activePageId && !readOnly ? (
             <div className="comp-canvas__top-right flex items-center gap-1">
               {versionPicker}
               <button type="button"
@@ -1209,15 +1250,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
                   <ImagePlus size={16} />
                 </button>
               )}
-              <CanvasPageDropdown
-                pages={doc.pages}
-                activePageId={activePageId}
-                onSwitchPage={switchToPage}
-                onAddPage={addPage}
-                onRenamePage={renamePage}
-                onDeletePage={deletePage}
-                onReorderPages={reorderPages}
-              />
+              {pageDropdown}
             </div>
           ) : null
         }
@@ -1230,8 +1263,8 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
             Export as SVG…
           </MainMenu.Item>
           <MainMenu.Separator />
-          <MainMenu.DefaultItems.ClearCanvas />
-          <MainMenu.DefaultItems.ChangeCanvasBackground />
+          {!readOnly && <MainMenu.DefaultItems.ClearCanvas />}
+          {!readOnly && <MainMenu.DefaultItems.ChangeCanvasBackground />}
           <MainMenu.DefaultItems.ToggleTheme />
           <MainMenu.Separator />
           <MainMenu.Item icon={<HelpCircle size={16} />} onSelect={() => setHelpOpen(true)}>
@@ -1239,10 +1272,17 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
           </MainMenu.Item>
         </MainMenu>
       </CanvasSurface>
+      {/* Drawn here for a Viewer, so that turning pages does not depend on what Excalidraw's view mode keeps. */}
+      {readOnly && pageDropdown && (
+        <div className="comp-canvas__top-right comp-canvas__top-right--read absolute right-4 top-4 z-10 flex items-center gap-1">
+          {versionPicker}
+          {pageDropdown}
+        </div>
+      )}
       <CanvasHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
       {/* Stock image picker (Stock Images) */}
       <Modal
-        open={hasDesignBundle && stockPickerOpen}
+        open={hasDesignBundle && stockPickerOpen && !readOnly}
         onClose={() => {
           setStockPickerOpen(false);
           setStockDetailImage(null);
@@ -1274,7 +1314,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
         </Modal.Body>
       </Modal>
       <StockImageDetailModal
-        image={hasDesignBundle ? stockDetailImage : null}
+        image={hasDesignBundle && !readOnly ? stockDetailImage : null}
         resourceId={resourceId}
         confirmLabel="Add to canvas"
         onClose={() => setStockDetailImage(null)}

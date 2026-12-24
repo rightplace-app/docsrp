@@ -4,24 +4,43 @@
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { Check, ChevronDown, ChevronRight, Cloud, CloudOff, PauseCircle } from "lucide-react";
 import { Button, ConfirmDialog, DropdownMenu, DropdownMenuContent, DropdownMenuTrigger, Switch } from "@rightplace/ui";
-import { HISTORY_UNREADABLE, statusView, type FileStatesView, type RepairOutcome, type StatusKind } from "../lib/docs-sync.js";
+import { FOLDER_TAKEN, HISTORY_UNREADABLE, SHARED_APPLET_UNREAD, SHARED_FILE_BUSY, statusView, type FileStatesView, type RepairOutcome, type StatusKind, type SyncStatus } from "../lib/docs-sync.js";
 import type { DocsSync } from "../lib/use-docs-sync.js";
 import { SYNC_STRINGS, fill } from "../lib/sync-status-strings.js";
+import { useForeign, useReadOnly } from "../lib/read-only.js";
 
 const S = SYNC_STRINGS;
 
-export function statusText(kind: StatusKind): string {
+/** `readOnly`: whether the Docs may only be read, for what being offline means there. */
+export function statusText(kind: StatusKind, readOnly = false): string {
   switch (kind) {
     case "synced":
       return S.status.synced;
     case "syncing":
       return S.status.syncing;
+    case "offline":
+      return readOnly ? S.offline.read : S.offline.write;
     case "paused":
       return S.status.paused;
     case "turnedOffElsewhere":
       return S.turnedOffElsewhere.status;
     default:
       return S.status.off;
+  }
+}
+
+/** Why sync is paused, where no screen of its own says it. */
+export function pausedText({ code }: Pick<SyncStatus, "code">): string {
+  switch (code) {
+    case SHARED_FILE_BUSY:
+      return S.status.fileBusy;
+    // The one of this person's own Docs has a screen.
+    case FOLDER_TAKEN:
+      return S.status.folderUsed;
+    case SHARED_APPLET_UNREAD:
+      return S.status.appletUnread;
+    default:
+      return S.status.blockedCommon;
   }
 }
 
@@ -32,7 +51,7 @@ export function headerText(kind: StatusKind): string {
 
 /**
  * The design-system sync indicator (Core docs/design/frontend/ui-guidelines.md, "Sync Status Indicator"):
- * quiet when synced or off, a text-coloured dot fading dark-light-dark while syncing, an amber dot when the folder needs a look.
+ * quiet when synced, off or offline, a text-coloured dot fading dark-light-dark while syncing, an amber dot when the folder needs a look.
  */
 export type SyncDot = "none" | "syncing" | "attention";
 
@@ -113,13 +132,16 @@ function StatusIcon({ kind, size = 14 }: { kind: StatusKind; size?: number }) {
 
 export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files: FileStatesView }) {
   const view = statusView(sync.status, files);
+  // Turning sync on or off and repairing it are its owner's; everybody else sees how it stands.
+  const foreign = useForeign();
+  const label = statusText(view.kind, useReadOnly());
   const [open, setOpen] = useState(false);
   const [details, setDetails] = useState(false);
   const [confirming, setConfirming] = useState(false);
   const [justTurnedOff, setJustTurnedOff] = useState(false);
   const [repairResult, setRepairResult] = useState<string | null>(null);
   const firstSync = firstSyncText(sync.status);
-  const canRepairHere = sync.canRepair && sync.status.state === "syncing" && sync.status.code !== HISTORY_UNREADABLE;
+  const canRepairHere = !foreign && sync.canRepair && sync.status.state === "syncing" && sync.status.code !== HISTORY_UNREADABLE;
   const onRepair = async () => {
     setRepairResult(null);
     setRepairResult(repairText(await sync.repair()));
@@ -146,14 +168,14 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
       <button
         type="button"
         className={`comp-docs-nav__action comp-docs-nav__action--sync comp-docs-sync__trigger comp-docs-sync__trigger--${view.kind} text-foreground inline-flex h-6 items-center gap-1.5 rounded px-1.5 whitespace-nowrap bg-transparent opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]`}
-        title={statusText(view.kind)}
-        aria-label={statusText(view.kind)}
+        title={label}
+        aria-label={label}
         data-rp-type="docs.sync-trigger"
         data-rp-id="docs-sync-trigger"
         data-rp-label="Folder sync"
       >
         <span className="comp-docs-sync__trigger-icon relative inline-flex">
-          {view.on ? <Cloud size={14} /> : <CloudOff size={14} />}
+          {view.on && view.kind !== "offline" ? <Cloud size={14} /> : <CloudOff size={14} />}
           <DocsSyncDot dot={syncDot(view.kind)} corner />
         </span>
         {headerShowsText(view.kind) && <span className="comp-docs-sync__trigger-text">{headerText(view.kind)}</span>}
@@ -164,25 +186,27 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
           collisionPadding={8}
           className="comp-docs-sync__panel w-64 p-3 shadow-lg flex flex-col gap-2"
         >
-          <div className="comp-docs-sync__row flex items-start gap-2">
-            <div className="comp-docs-sync__labels min-w-0 flex-1">
-              <div className="comp-docs-sync__label font-medium">{S.switch.label}</div>
-              <div className="comp-docs-sync__description opacity-70">{S.switch.description}</div>
+          {!foreign && (
+            <div className="comp-docs-sync__row flex items-start gap-2">
+              <div className="comp-docs-sync__labels min-w-0 flex-1">
+                <div className="comp-docs-sync__label font-medium">{S.switch.label}</div>
+                <div className="comp-docs-sync__description opacity-70">{S.switch.description}</div>
+              </div>
+              <Switch
+                className="comp-docs-sync__switch"
+                checked={view.on}
+                disabled={sync.busy}
+                onCheckedChange={onSwitch}
+                aria-label={S.switch.label}
+              />
             </div>
-            <Switch
-              className="comp-docs-sync__switch"
-              checked={view.on}
-              disabled={sync.busy}
-              onCheckedChange={onSwitch}
-              aria-label={S.switch.label}
-            />
-          </div>
+          )}
           <div className={`comp-docs-sync__status comp-docs-sync__status--${view.kind} flex items-center gap-1.5`}>
             <StatusIcon kind={view.kind} />
             <span className="comp-docs-sync__status-text">{headerText(view.kind)}</span>
           </div>
           {view.kind === "paused" && view.screen === null && (
-            <div className="comp-docs-sync__paused-body opacity-70">{S.status.blockedCommon}</div>
+            <div className="comp-docs-sync__paused-body opacity-70">{pausedText(sync.status)}</div>
           )}
           {view.screen === "updateRequired" && (
             <div className="comp-docs-sync__update-required opacity-70">{S.updateRequired}</div>
@@ -190,11 +214,12 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
           {view.screen === "historyUnreadable" && (
             <div className="comp-docs-sync__history flex flex-col gap-1">
               <div className="comp-docs-sync__history-status font-medium">{S.historyUnreadable.status}</div>
-              <div className="comp-docs-sync__history-body opacity-70">{S.historyUnreadable.body}</div>
+              {/* The body asks for the repair, which only the owner has. */}
+              {!foreign && <div className="comp-docs-sync__history-body opacity-70">{S.historyUnreadable.body}</div>}
             </div>
           )}
           {firstSync && <div className="comp-docs-sync__first-sync opacity-70">{firstSync}</div>}
-          {view.kind === "turnedOffElsewhere" && (
+          {view.kind === "turnedOffElsewhere" && !foreign && (
             <div className="comp-docs-sync__elsewhere flex flex-col gap-1.5">
               <div className="comp-docs-sync__elsewhere-body opacity-70">{S.turnedOffElsewhere.body}</div>
               <Button className="comp-docs-sync__turn-on-again self-start" size="sm" disabled={sync.busy} onClick={() => void sync.enable()}>
@@ -202,7 +227,7 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
               </Button>
             </div>
           )}
-          {view.on && <div className="comp-docs-sync__turn-off-note opacity-70">{S.popover.turnOffNote}</div>}
+          {view.on && !foreign && <div className="comp-docs-sync__turn-off-note opacity-70">{S.popover.turnOffNote}</div>}
           {justTurnedOff && !view.on && view.kind === "off" && (
             <div className="comp-docs-sync__off-hint opacity-70">{S.turnedOff.hint}</div>
           )}
@@ -242,7 +267,7 @@ export default function DocsSyncControl({ sync, files }: { sync: DocsSync; files
         </DropdownMenuContent>
       </DropdownMenu>
       <ConfirmDialog
-        open={confirming}
+        open={confirming && !foreign}
         title={S.firstEnable.title}
         description={S.firstEnable.body}
         confirmLabel={S.firstEnable.confirm}

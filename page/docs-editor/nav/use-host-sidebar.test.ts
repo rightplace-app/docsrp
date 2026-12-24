@@ -64,6 +64,27 @@ describe("buildDocsSidebarModel", () => {
     expect(folders(false)[0].actions).toBeUndefined();
   });
 
+  it("offers nothing that adds, moves or renames where the folder can only be read", () => {
+    const inlineInput = { type: "rename" as const, parentPath: folderPath, originalPath: `${folderPath}/Report.pdf` };
+    const ids = (model: SidebarModel) => model.toolbar?.items?.map((item) => (item as { id: string }).id);
+    const model = buildDocsSidebarModel(baseInput({ readOnly: true, itemMenu: true, inlineInput }));
+    expect(ids(model)).toEqual(["mediaLibrary"]);
+    expect(treeBlock(model).draggable).toBe(false);
+    expect(treeBlock(model).items[0].actions).toBeUndefined();
+    expect(model.editing).toBeNull();
+    expect(ids(buildDocsSidebarModel(baseInput()))).toEqual(["newFile", "newFolder", "upload", "mediaLibrary"]);
+  });
+
+  it("says in one line how many files only this computer has, and says nothing without any", () => {
+    const { body } = buildDocsSidebarModel(baseInput({ asideFiles: 3 }));
+    expect(body[0]).toEqual({
+      type: "section", id: "aside", label: "3 files only on this computer",
+      actions: [{ type: "button", id: "open", icon: "FolderOpen", label: "Open folder" }],
+      content: { type: "list", id: "aside-list", items: [] },
+    });
+    expect(body.slice(1)).toEqual(buildDocsSidebarModel(baseInput()).body);
+  });
+
   it("maps tree items with icon names, tones, children and upload progress", () => {
     const model = buildDocsSidebarModel(baseInput());
     const tree = treeBlock(model);
@@ -209,6 +230,7 @@ function makeHandlers() {
     buildStatusMenuItems: vi.fn<DocsSidebarHandlers["buildStatusMenuItems"]>(() => [
       { label: "Sync this folder", checked: true, onAction: vi.fn() },
     ]),
+    openAside: vi.fn(),
     setFavoritesCollapsed: vi.fn(),
     handleTreeDrop: vi.fn(),
     handleRename: vi.fn(),
@@ -338,6 +360,9 @@ describe("dispatchDocsSidebarAction", () => {
 
     const action = { type: "sectionAction", sectionId: "x", id: "y" } as SidebarAction;
     expect(() => dispatchDocsSidebarAction(action, context)).not.toThrow();
+    expect(handlers.openAside).not.toHaveBeenCalled();
+    dispatchDocsSidebarAction({ type: "sectionAction", sectionId: "aside", id: "open" }, context);
+    expect(handlers.openAside).toHaveBeenCalledOnce();
   });
 
   it("keeps menu conversion one-to-one for booleans, shortcuts and separators", () => {

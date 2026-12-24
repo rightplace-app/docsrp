@@ -18,6 +18,12 @@ export const SHEET_STRINGS = {
     structureBody: "RightPlace will keep the pending row or column change aside. Continue with the current file and repeat the change if it still applies.",
     keepEditing: "Keep editing",
   },
+  /** Edits left unsaved when this account's role became Viewer: only this
+   *  device shows them. */
+  viewOnly: {
+    body: "Your last edits here were not saved, and only you see them.",
+    discard: "Discard my edits",
+  },
   /** Formatting is off for this sheet (no layout file yet). */
   formatting: {
     turnOn: "Turn on formatting",

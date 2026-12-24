@@ -22,6 +22,12 @@ export const SYNC_STRINGS = {
     details: "Details",
     /** Every blocked code other than mass delete and root unavailable (the code is under Details). */
     blockedCommon: "Sync is paused. Open Details to see why.",
+    /** `resource_shared_file_busy`, the sentence of Core UI. */
+    fileBusy: "Close the files of this folder in other programs. Then sync goes on.",
+    /** `resource_sync_folder_taken` of somebody else's Docs, the sentence of Core UI. */
+    folderUsed: "Another Applet or program is using this folder. Sync goes on once nothing else does.",
+    /** `resource_shared_applet_unread`, the sentence of Core UI. */
+    appletUnread: "RightPlace can't read another Applet in this project, which may use this folder. Sync goes on once it can.",
   },
   /** The short state text beside the cloud icon in the header (always visible). */
   header: {
@@ -30,6 +36,13 @@ export const SYNC_STRINGS = {
     off: "Sync off",
     paused: "Paused",
     turnedOffElsewhere: "Sync off",
+    offline: "Offline",
+  },
+  /** Somebody else's Docs without a connection: the sentences Core UI says above the page, for a Viewer
+   *  and for who may edit. Beside that line Docs shows only `header.offline`. */
+  offline: {
+    read: "Offline. You can still read it.",
+    write: "Offline. You can still read it. Your changes are sent when you are online.",
   },
   popover: {
     /** Details line; {time} is the locale date and time. */
@@ -93,6 +106,24 @@ export const SYNC_STRINGS = {
       cancel: "Cancel",
     },
   },
+  /** The same hold on a Docs that several people have: the files are not only on the devices of one person. */
+  massDeleteShared: {
+    body: "{removed} of {total} files are missing here. Nothing has been removed for anybody else.",
+    restoreHelp: "Bring them back into this folder.",
+    deleteEverywhere: "Delete for everybody",
+    confirm: {
+      title: "Delete for everybody?",
+      body: "These {removed} files will be removed for everybody who has this Docs.",
+      delete: "Delete for everybody",
+    },
+  },
+  /** Files that lie beside somebody else's Docs, in the words of Core UI's Syncing settings. */
+  aside: {
+    one: "1 file only on this computer",
+    many: "{n} files only on this computer",
+    open: "Open folder",
+    failed: "Could not open the folder",
+  },
   rootUnavailable: {
     title: "Folder not available",
     body: "Connect the drive that holds this folder. Restore is available once it's connected.",
@@ -134,4 +165,9 @@ export const SYNC_STRINGS = {
 /** Replaces `{name}` placeholders; unknown names stay as written. */
 export function fill(text: string, values: Record<string, string | number>): string {
   return text.replace(/\{(\w+)\}/g, (match, key: string) => (key in values ? String(values[key]) : match));
+}
+
+/** The line of the file list about files that only this computer has. */
+export function asideText(files: number): string {
+  return files === 1 ? SYNC_STRINGS.aside.one : fill(SYNC_STRINGS.aside.many, { n: files });
 }

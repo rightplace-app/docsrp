@@ -21,6 +21,7 @@ import { openUnlessHeld, heldReleaseDecision, isJoinPending, FOLDER_TAKEN } from
 import { useDocsSync } from "../docs-editor/lib/use-docs-sync";
 import { DocsFolderTaken } from "../docs-editor/components/DocsSyncScreens";
 import { pathBasename } from "../docs-editor/lib/path-utils";
+import { isForeign, isReadOnly, isReadOnlyRefusal, useReadOnly } from "../docs-editor/lib/read-only";
 import { useNonEditorCloseFlush } from "../docs-editor/lib/non-editor-close-flush";
 import { createNewTabAdapter, openFileInNewTab } from "../docs-editor/lib/open-in-new-tab";
 
@@ -32,6 +33,7 @@ interface Props {
 type InitResourceMethod = (params: {
   resourceId: string;
   folderPath: string;
+  welcome?: boolean;
 }) => Promise<unknown>;
 
 /** The merge dialog before the first open: shown instead of the editor while the join is held. */
@@ -131,6 +133,9 @@ export default function DocsPage({ ctx, state }: Props) {
   const [resourceDeleted, setResourceDeleted] = useState(false);
   const [resourceConflict, setResourceConflict] = useState<string | null>(null);
   const dirtyRef = useRef(false);
+  // A Viewer's page writes nothing when it opens, not even what a first open lays down.
+  const readOnly = useReadOnly();
+  const openedRef = useRef<string | null>(null);
   const browserMode = Boolean((window as unknown as { __rp?: { appletBrowserMode?: boolean } }).__rp?.appletBrowserMode);
 
   const initResource = useMemo(() => {
@@ -147,28 +152,44 @@ export default function DocsPage({ ctx, state }: Props) {
   // initializer has ensured the base directory exists.
   useEffect(() => {
     if (!resourceId || !folderPath || !initResource) return;
+    // The role was lowered while the page is open: there is nothing left to prepare.
+    if (readOnly && openedRef.current === resourceId) return;
     let cancelled = false;
     setInitializationFailed(false);
     let held = false;
+    // Reading the folder tells what initResource does to a Viewer: whether it has arrived here yet.
+    const look = () => adapter.listEntries({ path: folderPath, basePath: folderPath, depth: 1 }, { errorPresentation: "caller" });
+    const prepare = async (): Promise<unknown> => {
+      if (isReadOnly()) return look();
+      try {
+        // No welcome note in somebody else's Docs.
+        return await initResource({ resourceId, folderPath, ...(isForeign() ? { welcome: false } : {}) });
+      } catch (error) {
+        // Core knew the lowered role before this page did.
+        if (isReadOnlyRefusal(error)) return look();
+        throw error;
+      }
+    };
     void Promise.resolve()
       .then(async () => {
         // The held check comes before any folder access; a held folder is not initialised or read.
-        held = (await openUnlessHeld(ctx.sdk, () => initResource({ resourceId, folderPath }))) === "held";
+        held = (await openUnlessHeld(ctx.sdk, prepare)) === "held";
         if (cancelled) return;
         setHeldBeforeInit(held);
       })
       .then(async () => {
-        if (browserMode || cancelled || held) return;
+        if (browserMode || cancelled || held || isReadOnly()) return;
         const recover = ctx.methods?.["@rightplace/docs.recoverCsvOperation"];
         if (recover) {
           try { await recover({}); }
-          catch (error) { if (!cancelled) setResourceConflict(methodErrorText(error)); }
+          catch (error) { if (!cancelled && !isReadOnlyRefusal(error)) setResourceConflict(methodErrorText(error)); }
         }
       })
       .then(() => {
         if (cancelled || held) return;
         setJoinPending(false);
         setBootstrapError(null);
+        openedRef.current = resourceId;
         setInitializedResourceId(resourceId);
       })
       .catch((error) => {
@@ -184,7 +205,7 @@ export default function DocsPage({ ctx, state }: Props) {
     return () => {
       cancelled = true;
     };
-  }, [folderPath, initResource, initializationAttempt, resourceId, browserMode, ctx.methods, ctx.sdk]);
+  }, [folderPath, initResource, initializationAttempt, resourceId, browserMode, readOnly, adapter, ctx.methods, ctx.sdk]);
 
   // While the joined folder is attached, retry the first open after each sync change (and every 5 s as a fallback).
   useEffect(() => {
