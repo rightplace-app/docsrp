@@ -101,8 +101,7 @@ import {
   SquareArrowOutUpRight,
   FileX,
   Code2,
-  Target,
-  Check,
+    Check,
   Upload,
   Search,
   X,
@@ -113,6 +112,7 @@ import {
   CloudOff,
   Wrench,
 } from "lucide-react";
+import { CopyContextIcon } from "./CopyContextIcon.js";
 import { useIsTabActive, useTabProject, usePaneId, useTabId } from "./lib/pane-stubs.js";
 import { pathBasename, pathDirname, pathJoin } from "./lib/path-utils.js";
 import { useSlashCommandItems } from "./useSlashCommandItems.js";
@@ -2998,15 +2998,15 @@ export default function DocsEditorPanel({
     [expandedFolders, loadChildren],
   );
 
-  // What an agent is handed: the same request for "Copy rpid" and for dragging the row.
+  // What an agent is handed: the same request for "Copy context" and for dragging the row.
   const contextPlace = useMemo(
     () => (resourceId ? { resourceId, projectId, folderPath } : null),
     [resourceId, projectId, folderPath],
   );
   const copyRpidMenuItem = useCallback(
     (nodes: FileNode[]): ContextMenuItem => ({
-      label: "Copy rpid",
-      icon: Target,
+      label: "Copy context",
+      icon: CopyContextIcon,
       disabled: !contextPlace,
       onAction: () => {
         if (!contextPlace) return;
@@ -4690,7 +4690,7 @@ export default function DocsEditorPanel({
       />
 
       {/* Prompt Templates for the whole library (header button). One item goes to an agent
-          through "Copy rpid" in its menu. */}
+          through "Copy context" in its menu. */}
       {hasAppletPrompts && (
         <PromptTemplatesModal
           open={promptOpen}

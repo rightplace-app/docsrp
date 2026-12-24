@@ -1,6 +1,6 @@
 // Docs applet — Prompt Templates config (Level 1: dynamic engine + context).
 // Opened from the resource-header button: identity + tools for the whole docs
-// library, no single doc body. One doc goes to an agent through "Copy rpid" in
+// library, no single doc body. One doc goes to an agent through "Copy context" in
 // its menu (docs-editor/lib/copy-context.ts), not through a template.
 //
 // Skill titles/descriptions mirror applet.json `skills[]` so chips render with

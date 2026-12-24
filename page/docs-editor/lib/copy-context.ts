@@ -1,4 +1,4 @@
-// "Copy rpid": hands a file, a folder or cells of a sheet to the user's agent as a short rpid
+// "Copy context": hands a file, a folder or cells of a sheet to the user's agent as a short rpid
 // (`ctx.sdk.contextIds`), read with `rprp context`. Modelled on the Email Applet's
 // `page/mail/lib/copyContext.ts`. The same request goes on the item as `data-rp-context`
 // (`SidebarItem.context` for a row Core draws), so dragging it onto Agent Chat gives the same rpid.

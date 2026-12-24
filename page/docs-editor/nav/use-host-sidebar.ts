@@ -60,7 +60,7 @@ export interface BuildDocsSidebarModelInput {
 /** More selected rows than this are dragged one by one: every row carries the whole request. */
 const MAX_DRAGGED_TOGETHER = 20;
 
-/** The rpid request of a row, the same as its "Copy rpid": a row of a selection hands over all of it. */
+/** The rpid request of a row, the same as its "Copy context": a row of a selection hands over all of it. */
 function rowContexts(input: BuildDocsSidebarModelInput): (path: string, type: "file" | "folder") => { context?: ContextRequest } {
   const place = input.contextPlace;
   if (!place || !input.itemContext) return () => ({});

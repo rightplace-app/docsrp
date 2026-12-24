@@ -11,8 +11,9 @@ import {
   ArrowLeftToLine,
   ArrowRightToLine,
   Settings2,
-  Target, Trash2,
+  Trash2,
 } from "lucide-react";
+import { CopyContextIcon } from "../../CopyContextIcon.js";
 import { hostDialogOpen, hostDialogSave, isAppletBrowserMode } from "../../../host.js";
 import {
   useToast,
@@ -1285,7 +1286,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
   }, [insertRows, deleteRows, insertCols, deleteCols, runPendingViewOperation, confirm, deviceFile,
     capabilities.cellStyles, ctx, fieldSchema, refetch, refreshColumns, showToast]);
 
-  // ── The selection as a context for an agent ("Copy rpid", and dragging it onto a chat) ──
+  // ── The selection as a context for an agent ("Copy context", and dragging it onto a chat) ──
   const contextPlace = useMemo(
     () => (deviceFile && ctx.resourceId && ctx.resourceFolderPath
       ? { resourceId: ctx.resourceId, projectId: ctx.projectId, folderPath: ctx.resourceFolderPath }
@@ -1316,8 +1317,8 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
   const copyRpidItems = useCallback((selection: SheetSelection | null): ContextMenuItem[] => {
     if (!contextPlace || !deviceFile || !selection) return [];
     return [{
-      label: "Copy rpid",
-      icon: Target,
+      label: "Copy context",
+      icon: CopyContextIcon,
       onAction: () => {
         void copyContext(ctx.sdk, sheetContext(contextPlace, deviceFile, selection)).then(
           (rpid) => showToast({ title: rpid ? `Copied ${rpid}` : "Copied without an rpid", severity: "success" }),
