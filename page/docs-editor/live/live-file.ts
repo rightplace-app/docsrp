@@ -4,6 +4,7 @@
 
 import type { EphemeralSnapshot, EphemeralStream } from "@rightplace/applet-sdk/v2";
 import { cleanText, fitValue, readValue, shortHash, type LivePart, type LiveValue } from "./live-value.js";
+import { letterOf, pictureOf, type PeerLabel } from "./peer-label.js";
 import { createRoster } from "./roster.js";
 import type { TextValue } from "./text-value.js";
 
@@ -13,11 +14,10 @@ export const MOVE_MS = 100;
 export const TYPE_MS = 200;
 const COLORS = 7;
 
-export interface LivePerson { accountId: string; name: string; me?: boolean }
-export interface LivePeer {
+export interface LivePerson { accountId: string; name: string; picture?: string | null; me?: boolean }
+export interface LivePeer extends PeerLabel {
   /** One open file on one computer. */
   id: string;
-  name: string;
   /** 0 to 6; a person has the same one everywhere. */
   color: number;
   lastActiveAt: number;
@@ -38,10 +38,18 @@ const TEXT_TICK_MS = 50;
 /** The last word gets this long to go out before the stream is closed. */
 const BYE_MS = 300;
 
+/** One's own other computer, where RightPlace does not say its name. */
 export const OTHER_COMPUTER = "You, on another computer";
 export const SOMEONE = "Someone";
 
-interface Known { deviceId: string; raw: string; value: LiveValue }
+interface Known { deviceId: string; deviceName: string | null; raw: string; value: LiveValue }
+
+/** RightPlace names only the devices of this person's own account, from its own list. */
+function deviceNameOf(peer: object): string | null {
+  const { deviceName } = peer as { deviceName?: unknown };
+  return typeof deviceName === "string" ? cleanText(deviceName).trim().slice(0, 80) || null : null;
+}
+
 
 export class LiveFile {
   private stream: EphemeralStream | null = null;
@@ -184,17 +192,19 @@ export class LiveFile {
       if (typeof peer?.peerId !== "string" || next.has(peer.peerId)) continue;
       const raw = JSON.stringify(peer.state) ?? "";
       const before = this.known.get(peer.peerId);
-      if (before?.raw === raw) {
+      const deviceName = deviceNameOf(peer);
+      if (before?.raw === raw && before.deviceName === deviceName) {
         next.set(peer.peerId, before);
         continue;
       }
-      const value = readValue(peer.state);
-      if (value) next.set(peer.peerId, { deviceId: String(peer.deviceId ?? ""), raw, value });
+      const value = before?.raw === raw ? before.value : readValue(peer.state);
+      if (value) next.set(peer.peerId, { deviceId: String(peer.deviceId ?? ""), deviceName, raw, value });
     }
+    const renamed = [...next].some(([id, peer]) => this.known.get(id)?.deviceName !== peer.deviceName);
     const changed = next.size !== this.known.size || [...next].some(([id, peer]) => this.known.get(id) !== peer);
     this.known = next;
     if (wasAlone && next.size > 0) this.schedule();
-    if (changed) this.refresh(false);
+    if (changed) this.refresh(renamed);
     this.hear();
   }
 
@@ -202,19 +212,21 @@ export class LiveFile {
     this.roster.update([...this.known].map(([id, { value }]) => ({ id, activity: value.n })), this.now());
     const before = new Map(this.shown.map((peer) => [peer.id, peer]));
     const next = this.roster.shown().map((id): LivePeer => {
-      const { deviceId, value } = this.known.get(id)!;
+      const { deviceId, deviceName, value } = this.known.get(id)!;
       const old = before.get(id);
       if (old && old.value === value && !renamed) return old;
-      return { id, name: this.nameOf(value.who), color: parseInt(shortHash(value.who ?? deviceId), 16) % COLORS, lastActiveAt: this.roster.lastActive(id), value };
+      return { id, ...this.labelOf(value.who, deviceName), color: parseInt(shortHash(value.who ?? deviceId), 16) % COLORS, lastActiveAt: this.roster.lastActive(id), value };
     });
     if (next.length === this.shown.length && next.every((peer, i) => peer === this.shown[i])) return;
     this.shown = next;
     for (const listener of [...this.listeners]) listener();
   }
 
-  private nameOf(who: string | null): string {
+  private labelOf(who: string | null, deviceName: string | null): PeerLabel {
     const person = who ? this.people.find(({ accountId }) => accountId === who) : undefined;
-    if (!person) return SOMEONE;
-    return person.me ? OTHER_COMPUTER : cleanText(person.name).trim().slice(0, 80) || SOMEONE;
+    // The device decides: only this account's own ones have a name.
+    if (deviceName || person?.me) return { name: deviceName ?? OTHER_COMPUTER };
+    const name = (person && cleanText(person.name).trim().slice(0, 80)) || SOMEONE;
+    return { name, picture: pictureOf(person?.picture), letter: letterOf(name) };
   }
 }

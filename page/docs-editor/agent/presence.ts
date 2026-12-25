@@ -9,6 +9,7 @@
 // Spec: docs/superpowers/specs/2026-11-22-collaboration-ui-design.md §5.3
 
 import { StateEffect, StateField, type EditorState, type Extension, type Range as CmRange } from "@codemirror/state";
+import { chipElement } from "../live/peer-label.js";
 import { Decoration, EditorView, ViewPlugin, WidgetType, type DecorationSet, type ViewUpdate } from "@codemirror/view";
 
 export interface PresenceParticipantLike {
@@ -16,6 +17,9 @@ export interface PresenceParticipantLike {
   name: string;
   kind: "agent" | "human";
   color?: string;
+  /** A person's small picture, or the letter in its place (live/peer-label.ts). */
+  picture?: string | null;
+  letter?: string | null;
 }
 
 export interface PresenceTargetLike {
@@ -83,6 +87,7 @@ class CaretWidget extends WidgetType {
   }
   eq(other: CaretWidget): boolean {
     return other.participant.id === this.participant.id && other.participant.name === this.participant.name
+      && other.participant.picture === this.participant.picture && other.participant.letter === this.participant.letter
       && other.color === this.color && other.idle === this.idle;
   }
   toDOM(view: EditorView): HTMLElement {
@@ -93,14 +98,8 @@ class CaretWidget extends WidgetType {
     el.setAttribute("data-rp-collab-participant", this.participant.id);
     el.setAttribute("data-rp-collab-kind", "caret");
     el.style.setProperty("--rp-collab-color", this.color);
-    const chip = doc.createElement("span");
-    chip.className = "rp-collab-chip";
+    const chip = chipElement(doc, this.participant);
     chip.setAttribute("data-rp-collab-participant", this.participant.id);
-    chip.title = this.participant.name;
-    const name = doc.createElement("span");
-    name.className = "rp-collab-chip__name";
-    name.textContent = this.participant.name;
-    chip.append(name);
     el.append(chip);
     return el;
   }

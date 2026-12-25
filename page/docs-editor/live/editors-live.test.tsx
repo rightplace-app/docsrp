@@ -15,7 +15,7 @@ vi.mock("../canvas/engine/CanvasSurface", () => ({
     surface.props = props;
     props.excalidrawAPI({
       addFiles() {}, getFiles: () => ({}), getSceneElements: () => [], scrollToContent() {}, history: { clear() {} },
-      getAppState: () => ({ zoom: { value: 1 }, scrollX: 0, scrollY: 0, viewBackgroundColor: "white" }),
+      onScrollChange: () => () => {}, getAppState: () => ({ zoom: { value: 1 }, scrollX: 0, scrollY: 0, offsetLeft: 0, offsetTop: 0, viewBackgroundColor: "white" }),
       updateScene: ({ collaborators }: { collaborators?: Map<string, { username: string }> }) => { if (collaborators) surface.collaborators.push(collaborators); },
     });
     return null;
