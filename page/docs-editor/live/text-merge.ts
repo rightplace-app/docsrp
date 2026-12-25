@@ -1,6 +1,5 @@
 // Takes a change that was made to an older text into the text as it is now. Used when a file was
 // changed outside the shared session, and when somebody joins with changes of their own.
-// PROTOTYPE, not used by any page yet.
 
 /** In `[from, to)` of the old text stands `text` now. Positions are UTF-16, as in the editor. */
 export interface TextEdit { from: number; to: number; text: string }

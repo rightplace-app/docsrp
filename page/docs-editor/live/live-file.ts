@@ -5,6 +5,7 @@
 import type { EphemeralSnapshot, EphemeralStream } from "@rightplace/applet-sdk/v2";
 import { cleanText, fitValue, readValue, shortHash, type LivePart, type LiveValue } from "./live-value.js";
 import { createRoster } from "./roster.js";
+import type { TextValue } from "./text-value.js";
 
 /** Pointers and selections; the stream itself takes no more than this. */
 export const MOVE_MS = 100;
@@ -23,6 +24,19 @@ export interface LivePeer {
   /** The same object until the peer says something new. */
   value: LiveValue;
 }
+
+/** The shared text of the file, which travels in the same value as the cursor. */
+export interface LiveText {
+  /** The next value of its own, or null when the last one still says it all. */
+  tick(now: number): TextValue | null;
+  /** Everybody's text that is there now, and which computer each one is from. */
+  receive(values: readonly TextValue[], devices: readonly string[], online: boolean): void;
+  /** Its last word. */
+  leave(): TextValue;
+}
+const TEXT_TICK_MS = 50;
+/** The last word gets this long to go out before the stream is closed. */
+const BYE_MS = 300;
 
 export const OTHER_COMPUTER = "You, on another computer";
 export const SOMEONE = "Someone";
@@ -43,6 +57,9 @@ export class LiveFile {
   private roster = createRoster();
   private shown: readonly LivePeer[] = [];
   private listeners = new Set<() => void>();
+  private text: LiveText | null = null;
+  private textValue: TextValue | null = null;
+  private textTimer: ReturnType<typeof setInterval> | null = null;
 
   constructor(open: () => Promise<EphemeralStream>, private readonly now: () => number = Date.now) {
     open().then(
@@ -70,6 +87,37 @@ export class LiveFile {
     if (this.known.size > 0) this.schedule();
   }
 
+  /** From now on the file's text is shared too; null ends that. */
+  setText(text: LiveText | null): void {
+    if (this.closed || text === this.text) return;
+    if (this.textTimer) clearInterval(this.textTimer);
+    this.textTimer = null;
+    // Whoever replaces it says something new; without one, the others need not wait for this to run out.
+    this.textValue = text ? null : this.text?.leave() ?? null;
+    this.text = text;
+    if (!text) {
+      if (this.textValue && this.stream) this.send();
+      return;
+    }
+    this.textTimer = setInterval(() => this.beat(), TEXT_TICK_MS);
+    this.hear();
+    this.beat();
+  }
+
+  private beat(): void {
+    if (!this.stream || !this.text) return;
+    const value = this.text.tick(this.now());
+    if (!value) return;
+    this.textValue = value;
+    this.send();
+  }
+
+  private hear(): void {
+    if (!this.text || !this.stream) return;
+    const peers = [...this.known.values()].filter(({ value }) => value.text);
+    this.text.receive(peers.map(({ value }) => value.text!), peers.map(({ deviceId }) => deviceId), this.stream.snapshot().status === "ready");
+  }
+
   /** Who can use this Resource. Names are taken from here only, never from a received value. */
   setPeople(people: readonly LivePerson[]): void {
     const before = this.who();
@@ -92,8 +140,16 @@ export class LiveFile {
     if (this.timer) clearTimeout(this.timer);
     this.timer = null;
     this.stops.splice(0).forEach((stop) => stop());
-    void this.stream?.close().catch(() => undefined);
+    if (this.textTimer) clearInterval(this.textTimer);
+    const stream = this.stream;
     this.stream = null;
+    const end = () => void stream?.close().catch(() => undefined);
+    const bye = this.text?.leave() ?? this.textValue;
+    this.text = null;
+    if (stream && bye && this.known.size > 0) {
+      void stream.set({ v: 1, who: this.who(), n: this.activity, text: bye }).catch(() => undefined);
+      setTimeout(end, BYE_MS);
+    } else end();
     this.known.clear();
     this.refresh(false);
     this.listeners.clear();
@@ -116,7 +172,7 @@ export class LiveFile {
     if (this.closed || !this.stream) return;
     this.sentAt = this.now();
     const alone = this.known.size === 0;
-    const value = fitValue({ v: 1, who: this.who(), n: this.activity, ...(alone ? {} : this.part) });
+    const value = fitValue({ v: 1, who: this.who(), n: this.activity, ...(alone ? {} : this.part), ...(this.textValue ? { text: this.textValue } : {}) });
     void this.stream.set(value).catch(() => undefined);
   }
 
@@ -139,6 +195,7 @@ export class LiveFile {
     this.known = next;
     if (wasAlone && next.size > 0) this.schedule();
     if (changed) this.refresh(false);
+    this.hear();
   }
 
   private refresh(renamed: boolean): void {

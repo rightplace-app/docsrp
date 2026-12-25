@@ -54,7 +54,8 @@
     "pdfjs-dist": "6.1.200",
     "react": "19.2.4",
     "react-dom": "19.2.4",
-    "react-markdown": "9.1.0"
+    "react-markdown": "9.1.0",
+    "yjs": "13.6.33"
   },
   "devDependencies": {
     "@rightplace/applet-build": "link:../../rightplace-project/apps/rightplace-applet-build",
@@ -65,8 +66,7 @@
     "jsdom": "25.0.1",
     "typescript": "5.9.3",
     "vite": "5.4.21",
-    "vitest": "2.1.9",
-    "yjs": "^13.6.33"
+    "vitest": "2.1.9"
   },
   "pnpm": {
     "overrides": {

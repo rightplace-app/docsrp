@@ -6,7 +6,7 @@
 // pieces that nobody keeps any more is told so (`gap`) and asks for the whole state instead.
 //
 // No clock, timer or network in here: `tick` is given the time and returns what to send.
-// PROTOTYPE, not used by any page yet. Design: rightplace-project
+// Design: rightplace-project
 // docs/proposals/2026-12-24-live-cursors-and-co-editing.md 6.2.
 
 /** What a sender puts into its live value. */
@@ -55,6 +55,8 @@ interface Peer {
   next: number;
   ahead: Map<number, string>;
   open: Map<string, string>;
+  /** The end of what it has sent, as far as was seen. */
+  end: number;
   t: number;
   /** What it confirmed of ours, and since when that has not moved although something was open. */
   acked: number | null;
@@ -88,6 +90,12 @@ export class ReliableStream {
     return !this.short.length && !this.long.length && (this.peers.get(id)?.acked ?? -1) >= this.base + this.pieces.length;
   }
 
+  /** Everything this member has sent, as far as was seen, is here. */
+  complete(id: string): boolean {
+    const peer = this.peers.get(id);
+    return !!peer && peer.next >= peer.end;
+  }
+
   /** How far a member's pieces have come. */
   received(id: string): number {
     const peer = this.peers.get(id);
@@ -116,7 +124,7 @@ export class ReliableStream {
       if (id === this.id) continue;
       let peer = this.peers.get(id);
       if (!peer) {
-        peer = { next: 0, ahead: new Map(), open: new Map(), t: -1, acked: null, waitingSince: now, ackDueAt: Infinity };
+        peer = { next: 0, ahead: new Map(), open: new Map(), end: 0, t: -1, acked: null, waitingSince: now, ackDueAt: Infinity };
         this.peers.set(id, peer);
         this.dirty = true;
       }
@@ -142,6 +150,7 @@ export class ReliableStream {
       peer.open.clear();
       events.gaps.push(id);
     }
+    peer.end = Math.max(peer.end, stream.b, stream.f + stream.parts.length);
     stream.parts.forEach((part, i) => {
       const no = stream.f + i;
       if (no >= peer.next && no < peer.next + AHEAD) peer.ahead.set(no, part);

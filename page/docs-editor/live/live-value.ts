@@ -6,6 +6,7 @@
 // limit is dropped whole, and text loses the characters that could make it look like other text.
 
 import { sha256Hex } from "../lib/guarded-write.js";
+import { readTextValue, type TextValue } from "./text-value.js";
 
 /** A position in a text that may differ a little on the other computer. */
 export interface Place {
@@ -34,6 +35,8 @@ export interface LiveValue extends LivePart {
   who: string | null;
   /** Goes up with everything the person does, and not when a value is only renewed. */
   n: number;
+  /** The shared text of a note (text-session.ts). */
+  text?: TextValue;
 }
 
 export const EDIT_TEXT_BYTES = 512;
@@ -74,7 +77,7 @@ export function fitValue(value: LiveValue): LiveValue {
     } else if (canvas?.ids.length) {
       fitted = { ...fitted, canvas: { ...canvas, ids: canvas.ids.slice(0, Math.floor(canvas.ids.length / 2)) } };
     } else {
-      return { v: 1, who: value.who, n: value.n };
+      return { v: 1, who: value.who, n: value.n, ...(value.text ? { text: value.text } : {}) };
     }
   }
   return fitted;
@@ -141,10 +144,10 @@ function canvas(raw: unknown): CanvasPart | null {
 
 /** A received value, or null when anything about it is not as agreed. */
 export function readValue(raw: unknown): LiveValue | null {
-  const value = fields(raw, ["v", "who", "n"], ["md", "sheet", "canvas"]);
+  const value = fields(raw, ["v", "who", "n"], ["md", "sheet", "canvas", "text"]);
   if (!value || value.v !== 1 || !whole(value.n, 0) || (value.who !== null && !name(value.who))) return null;
   const read: LiveValue = { v: 1, who: value.who as string | null, n: value.n };
-  for (const [key, part] of [["md", markdown], ["sheet", sheet], ["canvas", canvas]] as const) {
+  for (const [key, part] of [["md", markdown], ["sheet", sheet], ["canvas", canvas], ["text", readTextValue]] as const) {
     if (!(key in value)) continue;
     const known = part(value[key]);
     if (!known) return null;

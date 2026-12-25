@@ -7,17 +7,16 @@
 //
 // No clock, timer, file or network in here. The page gives it what arrives (`receive`, `file`) and
 // the time (`tick`), and does what `tick` returns: a value to send, a text to save.
-// PROTOTYPE, not used by any page yet. Design: rightplace-project
+// `shared-note.ts` joins it to the note editor and the file. Design: rightplace-project
 // docs/proposals/2026-12-24-live-cursors-and-co-editing.md 6.
 
 import * as Y from "yjs";
 import { shortHash } from "./live-value.js";
-import { ReliableStream, type StreamValue } from "./stream.js";
+import { ReliableStream } from "./stream.js";
+import { TEXT_BYTES, readTextValue, type TextValue } from "./text-value.js";
 import { applyEdits, diffText, mergeInto, type TextEdit } from "./text-merge.js";
 
 export const MAX_MEMBERS = 10;
-/** Of the 1,900 bytes of a live value; the rest is for the cursor. */
-export const TEXT_BYTES = 1_450;
 /** The file is written after this long without a change, or this long after the first one. */
 export const SAVE_QUIET_MS = 1_000;
 export const SAVE_AT_LEAST_MS = 5_000;
@@ -46,26 +45,6 @@ const FILE_CLIENT = 1;
 
 export interface FileText { text: string; sha: string }
 
-export interface TextValue {
-  /** This open file, for as long as its page lives. The channel's own peer id changes when it reconnects. */
-  id: string;
-  /** The session: the hash of the text it started from. */
-  sid: string;
-  born: number;
-  /** The how-manieth to join. 0: not in a session yet. The smallest that can write saves. */
-  since: number;
-  w: boolean;
-  /** Is leaving for this session. */
-  mv: string | null;
-  /** What it holds, to compare. */
-  dig: string;
-  /** The last file this one wrote or took in: a message about it can get lost when the page closes. */
-  sv: string | null;
-  full?: true;
-  bye?: true;
-  s: StreamValue;
-}
-
 export interface TickResult {
   value: TextValue | null;
   /** Written only when the file still has the hash `over`; else `saveRefused`. */
@@ -86,21 +65,6 @@ interface Move extends Files {
   leader: string | null;
   agreed: string;
   carried: boolean;
-}
-
-const hex = (raw: unknown, most: number): raw is string => typeof raw === "string" && raw.length <= most && /^[0-9a-z]*$/.test(raw);
-const count = (raw: unknown): raw is number => Number.isSafeInteger(raw) && (raw as number) >= 0;
-
-/** A received value, or null when anything about it is not as agreed. */
-export function readTextValue(raw: unknown): TextValue | null {
-  const v = raw as TextValue | null;
-  if (!v || typeof v !== "object" || !hex(v.id, 16) || !v.id || !hex(v.sid, 16) || !hex(v.dig, 16) || !(v.mv === null || hex(v.mv, 16)) || !(v.sv === null || hex(v.sv, 16))) return null;
-  if (!count(v.born) || !count(v.since) || typeof v.w !== "boolean") return null;
-  const s = v.s as StreamValue | null;
-  if (!s || typeof s !== "object" || !count(s.t) || !count(s.b) || !count(s.f) || s.f < s.b) return null;
-  if (!Array.isArray(s.parts) || s.parts.length > 200 || !s.parts.every((part) => typeof part === "string")) return null;
-  if (!s.ack || typeof s.ack !== "object" || !Object.entries(s.ack).every(([id, no]) => hex(id, 16) && count(no))) return null;
-  return v;
 }
 
 const toText = (bytes: Uint8Array): string => {
@@ -150,6 +114,8 @@ export class TextSession {
   /** Files whose text is in the session, and those of them that this computer told about. */
   private files: Files = { known: new Set(), lastSaved: null };
   private told: string[] = [];
+  /** Files that others say are in the session: true here as soon as all they sent is here. */
+  private claims = new Map<string, Set<string>>();
   private history: (FileText & { synced: boolean })[] = [];
   /** Somebody came, went or missed something: who holds what is not clear for a moment. */
   private unclearAt = -Infinity;
@@ -161,6 +127,15 @@ export class TextSession {
   private header = "";
   private digestSent = { text: "", at: 0 };
   private online = true;
+  private canSave = true;
+  /** This computer has the file open in another view, which is the one in the session. */
+  private second = false;
+  private ignored: string[] = [];
+  /** The person changed something since the session began. */
+  private typed = false;
+  private silent = false;
+  /** Text that changed by somebody else, as edits of the text before. Set by whoever shows it. */
+  onChange: ((edits: TextEdit[]) => void) | null = null;
 
   constructor(readonly id: string, private disk: FileText, private canWrite: boolean, private now: number) {
     this.stream = new ReliableStream(id);
@@ -175,7 +150,7 @@ export class TextSession {
     this.cached ??= this.doc ? this.doc.getText("t").toString() : this.plain;
     return this.cached;
   }
-  /** "joining": the text cannot be changed until the others' state is here. */
+  /** "joining": the others' text is on its way. What is typed meanwhile is taken along. */
   get state(): "alone" | "together" | "joining" {
     if (this.move) return "joining";
     return this.doc && this.together().length ? "together" : "alone";
@@ -184,31 +159,55 @@ export class TextSession {
     return this.saver() === this.id;
   }
 
-  /** A change of this person. False when it cannot be taken now. */
+  /** The session decides when the file is written, and by whom. Otherwise the page does, as ever. */
+  get managed(): boolean {
+    return this.doc !== null;
+  }
+
+  /** A change of this person. False when this person cannot change the file. */
   edit(from: number, to: number, text: string): boolean {
-    if (!this.canWrite || this.move) return false;
-    this.apply([{ from, to, text }]);
+    return this.type([{ from, to, text }]);
+  }
+  /** Several at once, in order, in positions of the text before. */
+  type(edits: readonly TextEdit[]): boolean {
+    if (!this.canWrite) return false;
+    this.typed = true;
+    this.apply(edits, true, "typed");
     return true;
   }
 
   setCanWrite(canWrite: boolean): void {
     this.canWrite = canWrite;
   }
+  /** Writing the file fails here: somebody else saves, if there is one. */
+  setCanSave(canSave: boolean): void {
+    this.canSave = canSave;
+  }
 
   /** Whether the channel is connected. Who comes back alone joins the others, not they it. */
   setOnline(online: boolean): void {
     if (online && !this.online && !this.doc) this.born = this.now;
+    // The others may go on without us: coming back alone, this one gives way to them.
+    if (!online && this.doc) this.vanished = true;
     if (online !== this.online) this.unclearAt = this.now;
     this.online = online;
   }
 
   /** What has to be written before the page closes, because nobody else is known to have it. */
   closing(): string | null {
-    const others = this.online && !this.unsent.length && this.together().some((peer) => peer.w && this.stream.hasAll(peer.id));
-    if (!this.canWrite || others) return null;
+    if (!this.canWrite || this.held()) return null;
     this.move = null;
     this.takeFiles(true);
     return this.text !== this.disk.text ? this.text : null;
+  }
+
+  /** Somebody who can write has said that everything of ours is there. */
+  private held(): boolean {
+    return this.online && !this.unsent.length && this.together().some((peer) => peer.w && this.stream.hasAll(peer.id));
+  }
+  /** Closing now would lose something if it were not written first. */
+  get needsSave(): boolean {
+    return this.canWrite && this.text !== this.disk.text && !this.held();
   }
 
   /** The last value of a page that closes, so that the others need not wait for it to run out. */
@@ -255,7 +254,7 @@ export class TextSession {
     return [...this.history].reverse().find(({ sha }) => this.files.known.has(sha.slice(0, 16))) ?? this.disk;
   }
 
-  /** The file a changed one was made from: of those before it, the one it differs least from. */
+  /** The file that a program on this computer changed: of those before it, the one it differs least from. */
   private before(file: FileText): string {
     const earlier = this.history.slice(0, Math.max(0, this.history.findIndex(({ sha }) => sha === file.sha))).reverse();
     let best = (earlier[0] ?? this.base()).text;
@@ -272,8 +271,9 @@ export class TextSession {
    * sync, where every version follows from the one before. What was written here since then and is
    * not there is taken along, saved or not. `since`: the files that this makes part of theirs.
    */
-  private common(theirs?: Set<string>): { text: string; since: string[] } {
-    const both = [...this.history].reverse().find(({ sha, synced }) => this.files.known.has(sha.slice(0, 16)) && (synced || theirs?.has(sha.slice(0, 16))));
+  private common(theirs?: Set<string>, before?: FileText): { text: string; since: string[] } {
+    const upTo = before ? Math.max(0, this.history.findIndex(({ sha }) => sha === before.sha)) : this.history.length;
+    const both = this.history.slice(0, upTo).reverse().find(({ sha, synced }) => this.files.known.has(sha.slice(0, 16)) && (synced || theirs?.has(sha.slice(0, 16))));
     const from = both ?? this.base();
     // Only from a file they name is it sure that everything up to these is there.
     if (!theirs?.has(from.sha.slice(0, 16))) return { text: from.text, since: [] };
@@ -298,13 +298,14 @@ export class TextSession {
         const unclear = this.doubt.size > 0 || [...this.peers.values()].some((peer) => peer.mv);
         const wait = others ? UNKNOWN_FILE_MS : NOBODY_MS;
         if (this.now - Math.max(file.at, this.unclearAt) < wait || (unclear && this.now - file.at < HANDOVER_MS)) { later.push(file); continue; }
-        if (!this.isSaver) continue;
+        // Kept: should this one become the saver first, it must not write over it.
+        if (!this.isSaver) { later.push(file); continue; }
       }
       if (file.remote && (!others || now)) {
         this.startAgain(file);
         continue;
       }
-      this.apply(mergeInto(this.before(file), this.text, file.text));
+      this.apply(mergeInto(file.remote ? this.common(undefined, file).text : this.before(file), this.text, file.text));
       this.remember(sha);
       if (this.doc) this.tell("H", sha);
     }
@@ -314,9 +315,12 @@ export class TextSession {
   /** Nobody to share with: the file is what counts, as without a session, and what the others never got is put into it. */
   private startAgain(file: FileText): void {
     const mine = mergeInto(this.common().text, file.text, this.text);
-    this.doc?.destroy();
-    this.doc = null;
-    this.plain = applyEdits(file.text, mine);
+    this.swap(() => {
+      this.doc?.destroy();
+      this.doc = null;
+      this.plain = applyEdits(file.text, mine);
+      this.cached = null;
+    });
     this.since = 0;
     this.born = this.now;
     this.vanished = false;
@@ -328,27 +332,65 @@ export class TextSession {
     if (this.peers.size) this.begin();
   }
 
+  private claim(id: string, sha: string): void {
+    if (!this.claims.has(id)) this.claims.set(id, new Set());
+    this.claims.get(id)!.add(sha);
+  }
+  private believe(id: string): void {
+    if (this.move || this.doubt.has(id) || !this.stream.complete(id) || !this.doc) return;
+    if (this.peers.get(id) && this.peers.get(id)!.sid !== this.sid) return;
+    for (const sha of this.claims.get(id) ?? []) this.files.known.add(sha);
+    this.claims.delete(id);
+  }
+
   private remember(sha: string): void {
     this.files.known.add(sha.slice(0, 16));
   }
 
   // ── What arrives ──
 
-  receive(raw: readonly unknown[]): void {
-    const values = raw.map(readTextValue).filter((value): value is TextValue => !!value && value.id !== this.id);
+  /** All values that are there now. `devices`: which computer each one is from. */
+  receive(raw: readonly unknown[], devices: readonly string[] = []): void {
+    const read = raw.flatMap((one, i) => {
+      const value = readTextValue(one);
+      return value && value.id !== this.id ? [{ value, device: devices[i] as string | undefined }] : [];
+    });
     const latest = new Map<string, TextValue>();
-    for (const value of values) if ((latest.get(value.id)?.s.t ?? -1) < value.s.t) latest.set(value.id, value);
+    const deviceOf = new Map<string, string | undefined>();
+    for (const { value, device } of read) {
+      if ((latest.get(value.id)?.s.t ?? -1) >= value.s.t) continue;
+      latest.set(value.id, value);
+      deviceOf.set(value.id, device);
+    }
+    // Two views on one computer do not see each other, so only one of them can take part.
+    const order = (value: TextValue) => value.since || Infinity;
+    const one = new Map<string, TextValue>();
+    for (const value of latest.values()) {
+      const device = deviceOf.get(value.id);
+      const other = device === undefined || value.bye ? undefined : one.get(device);
+      if (device !== undefined && !value.bye && (!other || order(value) < order(other) || (order(value) === order(other) && value.id < other.id))) one.set(device, value);
+    }
+    this.ignored = [...latest.values()].filter((value) => {
+      const device = deviceOf.get(value.id);
+      return device !== undefined && !value.bye && one.get(device) !== value;
+    }).map(({ id }) => id).slice(0, 8);
+    for (const id of this.ignored) latest.delete(id);
+    const values = read.map(({ value }) => value).filter(({ id }) => latest.has(id));
+    this.second = [...latest.values()].some((value) => value.no?.includes(this.id));
     const saver = this.saver();
     const before = this.peers;
     this.peers = new Map();
     for (const [id, value] of latest) {
       if (value.sv && this.doc && value.sid === this.sid) {
-        this.files.known.add(value.sv);
+        this.claim(id, value.sv);
         if (value.bye && id === saver) this.files.lastSaved = value.sv;
+        // Its last word: what it said counts if nothing is missing.
+        if (value.bye) this.believe(id);
       }
       if (value.bye) continue;
       const old = before.get(id);
       if (old && (old.sid !== value.sid || old.mv !== value.mv)) this.unclearAt = this.now;
+      if (old && old.sid !== value.sid) this.claims.delete(id);
       this.peers.set(id, { ...value, digAt: old?.dig === value.dig ? old.digAt : this.now });
     }
     for (const [id, peer] of before) {
@@ -358,10 +400,12 @@ export class TextSession {
       this.doubt.delete(id);
       this.asks.delete(id);
       this.asked.delete(id);
+      this.claims.delete(id);
       this.unclearAt = this.now;
     }
     const came = [...this.peers.keys()].some((id) => !before.has(id));
     if (came) this.unclearAt = this.now;
+    if (this.second && this.doc) this.stepOut();
     if (!this.doc && this.peers.size) this.begin();
     if (!this.doc) return;
 
@@ -372,11 +416,13 @@ export class TextSession {
       this.unclearAt = this.now;
     }
     for (const { from, text } of heard.messages) this.read(from, text);
+    for (const id of [...this.claims.keys()]) this.believe(id);
     this.choose();
   }
 
   /** The first other person is here: from now on the text is a shared document. */
   private begin(): void {
+    if (this.second) return;
     const base = this.base();
     const sid = base.sha.slice(0, 16);
     const there = [...this.peers.values()].filter((peer) => peer.sid === sid && peer.since > 0);
@@ -387,8 +433,23 @@ export class TextSession {
     const mine = this.plain;
     this.files.lastSaved = null;
     this.told = [];
-    this.use(documentOf(base.text));
-    this.apply(diffText(base.text, mine), false);
+    this.typed = false;
+    this.swap(() => {
+      this.use(documentOf(base.text));
+      this.apply(diffText(base.text, mine), false);
+    });
+  }
+
+  /** Another document takes the place of this one: what differs is told as edits. */
+  private swap(change: () => void): void {
+    const before = this.text;
+    this.silent = true;
+    try {
+      change();
+    } finally {
+      this.silent = false;
+    }
+    if (this.text !== before) this.onChange?.(diffText(before, this.text));
   }
 
   private use(doc: Y.Doc): void {
@@ -401,7 +462,27 @@ export class TextSession {
     doc.on("update", (update: Uint8Array, origin: unknown) => {
       if (this.doc !== doc) return;
       this.touched(true);
-      if (origin === "mine") this.unsent.push(update);
+      if (origin === "mine" || origin === "typed") this.unsent.push(update);
+    });
+    doc.getText("t").observe((event) => {
+      if (this.doc !== doc || this.silent || event.transaction.origin === "typed") return;
+      this.cached = null;
+      let at = 0;
+      const edits: TextEdit[] = [];
+      for (const { retain, insert, delete: gone } of event.delta) {
+        if (retain) at += retain;
+        const last = edits[edits.length - 1];
+        if (typeof insert === "string") {
+          if (last?.to === at && last.from < at && !last.text) last.text = insert;
+          else edits.push({ from: at, to: at, text: insert });
+        }
+        if (gone) {
+          if (last?.from === at && last.to === at) last.to = at + gone;
+          else edits.push({ from: at, to: at + gone, text: "" });
+          at += gone;
+        }
+      }
+      if (edits.length) this.onChange?.(edits);
     });
   }
 
@@ -413,11 +494,12 @@ export class TextSession {
     this.unsavedAt ??= this.now;
   }
 
-  private apply(edits: readonly TextEdit[], changed = true): void {
+  private apply(edits: readonly TextEdit[], changed = true, origin: "mine" | "typed" = "mine"): void {
     if (!edits.length) return;
     if (!this.doc) {
       for (const { from, to, text } of [...edits].reverse()) this.plain = this.plain.slice(0, from) + text + this.plain.slice(to);
       this.touched(changed);
+      if (origin === "mine" && !this.silent) this.onChange?.([...edits]);
       return;
     }
     const text = this.doc.getText("t");
@@ -426,7 +508,7 @@ export class TextSession {
         if (to > from) text.delete(from, to - from);
         if (put) text.insert(from, put);
       }
-    }, "mine");
+    }, origin);
   }
 
   // ── Messages: the session's first 8 letters, a kind, the content ──
@@ -445,7 +527,7 @@ export class TextSession {
     try {
       if (kind === "U") Y.applyUpdate(doc, toBytes(content), from);
       else if (kind === "S" || kind === "H") {
-        for (const sha of content.split(",")) into.known.add(sha);
+        for (const sha of content.split(",")) this.claim(from, sha);
         if (kind === "S") into.lastSaved = content;
       }
       else if (kind === "Q") {
@@ -493,7 +575,7 @@ export class TextSession {
   }
 
   private saver(): string | null {
-    const all = [...this.together().filter((peer) => peer.w && !peer.mv), ...(this.canWrite && !this.move ? [{ id: this.id, since: this.since }] : [])];
+    const all = [...this.together().filter((peer) => peer.w && !peer.mv), ...(this.canWrite && this.canSave && !this.move ? [{ id: this.id, since: this.since }] : [])];
     return all.sort((a, b) => a.since - b.since || (a.id < b.id ? -1 : 1))[0]?.id ?? null;
   }
 
@@ -504,7 +586,9 @@ export class TextSession {
   /** Two sessions on one file: the one with several people stays, then the older one. The others move there. */
   private choose(): void {
     if (!this.doc) return;
-    const there = (sid: string) => [...this.peers.values()].filter((peer) => peer.sid === sid && !peer.full && !peer.mv && peer.since > 0);
+    const there = (sid: string) => [...this.peers.values()].filter((peer) => peer.sid === sid && !peer.full && !peer.mv && peer.since > 0
+      // Back after a break, a page still shows its value from before: only who has seen us counts.
+      && (sid === this.sid || this.id in peer.s.ack));
     for (const peer of this.together()) this.born = Math.min(this.born, peer.born);
     let best = { sid: this.sid, born: this.age(), company: there(this.sid).length > 0 };
     for (const { sid } of this.peers.values()) {
@@ -527,12 +611,15 @@ export class TextSession {
     };
   }
 
-  /** Ten are in it already: this one follows through the file, as without a session. */
+  /** Ten are in it already, or another view of this computer is: this one follows through the file, as without a session. */
   private stepOut(): void {
-    this.full = true;
-    this.plain = this.unsent.length ? this.text : this.disk.text;
-    this.doc?.destroy();
-    this.doc = null;
+    if (!this.second) this.full = true;
+    this.swap(() => {
+      this.plain = this.typed ? this.text : this.disk.text;
+      this.doc?.destroy();
+      this.doc = null;
+      this.cached = null;
+    });
     this.move = null;
     this.since = 0;
     this.unsent = [];
@@ -593,9 +680,11 @@ export class TextSession {
     this.told = [];
     this.vanished = false;
     this.unclearAt = this.now;
-    this.use(move.doc);
-    this.touched(true);
-    if (this.canWrite && move.leader) this.apply(mergeInto(from.text, this.text, mine));
+    this.swap(() => {
+      this.use(move.doc);
+      this.touched(true);
+      if (this.canWrite && move.leader) this.apply(mergeInto(from.text, this.text, mine));
+    });
     if (!from.since.length) return;
     for (const sha of from.since) this.remember(sha);
     this.told = from.since;
@@ -605,7 +694,7 @@ export class TextSession {
   // ── Comparing ──
 
   private dig(): string {
-    this.digest ??= this.doc ? shortHash(this.text) + shortHash(toText(Y.encodeStateVector(this.doc))) : shortHash(this.plain);
+    this.digest ??= this.doc ? shortHash(this.text) + shortHash(toText(Y.encodeStateVector(this.doc))) : "";
     return this.digest;
   }
 
@@ -634,12 +723,12 @@ export class TextSession {
   private head(): Omit<TextValue, "s"> {
     return {
       id: this.id, sid: this.doc ? this.sid : this.base().sha.slice(0, 16), born: this.age(), since: this.doc ? this.since : 0,
-      w: this.canWrite, mv: this.move?.sid ?? null, sv: this.told[this.told.length - 1] ?? null, dig: this.dig(), ...(this.full ? { full: true as const } : {}),
+      w: this.canWrite && this.canSave, mv: this.move?.sid ?? null, sv: this.told[this.told.length - 1] ?? null, dig: this.dig(), ...(this.full ? { full: true as const } : {}), ...(this.ignored.length ? { no: this.ignored } : {}),
     };
   }
 
   private toSave(): string | null {
-    if (this.saving || !this.canWrite || this.move || this.arrived.length) return null;
+    if (this.saving || !this.canWrite || !this.canSave || this.move || this.arrived.length) return null;
     if (this.doc && !this.isSaver) {
       this.saverSince = null;
       return null;
@@ -652,7 +741,7 @@ export class TextSession {
     this.unsavedAt ??= this.now;
     if (this.now - this.changedAt < SAVE_QUIET_MS && this.now - this.unsavedAt < SAVE_AT_LEAST_MS) return null;
     // Written over an older file, the text would become a second copy when it reaches the others.
-    if (this.doc && this.files.lastSaved && !this.disk.sha.startsWith(this.files.lastSaved) && this.now - this.saverSince < HANDOVER_MS) return null;
+    if (this.doc && this.online && this.files.lastSaved && !this.disk.sha.startsWith(this.files.lastSaved) && this.now - this.saverSince < HANDOVER_MS) return null;
     this.saving = true;
     return this.text;
   }
@@ -679,6 +768,8 @@ export class TextSession {
     }
     const text = this.toSave();
     const save = text === null ? null : { text, over: this.disk.sha };
+    // Alone, "here" is said once; what this page holds is told when somebody comes.
+    if (!this.doc && !this.peers.size && this.header) return { value: null, save };
 
     const head = this.head();
     const { dig, ...rest } = head;

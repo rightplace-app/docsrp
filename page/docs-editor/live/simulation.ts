@@ -2,7 +2,8 @@
 // clock of its own. The channel loses, delays and cuts off; it repeats values and expires members
 // the way RightPlace's does (100 ms, 15 s, a repeat every 10 s, a new peer id after a reconnect).
 import { createHash } from "node:crypto";
-import { TextSession, type FileText, type TextValue } from "./text-session.js";
+import { TextSession, type FileText } from "./text-session.js";
+import type { TextValue } from "./text-value.js";
 
 /** Mulberry32: the same run for the same seed. */
 export function random(seed: number): () => number {

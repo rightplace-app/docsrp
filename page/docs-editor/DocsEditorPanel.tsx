@@ -705,6 +705,12 @@ export default function DocsEditorPanel({
   }, [browserMode]);
   const isLoadingFileRef = useRef(false);
   const editorRef = useRef<LiveMarkdownEditorRef>(null);
+  // The other people who have this note open: their carets and selections, and one text with them.
+  // While `sharedNotes.managed(path)` is true the shared session saves the note and takes in what
+  // changes on the disk; the autosave, reloads and "changed elsewhere" below are for one person.
+  const liveMarkdown = useLiveMarkdown();
+  const sharedNotes = liveMarkdown.notes;
+  const lastSyncedChangeAt = useRef(-Infinity);
   const inlineTitleRef = useRef<DocsInlineTitleHandle>(null);
   const pendingNewMarkdownFocus = useRef<(() => boolean) | null>(null);
   const previousEditorPath = useRef(persistedOpenFilePath);
@@ -1337,7 +1343,25 @@ export default function DocsEditorPanel({
   /** The text of an open document was read from disk: it is the base of its next save. */
   const noteDiskText = useCallback((path: string, text: string) => {
     guardedWriter.noteRead(path, text);
-  }, [guardedWriter]);
+    if (!browserMode && openFileRef.current === path && opensInMarkdownEditor(path)) sharedNotes.loaded(path, text);
+  }, [browserMode, guardedWriter, openFileRef, sharedNotes]);
+  /** What the file of a shared note holds now. `here`: a program on this computer wrote it. */
+  const takeDiskText = useCallback((path: string, text: string, here = false) => {
+    if (!sharedNotes.managed(path) || text === guardRef.current.saved) return;
+    guardedWriter.noteRead(path, text);
+    savedMarkdownRef.current = text;
+    const shown = sharedNotes.text(path);
+    guardRef.current = { ...guardRef.current, saved: text, pending: shown === text ? null : shown };
+    sharedNotes.disk(path, text, here);
+  }, [guardedWriter, sharedNotes]);
+  const readDiskText = useCallback(async (path: string, here = false) => {
+    await guardedWriter.settled(path);
+    try {
+      takeDiskText(path, await readFileContent(path, folderPath, CALLER_PRESENTS_ERROR), here);
+    } catch (error) {
+      if (openFileRef.current === path && isDocsFileUnavailable(error)) handleUnavailableFile(path);
+    }
+  }, [folderPath, guardedWriter, handleUnavailableFile, openFileRef, readFileContent, takeDiskText]);
   /** What the open panel last read or wrote: the note's text, or the base of the HTML or DBML
    *  panel. Undefined for a panel that keeps no text (PDF, Word, canvas, sheet, ...). */
   const textBaseOf = useCallback(async (path: string): Promise<string | undefined> => {
@@ -1375,11 +1399,12 @@ export default function DocsEditorPanel({
     }
     try {
       await guardedWriter.write(path, text);
+      sharedNotes.saved(path, text);
     } catch (error) {
       presentSaveRefusal(path, error);
       throw error;
     }
-  }, [browserMode, folderPath, guardedWriter, presentSaveRefusal, writeFileContent]);
+  }, [browserMode, folderPath, guardedWriter, presentSaveRefusal, sharedNotes, writeFileContent]);
   const saveOpenTextRef = useRef(saveOpenText);
   saveOpenTextRef.current = saveOpenText;
 
@@ -1421,6 +1446,13 @@ export default function DocsEditorPanel({
       const panel = panelFlushRef.current;
       if (panel) {
         if (!(await panel.flushNow())) return false;
+      } else if (sharedNotes.managed(open)) {
+        // Written here, or everything is with somebody who saves it.
+        if (!(await sharedNotes.finish(open))) return false;
+        if (openFileRef.current === open) {
+          guardRef.current = { ...guardRef.current, pending: null };
+          reportSubviewDirty(false);
+        }
       } else if (textEditorOpenRef.current) {
         const text = textToSave(guardRef.current);
         if (text !== null) {
@@ -1464,7 +1496,7 @@ export default function DocsEditorPanel({
     typeChangedRef.current = null;
     reportSubviewDirty(false);
     return true;
-  }, [blockUnsafeFileChange, browserMode, guardedWriter, openFileRef, reportSubviewDirty, runTrackedFileOperation, settleSave]);
+  }, [blockUnsafeFileChange, browserMode, guardedWriter, openFileRef, reportSubviewDirty, runTrackedFileOperation, settleSave, sharedNotes]);
 
   // Load file content into editor (cache-first for instant tab switching)
   const loadFileIntoEditor = useCallback(
@@ -1482,6 +1514,11 @@ export default function DocsEditorPanel({
         return;
       }
       if (!opensInMarkdownEditor(filePath)) return;
+      sharedNotes.only(filePath);
+      if (sharedNotes.managed(filePath)) {
+        void readDiskText(filePath);
+        return;
+      }
       if (browserMode) {
         setRecoverableDrafts([]);
         if (draftStore) {
@@ -1517,6 +1554,10 @@ export default function DocsEditorPanel({
         runTrackedFileOperation(() => readFileContent(filePath, folderPath, CALLER_PRESENTS_ERROR))
           .then((content) => {
             if (!isCurrentFile()) return;
+            if (sharedNotes.managed(filePath)) {
+              takeDiskText(filePath, content);
+              return;
+            }
             if (content === cached.markdown) noteDiskText(filePath, content);
             if (content !== cached.markdown) {
               if (isDirtyRef.current || editRevisionRef.current !== startingRevision || pendingFileOperationsRef.current > 0) {
@@ -1555,6 +1596,10 @@ export default function DocsEditorPanel({
         if (!browserMode) isLoadingFileRef.current = true;
         const content = await runTrackedFileOperation(() => readFileContent(filePath, folderPath, CALLER_PRESENTS_ERROR));
         if (!isCurrentFile()) return;
+        if (sharedNotes.managed(filePath)) {
+          takeDiskText(filePath, content);
+          return;
+        }
         // Desktop too: a reload triggered by a change event must not replace edits typed while it was reading.
         if (isDirtyRef.current || editRevisionRef.current !== startingRevision) {
           protectUnsavedFile(filePath, "The document changed while it was loading. Your edits are still here.");
@@ -1586,7 +1631,7 @@ export default function DocsEditorPanel({
         isLoadingFileRef.current = false;
       }
     },
-    [folderPath, syncHeadings, showSource, contentCache, runTrackedFileOperation, browserMode, protectUnsavedFile, draftStore, markLoaded, setNoteContent, handleUnavailableFile, openFileRef, noteDiskText],
+    [folderPath, syncHeadings, showSource, contentCache, runTrackedFileOperation, browserMode, protectUnsavedFile, draftStore, markLoaded, setNoteContent, handleUnavailableFile, openFileRef, noteDiskText, readDiskText, sharedNotes, takeDiskText],
   );
 
   // Cross-window content sync. Reloads the currently-open file from disk so
@@ -1699,6 +1744,11 @@ export default function DocsEditorPanel({
       if (fp && concernsFile(change?.paths, fp, folderPath)) {
         // Somebody else's change (it names paths) or a missed one: PDF and Word look at their bytes.
         if (change?.paths || change?.reason === "reconnected") setDiskRevision((revision) => revision + 1);
+        if (change?.paths) lastSyncedChangeAt.current = Date.now();
+        if (sharedNotes.managed(fp)) {
+          void readDiskText(fp);
+          return;
+        }
         const action = externalChangeAction({
           browserMode,
           busy: isDirtyRef.current || !!autoSaveTimerRef.current || pendingFileOperationsRef.current > 0,
@@ -1738,6 +1788,12 @@ export default function DocsEditorPanel({
     const fp = openFileRef.current;
     // A save or file operation in flight completes with its own data change; check then.
     if (!fp || pendingFileOperationsRef.current > 0) return;
+    if (sharedNotes.managed(fp)) {
+      // A write method ran on this computer. Shortly after something came through sync it may be
+      // that change which is read: then the session waits until it knows whose it is.
+      void readDiskText(fp, Date.now() - lastSyncedChangeAt.current > 5_000);
+      return;
+    }
     const isCurrentFile = openFileRef.capture();
     readFileContent(fp, folderPath, CALLER_PRESENTS_ERROR)
       .then(async (diskText) => {
@@ -2242,10 +2298,6 @@ export default function DocsEditorPanel({
     [data, folderPath, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, leaveOpenDocument, noteList, openFileByPath, offerToCreateNote],
   );
 
-
-  // The other people who have this note open: their carets and selections.
-  const liveMarkdown = useLiveMarkdown();
-
   // Agent view contract (APP14.AgentViewBridge): Docs view actions for an
   // agent working in this page next to the person.
   useDocsAgent({
@@ -2630,6 +2682,7 @@ export default function DocsEditorPanel({
       clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = null;
     }
+    if (sharedNotes.managed(fp)) return; // it saves what nobody else has when its stream closes
     // Only an edited note is written (never the editor's normalized text of an unedited note).
     const md = textToSave(guardRef.current);
     if (md === null) return;
@@ -2777,6 +2830,11 @@ export default function DocsEditorPanel({
             throw new Error("Review the current note before continuing.");
           }
           savedMarkdownRef.current = content;
+          if (sharedNotes.managed(current)) {
+            sharedNotes.change(before, content);
+            syncHeadings();
+            continue;
+          }
           setNoteContent(content);
           markLoaded(content);
           syncHeadings();
@@ -2807,8 +2865,10 @@ export default function DocsEditorPanel({
     guardRef.current = edit.guard;
     // `md` is the editor's text (without frontmatter) for a visual edit and the whole file text for a source edit.
     const full = origin === "editor" ? frontmatterRef.current + md : md;
-    const dirty = edit.dirty
-      || (browserMode && saveProblemRef.current === openFileRef.current);
+    const shared = sharedNotes.managed(openFileRef.current);
+    const dirty = shared
+      ? sharedNotes.needsSave(openFileRef.current)
+      : edit.dirty || (browserMode && saveProblemRef.current === openFileRef.current);
     if (dirty) unsafeHistoryRef.current = true;
     reportSubviewDirty(dirty);
     // Sync source panel if visible
@@ -2842,10 +2902,11 @@ export default function DocsEditorPanel({
     }
 
     // Debounced auto-save to disk
-    if (dirty && !(browserMode && saveProblemRef.current === filePath)) {
+    if (dirty && !shared && !(browserMode && saveProblemRef.current === filePath)) {
       if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
       autoSaveTimerRef.current = setTimeout(() => {
         autoSaveTimerRef.current = null;
+        if (sharedNotes.managed(filePath)) return;
         // The latest pending text, not the closure's: the user may have reverted to the loaded state.
         const text = openFileRef.current === filePath ? textToSave(guardRef.current) : null;
         if (text === null) return;
@@ -2876,7 +2937,7 @@ export default function DocsEditorPanel({
           .catch(() => {});
       }, 1000);
     }
-  }, [reportSubviewDirty, folderPath, resourceId, sync, runTrackedFileOperation, browserMode, draftStore, clearSavedDraft, settleSave, updateNoteWarning]);
+  }, [reportSubviewDirty, folderPath, resourceId, sync, runTrackedFileOperation, browserMode, draftStore, clearSavedDraft, settleSave, updateNoteWarning, sharedNotes]);
 
   // The editor does not catch a failed image save, so it is said here; "" inserts nothing.
   const saveEditorImage = useCallback(async (file: File, ext: string): Promise<string> => {
@@ -4064,7 +4125,57 @@ export default function DocsEditorPanel({
 
   const hasTextEditor = hasFile && !openIsImage && !sourceLanguage && !openIsHtml && !openIsPdf && !openIsDocx && !openIsCanvas && !openIsCsv && !openIsDbml && !openIsExcel;
   textEditorOpenRef.current = hasTextEditor;
-  liveMarkdown.useFile(ctx, hasTextEditor && openPath ? docsRelativePath(openPath, folderPath) : null);
+  liveMarkdown.host.current = {
+    prefix: () => frontmatterRef.current,
+    setPrefix: (prefix) => { frontmatterRef.current = prefix; },
+    text: () => (editorRef.current?.view ? readNoteText() : null),
+    canWrite: () => !readOnly,
+    write: async (path, text) => {
+      if (renameWaitRef.current?.path === path || typeChangedRef.current === path) return "failed";
+      try {
+        await runTrackedFileOperation(() => guardedWriter.write(path, text));
+      } catch (error) {
+        if (error instanceof FileChangedError) return "changed";
+        presentSaveRefusal(path, error);
+        return "failed";
+      }
+      if (openFileRef.current === path) {
+        savedMarkdownRef.current = text;
+        settleSave(text);
+        reportSubviewDirty(sharedNotes.needsSave(path));
+      }
+      if (resourceId) {
+        sync.markLocalSave();
+        void adapter.notifyResourceContentChanged({ resourceId }).catch(() => {});
+      }
+      return "written";
+    },
+    readAgain: (path) => { void readDiskText(path); },
+    onState: (path) => {
+      if (openFileRef.current !== path) return;
+      if (sharedNotes.managed(path)) {
+        if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
+        autoSaveTimerRef.current = null;
+        reportSubviewDirty(sharedNotes.needsSave(path));
+      } else {
+        // Alone again: what is not in the file yet is saved the ordinary way.
+        handleEditorChange(readNoteText(), "text");
+      }
+    },
+    onHeld: (path) => {
+      contentCache.remove(path);
+      if (openFileRef.current !== path) return;
+      guardRef.current = { ...guardRef.current, pending: null };
+      reportSubviewDirty(false);
+    },
+    reload: (path) => { if (openFileRef.current === path) void loadFileIntoEditor(path); },
+  };
+  liveMarkdown.useFile(
+    ctx,
+    hasTextEditor && openPath ? docsRelativePath(openPath, folderPath) : null,
+    hasTextEditor && !browserMode ? openPath : null,
+    !readOnly,
+  );
   // HTML, DBML and Canvas are keyed by the open session, not the path: a followed rename keeps them
   // mounted (they read the current path from a ref), so their unsaved edits and unmount flush go to
   // the new path and a renamed canvas is not loaded again.
