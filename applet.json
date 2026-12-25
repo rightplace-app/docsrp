@@ -3883,8 +3883,8 @@
   "skills": [
     {
       "id": "search-and-navigate",
-      "title": "Search and Navigate the Docs Library",
-      "description": "Find documents by keyword, tag, or folder path.",
+      "title": "Search my notes and documents",
+      "description": "Finds documents by a word, tag or folder and browses the Docs library without changing anything. Use for \"which docs mention pricing?\", \"find my notes tagged meeting\", \"what's in the projects folder?\".",
       "path": "skills/search-and-navigate.md",
       "requires": [
         {
@@ -3903,8 +3903,8 @@
     },
     {
       "id": "create-and-edit-documents",
-      "title": "Create and Edit Documents",
-      "description": "Create new docs or update existing ones.",
+      "title": "Write a new note or update a document",
+      "description": "Creates a markdown document in your Docs library, or rewrites or adds to an existing one. Use for \"make a note about today's call\", \"add a section to the readme doc\", \"write up a how-to for onboarding\".",
       "path": "skills/create-and-edit-documents.md",
       "requires": [
         {
@@ -3931,8 +3931,8 @@
     },
     {
       "id": "organise-document-library",
-      "title": "Organise the Document Library",
-      "description": "Rename, move, and restructure documents.",
+      "title": "Rename, move or delete documents and folders",
+      "description": "Tidies the Docs library: renames, moves, copies or deletes files and makes folders. Use for \"move old notes into archive\", \"rename this doc\", \"delete the draft proposal\".",
       "path": "skills/organise-document-library.md",
       "requires": [
         {
@@ -3963,8 +3963,8 @@
     },
     {
       "id": "audit-and-repair-links",
-      "title": "Audit and Repair Document Links",
-      "description": "Find broken links, backlinks, and unlinked mentions.",
+      "title": "Find broken links between my documents",
+      "description": "Checks a document library for dead links, orphan pages, backlinks and mentions that should be links, and fixes them if you agree. Use for \"are any links broken in my notes?\", \"what links to this page?\", \"clean up dead links\".",
       "path": "skills/audit-and-repair-links.md",
       "requires": [
         {
@@ -3987,8 +3987,8 @@
     },
     {
       "id": "publish-to-web",
-      "title": "Publish Docs to the Web",
-      "description": "Create a published site and manage access for explicitly published docs.",
+      "title": "Set up a docs website and who can see it",
+      "description": "Creates a site for publishing your docs and sets who can view it; publishing the chosen folders is done in the app. Use for \"make these notes public\", \"create a website from my docs\", \"only let my team see the published site\".",
       "path": "skills/publish-to-web.md",
       "requires": [
         {
@@ -4007,8 +4007,8 @@
     },
     {
       "id": "start-doc-from-template",
-      "title": "Start a New Doc from a Template",
-      "description": "Start a new doc from a markdown template in _templates/ — list available templates, read one with variables expanded, and write it to a new path. Use when the user wants a boilerplate (meeting notes, weekly review, brief) instead of writing from scratch.",
+      "title": "Start a document from a template",
+      "description": "Makes a new document from a saved boilerplate, with date and project filled in, or lists the templates available. Use for \"new meeting notes from the template\", \"start this week's review\", \"what doc templates do I have?\".",
       "path": "skills/start-doc-from-template.md",
       "requires": [
         {
@@ -4027,8 +4027,8 @@
     },
     {
       "id": "work-with-docx",
-      "title": "Work with Word Documents (.docx)",
-      "description": "Read, convert, and safely text-edit .docx files stored in a docs resource.",
+      "title": "Read or edit a Word document",
+      "description": "Reads and summarises .docx files, replaces words or a paragraph in place, or converts them to editable docs. Use for \"summarise contract.docx\", \"change 2025 to 2026 in this Word file\", \"make this Word doc editable\".",
       "path": "skills/work-with-docx.md",
       "requires": [
         {
