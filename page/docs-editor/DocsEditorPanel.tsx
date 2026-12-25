@@ -143,6 +143,7 @@ import { HISTORY_UNREADABLE, fileBadge, statusView } from "./lib/docs-sync.js";
 import { SYNC_STRINGS } from "./lib/sync-status-strings.js";
 import { useHostSidebar, type BuildDocsSidebarModelInput, type DocsSidebarHandlers, type DocsSidebarSyncStatus } from "./nav/use-host-sidebar.js";
 import { useDocsAgent } from "./agent/useDocsAgent";
+import { useLiveMarkdown } from "./live/use-live-markdown.js";
 
 import { atom } from "jotai";
 
@@ -2242,6 +2243,9 @@ export default function DocsEditorPanel({
   );
 
 
+  // The other people who have this note open: their carets and selections.
+  const liveMarkdown = useLiveMarkdown();
+
   // Agent view contract (APP14.AgentViewBridge): Docs view actions for an
   // agent working in this page next to the person.
   useDocsAgent({
@@ -2255,6 +2259,7 @@ export default function DocsEditorPanel({
       lastSavedAt: null,
       errors: saveProblemRef.current ? [saveProblemRef.current] : [],
     }),
+    extension: liveMarkdown.extension,
   });
 
   const handleFileSelect = useCallback(
@@ -4059,6 +4064,7 @@ export default function DocsEditorPanel({
 
   const hasTextEditor = hasFile && !openIsImage && !sourceLanguage && !openIsHtml && !openIsPdf && !openIsDocx && !openIsCanvas && !openIsCsv && !openIsDbml && !openIsExcel;
   textEditorOpenRef.current = hasTextEditor;
+  liveMarkdown.useFile(ctx, hasTextEditor && openPath ? docsRelativePath(openPath, folderPath) : null);
   // HTML, DBML and Canvas are keyed by the open session, not the path: a followed rename keeps them
   // mounted (they read the current path from a ref), so their unsaved edits and unmount flush go to
   // the new path and a renamed canvas is not loaded again.

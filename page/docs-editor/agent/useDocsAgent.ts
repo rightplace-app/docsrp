@@ -31,6 +31,8 @@ export interface UseDocsAgentOptions {
   getFilePath(): string | null;
   openFile(path: string): Promise<void>;
   getStatus(): AgentStatus;
+  /** One more extension for the live editor, the same object for the life of the page. */
+  extension?: Extension;
 }
 
 export function useDocsAgent(options: UseDocsAgentOptions): void {
@@ -141,6 +143,7 @@ export function useDocsAgent(options: UseDocsAgentOptions): void {
             idleAfterMs: collab!.IDLE_AFTER_MS,
           })
         : [],
+      opts.current.extension ?? [],
     ];
 
     // The editor mounts after this page and can be replaced; follow its view.

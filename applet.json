@@ -103,6 +103,8 @@
     "stock_images:write",
     "resource_sync:read",
     "resource_sync:manage",
+    "relay:ephemeral",
+    "media:read",
     "places:write",
     "network:http",
     "data_types:receive"

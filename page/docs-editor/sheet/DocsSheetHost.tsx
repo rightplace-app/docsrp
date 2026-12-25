@@ -22,6 +22,7 @@ import type { DocsDataSource } from "../adapter/types.js";
 import { docsRelativePath } from "../lib/docs-nav.js";
 import { isDocsFileUnavailable } from "../lib/docs-file-unavailable.js";
 import { useReadOnly } from "../lib/read-only.js";
+import { LiveSheetFile, useLiveFile } from "../live/use-live-file.js";
 import { createDataSource, type GridWindow, type ViewRowOrder, type ViewRowWindow } from "./adapter/index.js";
 import { SpreadsheetModel } from "./lib/SpreadsheetModel.js";
 import ResourceSpreadsheetPage from "./pages/SpreadsheetPage.js";
@@ -267,12 +268,16 @@ export default function DocsSheetHost({ ctx, adapter, filePath, folderPath, onSa
     [cached, turnOnFormatting],
   );
 
+  const live = useLiveFile(ctx, docsRelativePath(filePath, folderPath));
+
   return (
     <SheetErrorBoundary key={key}>
       <SheetRecovery adapter={adapter} filePath={filePath} folderPath={folderPath} changed={cached.statusChanged} sessionKey={key} ready={cached.ready}
         onResolved={() => setGeneration((n) => n + 1)} />
       <AppletCtxProvider ctx={providerCtx}>
-        <ResourceSpreadsheetPage ctx={providerCtx} docsFilePath={filePath} />
+        <LiveSheetFile.Provider value={live}>
+          <ResourceSpreadsheetPage ctx={providerCtx} docsFilePath={filePath} />
+        </LiveSheetFile.Provider>
       </AppletCtxProvider>
     </SheetErrorBoundary>
   );

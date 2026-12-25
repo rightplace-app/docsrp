@@ -2,13 +2,15 @@
 // parent's toolbar/popover renders don't cascade into the grid.
 
 import type { CSSProperties, ReactNode } from "react";
-import { useMemo } from "react";
+import { useContext, useMemo } from "react";
 import { SmartTable, type ColumnDef, type PasteCellStyle } from "@rightplace/smart-table";
 import type { ContextMenuItem } from "@rightplace/ui";
 import type { GridRow } from "../adapter/index.js";
 import type { PersistedRange } from "../state/atoms.js";
 import type { PreparedSpreadsheetUiEngine } from "@rightplace/smart-table";
 import { useAppletVisibility } from "@rightplace/applet-sdk/v2";
+import { LiveSheetFile } from "../../live/use-live-file.js";
+import { useLiveSheet } from "../../live/sheet-live.js";
 import "./spreadsheet-grid.css";
 
 export const DOCS_SHEET_ROW_HEIGHT = 28;
@@ -56,6 +58,8 @@ export interface SpreadsheetGridProps {
 
 export default function SpreadsheetGrid(props: SpreadsheetGridProps) {
   const isActive = useAppletVisibility() === "visible";
+  // The others who have this sheet open: their cells, and what they type.
+  const live = useLiveSheet(useContext(LiveSheetFile));
   const PreparedSmartTable = props.preparedEngine?.SmartTable ?? SmartTable;
   // Memoize the rendered SmartTable so toolbar-only state changes don't
   // cascade into the grid render path.
@@ -103,6 +107,10 @@ export default function SpreadsheetGrid(props: SpreadsheetGridProps) {
         onFrozenRowCountChange={props.setFrozenRowCount}
         contextMenuExtra={props.contextMenuExtra}
         loading={props.loading}
+        onPresenceChange={live?.onPresenceChange}
+        onEditPreview={live?.onEditPreview}
+        peerPresence={live?.peerPresence}
+        peerEdits={live?.peerEdits}
         className="docs-spreadsheet-grid__table"
       />
     ),
@@ -136,6 +144,10 @@ export default function SpreadsheetGrid(props: SpreadsheetGridProps) {
       props.expandable,
       props.renderDetailPanel,
       props.headerContextMenuExtra,
+      live?.onPresenceChange,
+      live?.onEditPreview,
+      live?.peerPresence,
+      live?.peerEdits,
     ],
   );
 

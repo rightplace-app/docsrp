@@ -35,6 +35,8 @@ import { isImagePath, type DocsMediaAsset } from "../lib/docs-media.js";
 import { pathDirname } from "../lib/path-utils.js";
 import { SerialImportQueue } from "./lib/serial-import-queue.js";
 import { READ_ONLY_NOTICE, isReadOnly, isReadOnlyRefusal, useReadOnly } from "../lib/read-only.js";
+import { useLiveCanvas } from "../live/canvas-live.js";
+import { useLiveFile } from "../live/use-live-file.js";
 
 interface Props {
   ctx: AppletCtx;
@@ -299,6 +301,8 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
   const resourceDeletedRef = useRef(false);
   const excalidrawApiRef = useRef<ExcalidrawImperativeAPI | null>(null);
   const canvasContainerRef = useRef<HTMLDivElement>(null);
+  // The others who have this canvas open: their pointers and selections.
+  const liveCanvas = useLiveCanvas(useLiveFile(ctx, relativePath), excalidrawApiRef, activePageId, canvasContainerRef);
 
   // The package path follows a rename of the open canvas without a reload: every read and write
   // takes the current path from this ref, and a new path alone never starts a load.
@@ -737,6 +741,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
   const handleChange = useCallback(
     (elements: readonly ExcalidrawElement[], appState: AppState, files: BinaryFiles) => {
       if (!loadedRef.current || switchingRef.current) return;
+      liveCanvas.onSelection(appState.selectedElementIds);
 
       const previous = latestSceneRef.current && sceneRevisionRef.current;
       const revision = sceneRevision(elements, appState.viewBackgroundColor);
@@ -753,7 +758,7 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       if (saveTimerRef.current) clearTimeout(saveTimerRef.current);
       saveTimerRef.current = setTimeout(flushSave, SAVE_DEBOUNCE_MS);
     },
-    [flushSave],
+    [flushSave, liveCanvas],
   );
 
   // Browser drag image URL ref. Set when child webview emits
@@ -1223,8 +1228,10 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
         theme={isLight ? THEME.LIGHT : THEME.DARK}
         viewModeEnabled={readOnly || undefined}
         onChange={handleChange}
+        onPointerUpdate={liveCanvas.onPointerUpdate}
         excalidrawAPI={(api) => {
           excalidrawApiRef.current = api;
+          liveCanvas.draw();
         }}
         renderTopRightUI={() =>
           doc && activePageId && !readOnly ? (
