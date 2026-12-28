@@ -48,7 +48,7 @@ export function createLiveMarkdown(options: PresenceOptions): LiveMarkdown {
     }
     found.set(peer.id, at);
     return {
-      participant: { id: `peer:${peer.id}`, name: md.typing ? `${peer.name} · typing` : peer.name, kind: "human", color: `rp-collab-${2 + peer.color}` },
+      participant: { id: `peer:${peer.id}`, name: md.typing ? `${peer.name} · typing` : peer.name, picture: peer.picture, letter: peer.letter, kind: "human", color: `rp-collab-${2 + peer.color}` },
       caret: at.caret,
       selection: at.selection,
       flashes: [],

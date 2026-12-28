@@ -1175,10 +1175,18 @@ export default function DocsEditorPanel({
     [createFolder, folderPath, runTrackedFileOperation, writeNewBinaryFile],
   );
 
+  const copyImagesToMedia = useCallback((sourcePaths: string[]) => {
+    const mediaDir = pathJoin(folderPath, MEDIA_DIR);
+    return runTrackedFileOperation(async () => {
+      await createFolder(mediaDir, folderPath);
+      return copyFiles(sourcePaths, mediaDir, folderPath);
+    });
+  }, [copyFiles, createFolder, folderPath, runTrackedFileOperation]);
+
   // ── Stock image insert (Stock Images picker) ─
   // Flow: .download (fires required provider tracking, returns direct URL)
   // → .fetchToTemp (temp file on disk; bytes never cross IPC as arrays)
-  // → convertFileSrc + fetch → the same saveImageToMedia path paste uses
+  // → Core copies the temp file into media/ (this page and Docs' backend cannot read outside the folder)
   // → Tiptap setImage with attribution alt.
   const [stockPickerOpen, setStockPickerOpen] = useState(false);
   const [stockImportId, setStockImportId] = useState<string | null>(null);
@@ -1235,8 +1243,11 @@ export default function DocsEditorPanel({
             return result.url;
           },
           fetchToTemp: async (url) => (await callStockImages("@wiredwp.com/stock-images.fetchToTemp", { url })) as string,
-          readTemp: async (path) => (await fetch(convertFileSrc(path))).blob(),
-          saveImage: saveImageToMedia,
+          importImage: async (path) => {
+            const [copied] = await copyImagesToMedia([path]);
+            if (!copied) throw new Error("The image could not be copied to the media folder");
+            return convertFileSrc(copied);
+          },
           attribution: buildAttribution,
         });
         if (result === "changed") {
@@ -1257,7 +1268,7 @@ export default function DocsEditorPanel({
         setStockImportId(null);
       }
     },
-    [callStockImages, closeStockPicker, saveImageToMedia],
+    [callStockImages, closeStockPicker, copyImagesToMedia],
   );
 
   // Extract headings from editor and push to atom (called after setContent)
@@ -2961,14 +2972,6 @@ export default function DocsEditorPanel({
     const ext = file.name.split(".").pop()?.toLowerCase() || "png";
     return saveEditorImage(file, ext);
   }, [saveEditorImage]);
-
-  const copyImagesToMedia = useCallback((sourcePaths: string[]) => {
-    const mediaDir = pathJoin(folderPath, MEDIA_DIR);
-    return runTrackedFileOperation(async () => {
-      await createFolder(mediaDir, folderPath);
-      return copyFiles(sourcePaths, mediaDir, folderPath);
-    });
-  }, [copyFiles, createFolder, folderPath, runTrackedFileOperation]);
 
   // The disk picker remains available for a single image at the caret.
   const handleImageInsert = useCallback(async (): Promise<string | null> => {
@@ -4727,6 +4730,7 @@ export default function DocsEditorPanel({
             {hasFile && openIsCanvas && (
               <DocsCanvasHost key={panelSessionKey} ctx={ctx} adapter={adapter}
                 filePath={openFileRef.current as string} folderPath={folderPath}
+                onImportImages={copyImagesToMedia}
                 onOpenMediaLibrary={openCanvasMediaLibrary}
                 registerFlush={registerCanvasFlush}
                 onSaved={() => {

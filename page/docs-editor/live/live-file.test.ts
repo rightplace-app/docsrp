@@ -15,9 +15,9 @@ function channel() {
     snapshot: () => ({ status: "ready", failure: null, peers: [] }),
     close: vi.fn(async () => undefined),
   };
-  const others = (states: Record<string, unknown>) => listener({
+  const others = (states: Record<string, unknown>, names: Record<string, string> = {}) => listener({
     status: "ready", failure: null,
-    peers: Object.entries(states).map(([peerId, state]) => ({ peerId, deviceId: `d-${peerId}`, surfaceId: "s", state })),
+    peers: Object.entries(states).map(([peerId, state]) => ({ peerId, deviceId: `d-${peerId}`, surfaceId: "s", state, ...(names[peerId] ? { deviceName: names[peerId] } : {}) })),
   });
   return { stream: stream as unknown as EphemeralStream, set: stream.set, close: stream.close, sent, others };
 }
@@ -101,4 +101,26 @@ it("closes its stream, also one that opens too late, and lives without one", asy
   await vi.advanceTimersByTimeAsync(500);
   expect(refused.peers()).toEqual([]);
   refused.close();
+});
+
+it("names one's own other computer by its device, and another person by picture and name", async () => {
+  const picture = "data:image/png;base64,AA==";
+  const c = channel();
+  const file = await opened(c);
+  file.setPeople([me, { ...anna, picture }, { accountId: "kim", name: "kim", picture: "https://elsewhere.example/a.png" }]);
+  const state = (who: string) => ({ v: 1, who, n: 1 });
+  c.others({ mac: state("me"), anna: state("anna"), kim: state("kim") });
+  const label = (id: string) => { const { name, picture, letter } = file.peers().find((peer) => peer.id === id)!; return { name, picture, letter }; };
+  expect(label("mac").name).toBe(OTHER_COMPUTER);
+  expect(label("anna")).toEqual({ name: "Anna", picture, letter: "A" });
+  // Only a picture that is there already.
+  expect(label("kim")).toEqual({ name: "kim", picture: null, letter: "K" });
+
+  // RightPlace names the devices of this account, a moment later. What a device says about itself does not count.
+  const heard = vi.fn();
+  file.subscribe(heard);
+  c.others({ mac: state("me"), anna: state("anna"), kim: state("kim") }, { mac: "ryan-mac", kim: "lab \u202epc" });
+  expect(heard).toHaveBeenCalledTimes(1);
+  expect(label("mac")).toEqual({ name: "ryan-mac", picture: undefined, letter: undefined });
+  expect(label("kim").name).toBe("lab pc");
 });

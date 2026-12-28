@@ -32,9 +32,9 @@ export function editOf(edit: TableEditPreview): NonNullable<SheetPart["edit"]> {
 export function peerMarks(peers: readonly LivePeer[]): { peerPresence: TablePeerPresence[]; peerEdits: TablePeerEditPreview[] } {
   const peerPresence: TablePeerPresence[] = [];
   const peerEdits: TablePeerEditPreview[] = [];
-  for (const { id, name, color, value: { sheet } } of peers) {
+  for (const { id, name, picture, letter, color, value: { sheet } } of peers) {
     if (!sheet) continue;
-    const who = { peerId: id, label: name, colorIndex: TABLE_COLORS[color] ?? 7 };
+    const who = { peerId: id, label: name, colorIndex: TABLE_COLORS[color] ?? 7, avatar: picture || letter ? { picture: picture ?? null, letter: letter ?? "" } : null };
     if (sheet.cell) {
       peerPresence.push({
         ...who,

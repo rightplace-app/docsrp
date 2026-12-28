@@ -1,8 +1,8 @@
 // @vitest-environment jsdom
 import { webcrypto } from "node:crypto";
-import { mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
+import { copyFile, mkdtemp, mkdir, readFile, readdir, rename, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join, dirname } from "node:path";
+import { basename, join, dirname, sep } from "node:path";
 import { existsSync } from "node:fs";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { act } from "react";
@@ -51,6 +51,22 @@ vi.mock("@rightplace/stock-images-picker", () => ({
 vi.mock("./components/CanvasPageDropdown.js", () => ({ default: () => null }));
 vi.mock("./lib/use-is-light.js", () => ({ useIsLight: () => true }));
 
+/** As Docs' backend: it reads files of the Docs folder only, never a temp file or a Finder path. */
+const readInside = (docs: string) => async ({ path }: { path: string }) => {
+  if (!path.startsWith(docs + sep)) throw new Error("not_found: outside the Docs folder");
+  return (await readFile(path)).toString("base64");
+};
+
+/** As the panel's import: Core copies files from anywhere into `media/`. */
+const importInto = (docs: string) => async (paths: string[]) => {
+  await mkdir(join(docs, "media"), { recursive: true });
+  return Promise.all(paths.map(async (path) => {
+    const copied = join(docs, "media", `${crypto.randomUUID()}-${basename(path)}`);
+    await copyFile(path, copied);
+    return copied;
+  }));
+};
+
 it("reuses a Docs image, stores a dropped image beside it, and reloads both from their saved paths", async () => {
   (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
   vi.stubGlobal("crypto", webcrypto);
@@ -76,7 +92,8 @@ it("reuses a Docs image, stores a dropped image beside it, and reloads both from
   await writeFile(droppedPng, droppedBytes);
   await writeFile(scene, originalScene);
   const ctx = {} as AppletCtx;
-  const readFileBase64 = vi.fn(async ({ path }: { path: string }) => (await readFile(path)).toString("base64"));
+  const readFileBase64 = vi.fn(readInside(docs));
+  const importImages = vi.fn(importInto(docs));
   const writeBinary = vi.fn(async ({ path, data }: { path: string; data: number[] }) => {
     await mkdir(dirname(path), { recursive: true });
     await writeFile(path, Buffer.from(data));
@@ -94,7 +111,7 @@ it("reuses a Docs image, stores a dropped image beside it, and reloads both from
   const container = document.createElement("div");
   document.body.append(container);
   const mount = () => <DocsCanvasHost ctx={ctx} adapter={adapter} filePath={canvas} folderPath={docs}
-    onSaved={onSaved} onOpenMediaLibrary={openLibrary} />;
+    onSaved={onSaved} onImportImages={importImages} onOpenMediaLibrary={openLibrary} />;
   const asset: DocsMediaAsset = { path: sharedPng, relativePath: "media/Shared image.png", name: "Shared image.png" };
   let root = createRoot(container);
   try {
@@ -109,7 +126,7 @@ it("reuses a Docs image, stores a dropped image beside it, and reloads both from
     await act(async () => { getLibraryButton()!.click(); });
     await act(async () => { expect(await openLibrary.mock.lastCall![0](asset)).toBe(true); });
     expect(writeBinary).not.toHaveBeenCalled();
-    writeBinary.mockRejectedValueOnce(new Error("Write refused"));
+    importImages.mockRejectedValueOnce(new Error("Write refused"));
     const expectedError = vi.spyOn(console, "error").mockImplementationOnce(() => {});
     await act(async () => { await surface.drop!({ payload: { type: "drop", paths: [droppedPng] } }); });
     expect(expectedError).toHaveBeenCalledWith("[canvas] image drop failed:", expect.any(Error));
@@ -169,7 +186,7 @@ it("follows a rename of the open canvas without loading it again, and saves pend
   const writeScene = vi.fn(async ({ path, content }: { path: string; content: string }) => writeFile(path, content));
   const adapter = {
     readFile: readScene,
-    readFileBase64: async ({ path }: { path: string }) => (await readFile(path)).toString("base64"),
+    readFileBase64: readInside(docs),
     listEntries: async ({ path }: { path: string }) => (await readdir(path)).map((name) => ({ name, type: "file" })),
     writeFile: writeScene,
     writeBinary: async ({ path, data }: { path: string; data: number[] }) => {
@@ -182,7 +199,7 @@ it("follows a rename of the open canvas without loading it again, and saves pend
   const container = document.createElement("div");
   document.body.append(container);
   const mount = (filePath: string) => <DocsCanvasHost ctx={{} as AppletCtx} adapter={adapter} filePath={filePath}
-    folderPath={docs} onSaved={() => {}} onOpenMediaLibrary={() => {}} registerFlush={registerFlush} />;
+    folderPath={docs} onSaved={() => {}} onImportImages={importInto(docs)} onOpenMediaLibrary={() => {}} registerFlush={registerFlush} />;
   const root = createRoot(container);
   try {
     await act(async () => root.render(mount(before)));
