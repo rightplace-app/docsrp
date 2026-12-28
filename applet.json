@@ -18,7 +18,7 @@
   "version": "0.15.1",
   "package": {
     "sdkVersion": "^0.1.0",
-    "minHostVersion": "1.0.0-rc.20",
+    "minHostVersion": "1.0.0-rc.21",
     "publisher": {
       "name": "RightPlace"
     },
@@ -36,6 +36,7 @@
   "category": "Content",
   "published": true,
   "defaultTabType": "docs",
+  "resourcePackage": {},
   "resourceTypes": [
     "docs"
   ],
