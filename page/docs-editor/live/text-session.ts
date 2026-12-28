@@ -87,6 +87,15 @@ function documentOf(text: string): Y.Doc {
   return doc;
 }
 
+/** What nobody has deleted yet of the text a document was begun with. */
+function beginningOf(doc: Y.Doc): string {
+  let text = "";
+  for (let item = doc.getText("t")._start; item; item = item.right) {
+    if (!item.deleted && item.id.client === FILE_CLIENT && item.content instanceof Y.ContentString) text += item.content.str;
+  }
+  return text;
+}
+
 export class TextSession {
   private readonly stream: ReliableStream;
   private doc: Y.Doc | null = null;
@@ -123,7 +132,10 @@ export class TextSession {
   private saving = false;
   private changedAt = -Infinity;
   private unsavedAt: number | null = null;
-  private arrived: (FileText & { at: number; remote: boolean })[] = [];
+  /** `joined`: not new, but the session that this page joined does not know it. */
+  private arrived: (FileText & { at: number; remote: boolean; joined?: boolean })[] = [];
+  /** What is left of the text that a joined session began with, when it and this page know no file in common. */
+  private origin: string | null = null;
   private header = "";
   private digestSent = { text: "", at: 0 };
   private online = true;
@@ -233,7 +245,9 @@ export class TextSession {
   /** The file has another text: `remote` when it came through sync, else a program here wrote it. */
   file(next: FileText, remote: boolean): void {
     if (next.sha === this.disk.sha) return;
-    this.arrived.push({ ...next, at: this.now, remote });
+    // A file that is not in the session yet was changed here: together they are still one that it does not know.
+    const joined = !remote && this.arrived.some((file) => file.joined);
+    this.arrived.push({ ...next, at: this.now, remote: remote || joined, joined });
     this.onDisk(next, remote);
   }
 
@@ -274,7 +288,9 @@ export class TextSession {
   private common(theirs?: Set<string>, before?: FileText): { text: string; since: string[] } {
     const upTo = before ? Math.max(0, this.history.findIndex(({ sha }) => sha === before.sha)) : this.history.length;
     const both = this.history.slice(0, upTo).reverse().find(({ sha, synced }) => this.files.known.has(sha.slice(0, 16)) && (synced || theirs?.has(sha.slice(0, 16))));
-    const from = both ?? this.base();
+    const own = both ?? [...this.history].reverse().find(({ sha }) => this.files.known.has(sha.slice(0, 16)));
+    if (!own && this.origin !== null) return { text: this.origin, since: [] };
+    const from = own ?? this.base();
     // Only from a file they name is it sure that everything up to these is there.
     if (!theirs?.has(from.sha.slice(0, 16))) return { text: from.text, since: [] };
     const later = this.history.slice(this.history.findIndex(({ sha }) => sha === from.sha) + 1).map(({ sha }) => sha.slice(0, 16));
@@ -292,11 +308,14 @@ export class TextSession {
     for (const file of this.arrived) {
       const sha = file.sha.slice(0, 16);
       if (this.files.known.has(sha)) continue;
+      // Sync or a program here has replaced it.
+      if (file.joined && file.sha !== this.disk.sha) continue;
       const others = this.together().length > 0 || [...this.peers.values()].some((peer) => peer.mv === this.sid);
       if (file.remote && !now && (others || this.vanished)) {
         // Who is just joining may be about to bring this very text.
         const unclear = this.doubt.size > 0 || [...this.peers.values()].some((peer) => peer.mv);
-        const wait = others ? UNKNOWN_FILE_MS : NOBODY_MS;
+        // Of two files without anything in common either can be the newer one. Sync settles that: the older one is replaced.
+        const wait = file.joined ? HANDOVER_MS : others ? UNKNOWN_FILE_MS : NOBODY_MS;
         if (this.now - Math.max(file.at, this.unclearAt) < wait || (unclear && this.now - file.at < HANDOVER_MS)) { later.push(file); continue; }
         // Kept: should this one become the saver first, it must not write over it.
         if (!this.isSaver) { later.push(file); continue; }
@@ -590,12 +609,13 @@ export class TextSession {
       // Back after a break, a page still shows its value from before: only who has seen us counts.
       && (sid === this.sid || this.id in peer.s.ack));
     for (const peer of this.together()) this.born = Math.min(this.born, peer.born);
-    let best = { sid: this.sid, born: this.age(), company: there(this.sid).length > 0 };
+    // Where nobody can write nothing was changed, and nobody would take in a newer file.
+    let best = { sid: this.sid, born: this.age(), company: there(this.sid).length > 0, writer: this.canWrite || this.together().some((peer) => peer.w) };
     for (const { sid } of this.peers.values()) {
       const members = there(sid);
       if (!members.length || sid === this.sid) continue;
-      const other = { sid, born: Math.min(...members.map((peer) => peer.born)), company: members.length > 1 };
-      const better = other.company !== best.company ? other.company : other.born !== best.born ? other.born < best.born : other.sid < best.sid;
+      const other = { sid, born: Math.min(...members.map((peer) => peer.born)), company: members.length > 1, writer: members.some((peer) => peer.w) };
+      const better = other.writer !== best.writer ? other.writer : other.company !== best.company ? other.company : other.born !== best.born ? other.born < best.born : other.sid < best.sid;
       if (better) best = other;
     }
     if (best.sid === this.sid) {
@@ -677,6 +697,11 @@ export class TextSession {
     this.since = 1 + Math.max(...there.map((peer) => peer.since));
     this.born = Math.min(...there.map((peer) => peer.born));
     this.files = { known: move.known, lastSaved: move.lastSaved };
+    // Its own file is in no text of the session: it is taken in like one that came through sync, and until then
+    // nothing is written over it.
+    const strange = !move.known.has(this.disk.sha.slice(0, 16));
+    this.origin = strange ? beginningOf(move.doc) : null;
+    if (strange && !this.arrived.some(({ sha }) => sha === this.disk.sha)) this.arrived.push({ ...this.disk, at: this.now, remote: true, joined: true });
     this.told = [];
     this.vanished = false;
     this.unclearAt = this.now;

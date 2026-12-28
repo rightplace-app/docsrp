@@ -55,15 +55,14 @@ afterEach(async () => {
 });
 const settle = (ms: number) => act(async () => { await new Promise((resolve) => setTimeout(resolve, ms)); });
 
-async function page(channel: Channel, text: string) {
-  const files = new Map([[NOTE, text], ["/docs/other.md", "other\n"]]);
+async function page(channel: Channel, text: string, reading: () => Promise<void> = async () => {}, access: "read" | "write" = "write", files = new Map([[NOTE, text], ["/docs/other.md", "other\n"]])) {
   const writes: { path: string; content: string }[] = [];
   const listeners = new Map<string, Set<(event: { payload: unknown }) => void>>();
   const changes = new Set<() => void>();
   // Every file has a stream of its own.
   const [note, elsewhere] = [await streamName("note.md"), new Channel()];
   const ctx = {
-    resourceId: "r1", projectId: "p1", resourceFolderPath: FOLDER, resource: { access: "write", shared: false }, methods: {}, hooks: {},
+    resourceId: "r1", projectId: "p1", resourceFolderPath: FOLDER, resource: { access, shared: access === "read" }, methods: {}, hooks: {},
     sdk: {
       ephemeral: { open: async (name: string) => (name === note ? channel : elsewhere).stream("page") },
       people: { list: async () => [{ accountId: "me", name: "Me", me: true, picture: null, role: "owner" }], onChanged: async () => () => undefined },
@@ -81,6 +80,7 @@ async function page(channel: Channel, text: string) {
   setDocsCtx(ctx);
   const known: Record<string, unknown> = {
     readFile: async ({ path }: { path: string }) => {
+      await reading();
       if (!files.has(path)) throw new Error("not_found");
       return { content: files.get(path)! };
     },
@@ -88,7 +88,7 @@ async function page(channel: Channel, text: string) {
       files.set(path, content);
       writes.push({ path, content });
     },
-    listEntries: async () => [...files.keys()].map((id) => ({ id, name: id.slice(6), type: "file" })),
+    listEntries: async () => [...files.keys()].map((id) => ({ id, name: id.slice(6), type: "file", size: files.get(id)!.length, modifiedAt: files.get(id)! })),
   };
   const adapter = new Proxy(known, { get: (target, key: string) => target[key] ?? (async () => []) });
   const store = createStore();
@@ -102,7 +102,8 @@ async function page(channel: Channel, text: string) {
     </ToastProvider></ConfirmProvider></BridgedAtomProvider></Provider>,
   ));
   const view = () => EditorView.findFromDOM(container.querySelector<HTMLElement>(".cm-editor")!)!;
-  return { files, writes, view, changes, body: () => view().state.doc.toString() };
+  const tell = (name: string, payload: unknown) => listeners.get(name)?.forEach((listener) => listener({ payload }));
+  return { files, writes, view, changes, tell, body: () => view().state.doc.toString() };
 }
 
 it("shows what the other one types, and leaves the file to one of the two", async () => {
@@ -172,7 +173,130 @@ it("a note that is left gives nothing more to the other one, and takes nothing",
   await settle(1_500);
   expect(docs.body()).toBe("other\n");
   expect(docs.files.get("/docs/other.md")).toBe("other\n");
-  // Both wrote at the start in the same moment: either may stand first.
-  expect(["anna mine first\n", "mine anna first\n"]).toContain(anna.body);
+  // What was typed in the last moment before leaving is in the file, which sync brings to Anna; it may be on her
+  // screen already. Both wrote at the start in the same moment: either may stand first.
+  expect(docs.files.get(NOTE)).toContain("mine ");
+  expect(["anna mine first\n", "mine anna first\n", "anna first\n"]).toContain(anna.body);
   await act(async () => { anna.hide(); });
 }, 25_000);
+
+it("a note that is read twice while it opens is no edit of anybody", async () => {
+  // The panel reads it, and so does the note's live stream when it is there first.
+  const waits = [120, 320];
+  const reads: number[] = [];
+  const docs = await page(new Channel(), "first\n", () => new Promise((resolve) => {
+    reads.push(Date.now());
+    setTimeout(resolve, waits[reads.length - 1] ?? 0);
+  }));
+  await vi.waitFor(async () => { await settle(30); expect(docs.body()).toBe("first\n"); }, { timeout: 5_000 });
+  await settle(600);
+  expect(reads.length).toBeGreaterThan(1);
+  expect(container.textContent).not.toContain("Your edits are still here");
+  // Somebody else's change still comes.
+  docs.files.set(NOTE, "first\nsecond\n");
+  await act(async () => docs.changes.forEach((changed) => changed()));
+  await settle(800);
+  expect(docs.body()).toBe("first\nsecond\n");
+}, 20_000);
+
+/** The native Mirror wrote the note: what came through sync. */
+const synced = (docs: Awaited<ReturnType<typeof page>>, text: string) => {
+  docs.files.set(NOTE, text);
+  return act(async () => docs.tell("resource-updated", { resourceId: "r1", projectId: "p1", changeType: "content", origin: "remote", paths: ["note.md"] }));
+};
+const plan = (day: string) => `The plan for the week\n\nWe meet on ${day} in the small room.\n`;
+
+for (const access of ["read", "write"] as const) {
+  it(`a file that changed past an open note of somebody else is shown when they have left (${access})`, async () => {
+    const channel = new Channel();
+    const docs = await page(channel, plan("Monday"), undefined, access);
+    await vi.waitFor(async () => { await settle(30); expect(docs.body()).toBe(plan("Monday")); }, { timeout: 5_000 });
+    const anna = new Computer(channel, "anna", plan("Monday"));
+    await settle(600);
+    // A program on Anna's computer wrote the file. Her page has not noticed, and sync brings it here.
+    await synced(docs, plan("Tuesday"));
+    await settle(1_000);
+    await act(async () => { anna.hide(); });
+    await settle(4_000);
+    expect(container.textContent).not.toContain("Your edits are still here");
+    expect(docs.body()).toBe(plan("Tuesday"));
+    await synced(docs, plan("Friday"));
+    // The one who left may still bring this very change: that is waited for (NOBODY_MS).
+    await settle(9_500);
+    expect(docs.body()).toBe(plan("Friday"));
+    expect(container.textContent).not.toContain("Your edits are still here");
+    expect(docs.writes).toEqual([]);
+  }, 40_000);
+}
+
+it("a program outside RightPlace writes the open note: it is shown within one look at the folder", async () => {
+  const docs = await page(new Channel(), plan("Monday"));
+  await vi.waitFor(async () => { await settle(30); expect(docs.body()).toBe(plan("Monday")); }, { timeout: 5_000 });
+  await settle(200);
+  docs.files.set(NOTE, plan("Tuesday"));
+  await settle(5_800);
+  expect(docs.body()).toBe(plan("Tuesday"));
+}, 25_000);
+
+const newest = `${plan("Monday")}\nA line from outside.\n`;
+/** The page showed Monday's plan, was closed, and the file changed. Now it opens where Anna still has the plan of before. */
+async function backToANewerFile(annaWrites: boolean) {
+  const first = await page(new Channel(), plan("Monday"));
+  await vi.waitFor(async () => { await settle(30); expect(first.body()).toBe(plan("Monday")); }, { timeout: 5_000 });
+  await settle(300);
+  await act(async () => root.unmount());
+  root = createRoot(container);
+  first.files.set(NOTE, newest);
+  const channel = new Channel();
+  const anna = new Computer(channel, "anna", plan("Monday"), annaWrites);
+  await settle(200);
+  const docs = await page(channel, "", undefined, "write", first.files);
+  await settle(1_500);
+  return { anna, docs };
+}
+
+it("a newer file is not written over with what a Viewer still shows", async () => {
+  const { anna, docs } = await backToANewerFile(false);
+  await settle(8_000);
+  expect(docs.files.get(NOTE)).toBe(newest);
+  expect([docs.body(), anna.body]).toEqual([newest, newest]);
+  await act(async () => { anna.hide(); });
+}, 40_000);
+
+it("a newer file is not written over with what an Editor still shows, also when they have left", async () => {
+  const { anna, docs } = await backToANewerFile(true);
+  anna.type(0, "Anna: ");
+  await settle(3_000);
+  expect(docs.files.get(NOTE)).toBe(newest);
+  await act(async () => { anna.hide(); });
+  await settle(3_000);
+  expect(docs.body()).toBe(`Anna: ${newest}`);
+  expect(docs.files.get(NOTE)).toBe(`Anna: ${newest}`);
+}, 40_000);
+
+it("the newer file reaches an Editor who still shows the older one, and both go on with it", async () => {
+  const { anna, docs } = await backToANewerFile(true);
+  anna.disk = newest;
+  anna.changedOnDisk(false);
+  await settle(5_000);
+  expect([docs.body(), anna.body, docs.files.get(NOTE)]).toEqual([newest, newest, newest]);
+  await act(async () => { docs.view().dispatch({ changes: { from: 0, insert: "Mine: " }, userEvent: "input.type" }); });
+  await settle(3_000);
+  expect([docs.body(), anna.body]).toEqual([`Mine: ${newest}`, `Mine: ${newest}`]);
+  await act(async () => { anna.hide(); });
+}, 40_000);
+
+it("an older file does not take back what the others have newer", async () => {
+  // This computer is behind: sync brings the newer file a moment later.
+  const channel = new Channel();
+  const anna = new Computer(channel, "anna", newest);
+  await settle(200);
+  const docs = await page(channel, plan("Monday"));
+  await settle(2_000);
+  expect(docs.body()).toBe(newest);
+  await synced(docs, newest);
+  await settle(5_000);
+  await act(async () => { anna.hide(); });
+  await settle(2_000);
+  expect([docs.body(), docs.files.get(NOTE)]).toEqual([newest, newest]);
+}, 40_000);

@@ -982,7 +982,12 @@ export default function DocsEditorPanel({
       if (document.visibilityState !== "visible") return;
       const sig = await computeSig();
       if (cancelled) return;
-      if (pollSigRef.current !== null && sig !== pollSigRef.current) refreshTree();
+      if (pollSigRef.current !== null && sig !== pollSigRef.current) {
+        refreshTree();
+        // A program outside RightPlace may have written the open note: no event tells that. Whoever has it open
+        // on another computer gets the change from here.
+        checkOpenFileAfterDataChangeRef.current();
+      }
       pollSigRef.current = sig;
     };
     void tick(); // seed the signature without refreshing
@@ -1509,9 +1514,10 @@ export default function DocsEditorPanel({
     return true;
   }, [blockUnsafeFileChange, browserMode, guardedWriter, openFileRef, reportSubviewDirty, runTrackedFileOperation, settleSave, sharedNotes]);
 
+  const loadFileIntoEditorRef = useRef<(filePath: string, again?: number) => Promise<void>>(async () => {});
   // Load file content into editor (cache-first for instant tab switching)
   const loadFileIntoEditor = useCallback(
-    async (filePath: string) => {
+    async (filePath: string, again = 0) => {
       // Other formats have their own panels and must not enter the Markdown cache.
       // The HTML and DBML panels read their file once; a later reload only checks it still exists.
       if (isHtmlPath(filePath) || isDbmlPath(filePath)) {
@@ -1545,6 +1551,9 @@ export default function DocsEditorPanel({
       setFileError(null);
       const startingRevision = editRevisionRef.current;
       const isCurrentFile = openFileRef.capture();
+      // The editor changed while the file was read, and nothing in it waits to be saved: another reading of the
+      // same file filled it, or an edit was made and saved. What was read can be older, so it is read again.
+      const readAgain = () => again < 2 && editRevisionRef.current !== startingRevision;
 
       // Try cache first for instant render
       const cached = contentCache.get(filePath);
@@ -1571,11 +1580,12 @@ export default function DocsEditorPanel({
             }
             if (content === cached.markdown) noteDiskText(filePath, content);
             if (content !== cached.markdown) {
-              if (isDirtyRef.current || editRevisionRef.current !== startingRevision || pendingFileOperationsRef.current > 0) {
+              if (isDirtyRef.current || pendingFileOperationsRef.current > 0) {
                 // Desktop too: the refresh must not replace edits made since the cached copy was shown.
                 protectUnsavedFile(filePath, "This document changed while you were editing. Your edits are still here.");
                 return;
               }
+              if (readAgain()) return loadFileIntoEditorRef.current(filePath, again + 1);
               // File changed on disk — update editor
               isLoadingFileRef.current = true;
               noteDiskText(filePath, content);
@@ -1612,10 +1622,11 @@ export default function DocsEditorPanel({
           return;
         }
         // Desktop too: a reload triggered by a change event must not replace edits typed while it was reading.
-        if (isDirtyRef.current || editRevisionRef.current !== startingRevision) {
+        if (isDirtyRef.current) {
           protectUnsavedFile(filePath, "The document changed while it was loading. Your edits are still here.");
           return;
         }
+        if (readAgain()) return loadFileIntoEditorRef.current(filePath, again + 1);
         isLoadingFileRef.current = true;
         noteDiskText(filePath, content);
         savedMarkdownRef.current = content;
@@ -1644,6 +1655,7 @@ export default function DocsEditorPanel({
     },
     [folderPath, syncHeadings, showSource, contentCache, runTrackedFileOperation, browserMode, protectUnsavedFile, draftStore, markLoaded, setNoteContent, handleUnavailableFile, openFileRef, noteDiskText, readDiskText, sharedNotes, takeDiskText],
   );
+  loadFileIntoEditorRef.current = loadFileIntoEditor;
 
   // Cross-window content sync. Reloads the currently-open file from disk so
   // the Tiptap editor reflects edits made in another tab/window. Tiptap reads
@@ -2867,6 +2879,8 @@ export default function DocsEditorPanel({
   // Editor content change handler
   const handleEditorChange = useCallback((md: string, origin: EditOrigin = "editor") => {
     if (isLoadingFileRef.current || !openFileRef.current) return;
+    // A Viewer changes nothing: what comes here is what others wrote.
+    if (isReadOnly()) return;
     editRevisionRef.current += 1;
     // An edit is judged against what the editor reported right after load or save, not against the
     // file text: normalizing can make the editor's text differ from the file without any edit.
@@ -4160,6 +4174,10 @@ export default function DocsEditorPanel({
         if (autoSaveTimerRef.current) clearTimeout(autoSaveTimerRef.current);
         autoSaveTimerRef.current = null;
         reportSubviewDirty(sharedNotes.needsSave(path));
+      } else if (isReadOnly()) {
+        // Alone again, and the file is what counts: the others may have left before they took in its last change.
+        const behind = readNoteText() !== savedMarkdownRef.current;
+        if (behind && !isDirtyRef.current && !saveProblemRef.current) void loadFileIntoEditor(path);
       } else {
         // Alone again: what is not in the file yet is saved the ordinary way.
         handleEditorChange(readNoteText(), "text");
