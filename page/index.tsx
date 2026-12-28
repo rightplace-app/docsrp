@@ -10,6 +10,7 @@ import PdfPagesPanel from "./docs-editor/pdf/WidgetPanel";
 import LinksPanel from "./docs-editor/links/LinksPanel";
 import { registerLifecycle } from "./lifecycle.js";
 import { loadFileUrls, setDocsCtx } from "./host.js";
+import { routeRemoteMediaThroughCore } from "./remote-media.js";
 
 const APPLET_ID = "@rightplace/docs";
 
@@ -21,6 +22,7 @@ export const mount = defineApplet({
   resourceTypes: ["docs"],
   render: async ({ ctx, tabPath }) => {
     setDocsCtx(ctx as AppletCtx);
+    routeRemoteMediaThroughCore(ctx as AppletCtx);
     await loadFileUrls();
     if (tabPath === "panel/docs-pdf-pages-widget") return createElement(PdfPagesPanel);
     if (tabPath === "panel/docs-links-widget") return createElement(LinksPanel, { resourceId: ctx.resourceId, projectId: ctx.projectId });
