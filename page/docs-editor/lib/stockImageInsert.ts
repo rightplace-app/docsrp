@@ -10,8 +10,7 @@ export async function insertStockImage({
   isCancelled,
   download,
   fetchToTemp,
-  readTemp,
-  saveImage,
+  importImage,
   attribution,
 }: {
   target: EditorImageTarget;
@@ -19,8 +18,8 @@ export async function insertStockImage({
   isCancelled: () => boolean;
   download: (image: NormalizedImage) => Promise<string>;
   fetchToTemp: (url: string) => Promise<string>;
-  readTemp: (path: string) => Promise<Blob>;
-  saveImage: (blob: Blob, ext: string) => Promise<string>;
+  /** Copies the temp file into the Docs media folder and returns the URL the page shows it by. */
+  importImage: (path: string) => Promise<string>;
   attribution: (image: NormalizedImage) => string;
 }): Promise<StockImageInsertResult> {
   const stopped = (): StockImageInsertResult | null => {
@@ -36,12 +35,7 @@ export async function insertStockImage({
   const tempPath = await fetchToTemp(url);
   result = stopped();
   if (result) return result;
-  const blob = await readTemp(tempPath);
-  result = stopped();
-  if (result) return result;
-  const rawExt = (image.full.split("?")[0].split(".").pop() ?? "").toLowerCase();
-  const ext = /^(png|jpe?g|gif|webp|avif)$/.test(rawExt) ? rawExt : "jpg";
-  const assetUrl = await saveImage(blob, ext);
+  const assetUrl = await importImage(tempPath);
   result = stopped();
   if (result) return result;
   if (!target.editor) return "changed";

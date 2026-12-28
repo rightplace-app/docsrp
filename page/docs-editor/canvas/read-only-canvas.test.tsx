@@ -86,7 +86,7 @@ async function open(access: "read" | "write") {
   };
   await act(async () => root.render(
     <DocsCanvasHost ctx={{} as AppletCtx} adapter={adapter as unknown as DocsDataSource} filePath="/d/Map.rpcanvas" folderPath="/d"
-      onSaved={() => {}} onOpenMediaLibrary={() => {}} />,
+      onSaved={() => {}} onImportImages={async () => []} onOpenMediaLibrary={() => {}} />,
   ));
   await vi.waitFor(async () => {
     await settle(20);

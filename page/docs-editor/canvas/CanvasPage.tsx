@@ -32,7 +32,6 @@ import { useIsLight } from "./lib/use-is-light.js";
 import { fetchStockImageToTemp } from "./lib/stock-import.js";
 import { newCanvasImage } from "./lib/asset-paths.js";
 import { isImagePath, type DocsMediaAsset } from "../lib/docs-media.js";
-import { pathDirname } from "../lib/path-utils.js";
 import { SerialImportQueue } from "./lib/serial-import-queue.js";
 import { READ_ONLY_NOTICE, isReadOnly, isReadOnlyRefusal, useReadOnly } from "../lib/read-only.js";
 import { useLiveCanvas } from "../live/canvas-live.js";
@@ -844,20 +843,16 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
         const newMetas: FileMeta[] = [];
 
         for (const imgPath of imagePaths.slice(0, 20)) {
-          const sourceExt = imgPath.split(".").pop()?.toLowerCase() ?? "png";
+          const asset = sharedAsset ?? await adapter.importImage(imgPath);
+          const sourceExt = asset.name.split(".").pop()?.toLowerCase() ?? "png";
           const mimeType = mimeFromExt(sourceExt);
           const fileId = crypto.randomUUID();
           const created = Date.now();
-          const meta = sharedAsset
-            ? { id: fileId, mimeType, created, mediaPath: sharedAsset.relativePath }
-            : newCanvasImage({ id: fileId, mimeType, created });
-          const base64 = sharedAsset
-            ? await adapter.loadImage(meta)
-            : await adapter.loadAssetBytes({ path: imgPath, basePath: pathDirname(imgPath) });
+          const meta: FileMeta = { id: fileId, mimeType, created, mediaPath: asset.relativePath };
+          const base64 = await adapter.loadImage(meta);
           const dataUrl = `data:${mimeType};base64,${base64}` as BinaryFileData["dataURL"];
           const { width, height } = await getImageDimensions(dataUrl);
           if (excalidrawApiRef.current !== api || resourceDeletedRef.current) return false;
-          if (!sharedAsset) await adapter.saveImage(meta, Array.from(dataUrlToBytes(dataUrl)));
 
           newFiles.push({
             id: fileId as BinaryFileData["id"],

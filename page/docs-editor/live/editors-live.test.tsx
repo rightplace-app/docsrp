@@ -107,7 +107,7 @@ it("a canvas shows the other pointer by name, tells its own, and saves nothing f
     writeFile: vi.fn(async () => {}), writeBinary: vi.fn(async () => {}),
   };
   await act(async () => root.render(
-    <DocsCanvasHost ctx={ctx} adapter={adapter as never} filePath="/d/Map.rpcanvas" folderPath="/d" onSaved={() => {}} onOpenMediaLibrary={() => {}} />,
+    <DocsCanvasHost ctx={ctx} adapter={adapter as never} filePath="/d/Map.rpcanvas" folderPath="/d" onSaved={() => {}} onImportImages={async () => []} onOpenMediaLibrary={() => {}} />,
   ));
   await vi.waitFor(async () => {
     await settle(20);
