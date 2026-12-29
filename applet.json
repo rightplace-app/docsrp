@@ -3884,6 +3884,12 @@
   "toolVersion": "2026-05-06-083846",
   "skills": [
     {
+      "id": "handed-context",
+      "title": "What you can do with a handed item",
+      "description": "The short text an agent gets together with an rpid of this Applet. Read a fuller skill before acting.",
+      "path": "skills/handed-context.md"
+    },
+    {
       "id": "search-and-navigate",
       "title": "Search my notes and documents",
       "description": "Finds documents by a word, tag or folder and browses the Docs library without changing anything. Use for \"which docs mention pricing?\", \"find my notes tagged meeting\", \"what's in the projects folder?\".",
