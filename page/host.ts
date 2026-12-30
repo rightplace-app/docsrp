@@ -101,9 +101,18 @@ export function fileUrl(path: string, basePath: string): Promise<string> {
  * own (the HTML preview) cannot load the folder's file URLs or this page's blob URLs; data it can.
  */
 export async function fileDataUrl(path: string, basePath: string): Promise<string> {
+  if (pictureSource) return pictureSource(path);
   const b64 = await callMethod<string>("@rightplace/docs.readFileBase64", { path, basePath });
   const ext = path.slice(path.lastIndexOf(".") + 1).toLowerCase();
   return `data:${MIME[ext] ?? "application/octet-stream"};base64,${String(b64)}`;
+}
+
+let pictureSource: ((path: string) => Promise<string>) | null = null;
+
+/** Docs as a tool shows a file of another Applet's folder: its pictures are read there. Returns the undo. */
+export function setPictureSource(source: (path: string) => Promise<string>): () => void {
+  pictureSource = source;
+  return () => { if (pictureSource === source) pictureSource = null; };
 }
 
 /** Forget cached blob URLs (after a file changes). */

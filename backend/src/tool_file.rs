@@ -1,0 +1,82 @@
+//! One file of a Local Folder, opened with Docs as a tool ("Open with > Docs"). The Local Folder
+//! Applet reads and writes it: it holds the person's grant for that folder and refuses a path outside
+//! it. A caller of these methods holds Docs' permission, not the folder's, so they reach only the
+//! kinds of file the tool opens, and the pictures such a file shows.
+
+use rp_applet_guest::{Ctx, MethodError};
+use serde_json::{json, Value};
+
+use crate::root::R;
+
+const HOLDER: &str = "@rightplace/local-folder";
+const TEXTS: &[&str] = &["md", "markdown", "html", "htm"];
+const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"];
+
+fn extension(path: &str) -> String {
+    let name = path.rsplit(['/', '\\']).next().unwrap_or_default();
+    name.rsplit_once('.').map(|(_, ext)| ext.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// The page names the folder's Resource `hostUuid`: the `resourceId` of its call is the view it runs in.
+fn call(ctx: &Ctx, params: &Value, kinds: &[&str], method: &str, more: &[&str]) -> R {
+    let text = |key: &str| params[key].as_str().filter(|v| !v.is_empty()).ok_or_else(|| MethodError::invalid(format!("{key} is required")));
+    let (folder_id, folder, path) = (text("hostUuid")?, text("folder")?, text("path")?);
+    if !kinds.contains(&extension(path).as_str()) {
+        return Err(MethodError::invalid("Docs does not open this kind of file"));
+    }
+    let rows = ctx.op("resources.listByType", json!({ "resourceType": "folder" }))?;
+    if !rows.as_array().is_some_and(|list| list.iter().any(|row| row["id"] == folder_id)) {
+        return Err(MethodError::new("The Local Folder of this file is not available to this account"));
+    }
+    let mut asked = json!({ "resourceId": folder_id, "basePath": folder, "path": path });
+    for key in more {
+        if params[*key].is_string() {
+            asked[*key] = params[*key].clone();
+        }
+    }
+    Ok(ctx.op("methods.invoke", json!({ "name": format!("{HOLDER}.{method}"), "params": asked }))?)
+}
+
+pub fn read_tool_file(ctx: &Ctx, params: Value) -> R {
+    call(ctx, &params, TEXTS, "readFile", &[])
+}
+
+pub fn read_tool_picture(ctx: &Ctx, params: Value) -> R {
+    call(ctx, &params, PICTURES, "readFileBase64", &[])
+}
+
+pub fn write_tool_file(ctx: &Ctx, params: Value) -> R {
+    if !params["content"].is_string() {
+        return Err(MethodError::invalid("content is required"));
+    }
+    call(ctx, &params, TEXTS, "writeFile", &["content", "expectedSha256"])?;
+    Ok(Value::Null)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use rp_applet_guest::testing::set_op_handler;
+
+    fn ctx() -> Ctx {
+        Ctx { applet_id: crate::root::APPLET_ID.to_owned(), resource_id: None }
+    }
+
+    #[test]
+    fn reaches_only_the_files_the_tool_opens() {
+        set_op_handler(|op, args| {
+            Ok(match op {
+                "resources.listByType" => json!([{ "id": "F1" }]),
+                _ => args.clone(),
+            })
+        });
+        let file = |path: &str| json!({ "hostUuid": "F1", "folder": "/w", "path": path, "content": "x" });
+        assert_eq!(read_tool_file(&ctx(), file("/w/a.MD")).unwrap()["name"], "@rightplace/local-folder.readFile");
+        assert!(read_tool_file(&ctx(), file("/w/key.pem")).is_err());
+        assert!(write_tool_file(&ctx(), file("/w/a.md/run.sh")).is_err());
+        assert!(read_tool_picture(&ctx(), file("/w/a.md")).is_err());
+        let mut other = file("/w/a.md");
+        other["hostUuid"] = json!("F2");
+        assert!(write_tool_file(&ctx(), other).is_err());
+    }
+}

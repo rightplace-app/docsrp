@@ -15,7 +15,7 @@
     ]
   },
   "id": "@rightplace/docs",
-  "version": "0.17.0",
+  "version": "0.18.0",
   "package": {
     "sdkVersion": "^0.1.0",
     "minHostVersion": "1.0.0-rc.21",
@@ -57,6 +57,10 @@
       "mountApplet": true
     }
   ],
+  "availableAsUtil": {
+    "pathSegment": "docfile",
+    "label": "Docs"
+  },
   "widgetPanels": [
     {
       "id": "docs-pdf-pages-widget",
@@ -108,7 +112,9 @@
     "media:read",
     "places:write",
     "network:http",
-    "data_types:receive"
+    "data_types:receive",
+    "local_folder:read",
+    "local_folder:write"
   ],
   "optionalScopes": [
     {
@@ -141,6 +147,14 @@
         "featured",
         "download",
         "fetchToTemp"
+      ]
+    },
+    {
+      "applet": "@rightplace/local-folder",
+      "methods": [
+        "readFile",
+        "readFileBase64",
+        "writeFile"
       ]
     }
   ],
@@ -3771,6 +3785,124 @@
         "kind:action",
         "safety:write",
         "pdf"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.readToolFile",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read a Markdown or HTML file of a Local Folder, for Docs opened as a tool.",
+      "handler": "backend",
+      "scope": "global",
+      "maxResultBytes": 16777216,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "hostUuid": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostUuid",
+          "folder",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "object"
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.readToolPicture",
+      "category": "files",
+      "permission": "docs:read",
+      "defaultEnabled": true,
+      "description": "Read a picture that such a file shows, as base64.",
+      "handler": "backend",
+      "scope": "global",
+      "maxResultBytes": 16777216,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "hostUuid": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostUuid",
+          "folder",
+          "path"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "string"
+      },
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.writeToolFile",
+      "category": "files",
+      "permission": "docs:write",
+      "defaultEnabled": true,
+      "description": "Save a Markdown or HTML file of a Local Folder; with expectedSha256, not over a file that changed since.",
+      "handler": "backend",
+      "scope": "global",
+      "maxParamsBytes": 16777216,
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "hostUuid": {
+            "type": "string"
+          },
+          "folder": {
+            "type": "string"
+          },
+          "path": {
+            "type": "string"
+          },
+          "content": {
+            "type": "string"
+          },
+          "expectedSha256": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "hostUuid",
+          "folder",
+          "path",
+          "content"
+        ],
+        "additionalProperties": false
+      },
+      "returnsSchema": {
+        "type": "null"
+      },
+      "tags": [
+        "kind:setter",
+        "safety:write"
       ]
     }
   ],

@@ -25,13 +25,18 @@ mod root;
 mod shared;
 mod sheet;
 mod stock_images;
+mod tool_file;
 
 use root::R;
 use rp_applet_guest::Ctx;
 use serde_json::{json, Value};
+use tool_file::{read_tool_file, read_tool_picture, write_tool_file};
 
 rp_applet_guest::methods! {
     projectSearchIndex => project_search_index,
+    readToolFile => read_tool_file,
+    readToolPicture => read_tool_picture,
+    writeToolFile => write_tool_file,
     extractKnowledge => extract_knowledge,
     health => health,
     searchDocs => search_docs,
