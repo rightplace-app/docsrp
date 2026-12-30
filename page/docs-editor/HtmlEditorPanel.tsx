@@ -548,7 +548,7 @@ export default function HtmlEditorPanel({
 
       {mode === "view" && !scripts && (
         <div role="status" className="comp-html-editor__scripts-off flex items-center gap-2 border-b border-header-border px-3 py-1">
-          <span className="flex-1 opacity-70">Scripts in this page are off, because somebody else can change it.</span>
+          <span className="flex-1 opacity-70">{askScripts ? "Scripts in this page are off until you run them." : "Scripts in this page are off, because somebody else can change it."}</span>
           <button type="button" className="comp-html-editor__run-scripts rounded px-2 hover:bg-foreground/[0.06]" onClick={() => setScriptsAllowed(true)}>
             Run scripts
           </button>
