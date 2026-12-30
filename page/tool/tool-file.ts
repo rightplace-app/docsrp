@@ -47,8 +47,8 @@ export async function toolPicture(file: ToolFile, path: string): Promise<string>
   return `data:${MIME[path.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream"};base64,${base64}`;
 }
 
-/** The whole path a picture's address in the file means, or null for one that is not in the folder. */
-export function picturePath(file: ToolFile, source: string): string | null {
+/** The whole path an address in the file means, or null for one that is not in the folder. */
+export function fileBeside(file: ToolFile, source: string): string | null {
   if (/^[a-z][a-z0-9+.-]*:|^\/\//i.test(source)) return null;
   let plain = source.trim().replace(/^<|>$/g, "").split(/[?#]/, 1)[0];
   try { plain = decodeURIComponent(plain); } catch { /* A name with a bare %. */ }
@@ -61,7 +61,22 @@ export function picturePath(file: ToolFile, source: string): string | null {
     else if (part && part !== ".") whole.push(part);
   }
   const path = `${folder.startsWith("/") ? "/" : ""}${whole.join("/")}`;
-  return path.startsWith(`${folder}/`) && MIME[path.split(".").pop()?.toLowerCase() ?? ""] ? path : null;
+  return path.startsWith(`${folder}/`) ? path : null;
+}
+
+/** The same for a picture's address: null as well for what is no picture. */
+export function picturePath(file: ToolFile, source: string): string | null {
+  const path = fileBeside(file, source);
+  return path && MIME[path.split(".").pop()?.toLowerCase() ?? ""] ? path : null;
+}
+
+/** The addresses of the styles and scripts an HTML page names. */
+export function linkedTextsOf(html: string): string[] {
+  const found = new Set<string>();
+  for (const match of html.matchAll(/<(?:link\b[^>]*?\shref|script\b[^>]*?\ssrc)\s*=\s*["']([^"']+)["']/gi)) {
+    if (/\.(css|m?js)$/i.test(match[1].split(/[?#]/, 1)[0])) found.add(match[1]);
+  }
+  return [...found];
 }
 
 /** The addresses of the pictures a Markdown text shows. */

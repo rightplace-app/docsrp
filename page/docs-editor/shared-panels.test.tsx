@@ -27,6 +27,7 @@ import DocxViewer from "./docx/DocxViewer";
 import HtmlEditorPanel from "./HtmlEditorPanel";
 import { CHANGED_BY_OTHER_NOTICE } from "./lib/changed-by-other";
 import { sha256BytesHex } from "./lib/guarded-write";
+import { withScriptMark } from "./lib/script-mark";
 import PdfDocPanel from "./pdf/PdfDocPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -158,4 +159,26 @@ it("HTML: somebody else's page runs no script of its own until asked", async () 
   await settle();
   expect(drawn()).toContain("theirs()");
   expect(container.textContent).not.toContain("Scripts in this page are off");
+});
+
+it("HTML: a page saved from the Docs tool asks before its scripts run, in the person's own Docs too", async () => {
+  const { ctx } = disk();
+  const own = { ...ctx, resource: { access: "write", shared: false } } as unknown as AppletCtx;
+  const page = '<!DOCTYPE html><html><body><script>theirs()</script></body></html>';
+  const frame = () => {
+    const view = container.querySelector("iframe")!;
+    const post = vi.spyOn(view.contentWindow!, "postMessage").mockImplementation(() => {});
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "rp-html-preview:ready" }, source: view.contentWindow }));
+    const html = (post.mock.calls[0]![0] as unknown as { html: string }).html;
+    post.mockRestore();
+    return html;
+  };
+  setDocsCtx(own);
+  await act(async () => root.render(<HtmlEditorPanel ctx={own} filePath="/d/kept.html" folderPath="/d" readFile={async () => withScriptMark(page)} writeFile={vi.fn()} />));
+  await settle();
+  expect(frame()).not.toContain("theirs()");
+  expect(container.textContent).toContain("Scripts in this page are off until you run them.");
+  await act(async () => root.render(<HtmlEditorPanel key="own" ctx={own} filePath="/d/own.html" folderPath="/d" readFile={async () => page} writeFile={vi.fn()} />));
+  await settle();
+  expect(frame()).toContain("theirs()");
 });

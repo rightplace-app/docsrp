@@ -14,6 +14,7 @@ import { matchLayout } from "../docs-editor/lib/layout";
 import { setPictureSource } from "../host.js";
 import { useSyncTabToFile } from "../lib/tab-file-sync";
 import { methodErrorText } from "../lib/method-error";
+import { sessionOfFile } from "./keep-file.js";
 import { kindOfToolFile, picturePath, picturesOf, readToolFile, toolFileOf, toolPicture, writeToolFile, type ToolFile } from "./tool-file.js";
 
 /** Pictures shown at most, so one file cannot fill the page's memory. */
@@ -35,6 +36,10 @@ export default function DocsFileTool({ ctx }: { ctx: AppletCtx }) {
     });
     return () => { live = false; };
   }, [asked, ctx, ready, setFile]);
+  // "Save as resource" makes a Docs of its own from this. An older RightPlace refuses it.
+  useEffect(() => {
+    if (asked) void ctx.sdk.workspaces?.keepSession?.(file ? sessionOfFile(file) : null).catch(() => {});
+  }, [asked, ctx, file]);
 
   if (!asked) return null;
   if (!file) {

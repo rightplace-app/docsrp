@@ -31,6 +31,7 @@ import {
 import DocFindPopup from "./components/DocFindPopup.js";
 import type { OpenPanelFlush } from "./lib/open-panel-flush.js";
 import { isDocsFileUnavailable } from "./lib/docs-file-unavailable.js";
+import { asksForScripts } from "./lib/script-mark.js";
 import { useForeign, useReadOnly } from "./lib/read-only.js";
 import { blockDocumentScripts, injectViewerStyles, prepareHtmlPreview, renderHtmlPreview, resolveHtmlPreviewLink } from "./htmlPreview.js";
 
@@ -169,10 +170,11 @@ export default function HtmlEditorPanel({
   // A Viewer reads the source where others edit it.
   const readOnly = useReadOnly();
   // Somebody else's page runs no script of its own until asked, for this opening of the file.
-  const foreign = useForeign() || askScripts;
+  const [html, setHtml] = useState("");
+  const asks = askScripts || asksForScripts(html);
+  const foreign = useForeign() || asks;
   const [scriptsAllowed, setScriptsAllowed] = useState(false);
   const scripts = !foreign || scriptsAllowed;
-  const [html, setHtml] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [unreadable, setUnreadable] = useState(false);
   const holdSavesRef = useRef(holdSaves);
@@ -548,7 +550,7 @@ export default function HtmlEditorPanel({
 
       {mode === "view" && !scripts && (
         <div role="status" className="comp-html-editor__scripts-off flex items-center gap-2 border-b border-header-border px-3 py-1">
-          <span className="flex-1 opacity-70">{askScripts ? "Scripts in this page are off until you run them." : "Scripts in this page are off, because somebody else can change it."}</span>
+          <span className="flex-1 opacity-70">{asks ? "Scripts in this page are off until you run them." : "Scripts in this page are off, because somebody else can change it."}</span>
           <button type="button" className="comp-html-editor__run-scripts rounded px-2 hover:bg-foreground/[0.06]" onClick={() => setScriptsAllowed(true)}>
             Run scripts
           </button>
