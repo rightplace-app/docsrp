@@ -25,9 +25,10 @@ export function kindOfToolFile(name: string): "markdown" | "html" | null {
 
 const where = (file: ToolFile) => ({ hostUuid: file.resourceId, folder: file.folder });
 
-export async function readToolFile(file: ToolFile): Promise<string> {
-  const answer = await callMethod<{ content?: unknown }>("@rightplace/docs.readToolFile", { ...where(file), path: file.path });
-  if (typeof answer?.content !== "string") throw new Error(`${file.name} is not a text file`);
+/** The file, or with `path` a style or script it names. */
+export async function readToolFile(file: ToolFile, path = file.path): Promise<string> {
+  const answer = await callMethod<{ content?: unknown }>("@rightplace/docs.readToolFile", { ...where(file), path });
+  if (typeof answer?.content !== "string") throw new Error(`${path} is not a text file`);
   return answer.content;
 }
 

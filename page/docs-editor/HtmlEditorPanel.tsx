@@ -55,6 +55,8 @@ interface HtmlEditorPanelProps {
   onUnavailable?: (filePath: string) => void;
   /** Desktop: lets leaving the document save this panel's text now, or drop it (design 6.7). */
   registerFlush?: (handle: OpenPanelFlush | null) => void;
+  /** The page runs its scripts only when asked, as somebody else's does (a file from anywhere). */
+  askScripts?: boolean;
   /** Docs is protecting unsaved edits of this file: no autosave may write to the old path. */
   holdSaves?: boolean;
 }
@@ -161,12 +163,13 @@ export default function HtmlEditorPanel({
   onUnavailable,
   holdSaves = false,
   registerFlush,
+  askScripts = false,
 }: HtmlEditorPanelProps) {
   const [mode, setMode] = useState<HtmlMode>("view");
   // A Viewer reads the source where others edit it.
   const readOnly = useReadOnly();
   // Somebody else's page runs no script of its own until asked, for this opening of the file.
-  const foreign = useForeign();
+  const foreign = useForeign() || askScripts;
   const [scriptsAllowed, setScriptsAllowed] = useState(false);
   const scripts = !foreign || scriptsAllowed;
   const [html, setHtml] = useState("");

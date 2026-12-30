@@ -64,15 +64,47 @@ function HtmlFile({ ctx, file }: { ctx: AppletCtx; file: ToolFile }) {
   useEffect(() => { tab.onFileOpen(file.name, "html"); }, [file, tab]);
   // The page's own pictures come from the folder too.
   useEffect(() => setPictureSource((path) => toolPicture(file, path)), [file]);
-  const read = useCallback(async () => {
-    const text = await readToolFile(file);
-    writer.noteRead(file.path, text);
+  const [opening, setOpening] = useState(0);
+  const [conflict, setConflict] = useState<string | null>(null);
+  const [failed, setFailed] = useState<string | null>(null);
+  // The panel also reads the styles and scripts the page names: only the file itself is what a save compares with.
+  const read = useCallback(async (path: string) => {
+    const text = await readToolFile(file, path);
+    if (path === file.path) writer.noteRead(path, text);
     return text;
   }, [file, writer]);
-  const write = useCallback((_path: string, _folder: string, text: string) => writer.write(file.path, text), [file, writer]);
+  const write = useCallback(async (_path: string, _folder: string, text: string) => {
+    try {
+      await writer.write(file.path, text);
+      setConflict(null);
+      setFailed(null);
+    } catch (error) {
+      if (error instanceof FileChangedError) setConflict(text);
+      else setFailed(error instanceof FileUnavailableError ? `${file.name} was moved or deleted. Your text is not saved.` : `${file.name} was not saved: ${methodErrorText(error)}`);
+      throw error;
+    }
+  }, [file, writer]);
+  const keepMine = async () => {
+    if (conflict === null) return;
+    try {
+      writer.noteRead(file.path, await readToolFile(file));
+      await write(file.path, file.folder, conflict);
+      tab.onDirtyChange(false);
+    } catch { /* `write` says it. */ }
+  };
   return (
-    <div className="comp-docs-tool comp-docs-tool--html relative h-full w-full bg-background">
-      <HtmlEditorPanel ctx={ctx} filePath={file.path} folderPath={file.folder} readFile={read} writeFile={write} onDirtyChange={tab.onDirtyChange} />
+    <div className="comp-docs-tool comp-docs-tool--html flex h-full w-full flex-col bg-background">
+      {conflict !== null && (
+        <div role="alert" className="comp-docs-tool__problem flex shrink-0 items-center gap-2 border-b border-border px-3 py-1.5">
+          <span className="min-w-0 flex-1 break-words">{file.name} was changed elsewhere. Your text is not saved yet.</span>
+          <Button size="sm" variant="outline" onClick={() => { setConflict(null); tab.onDirtyChange(false); setOpening((n) => n + 1); }}>Use the file's</Button>
+          <Button size="sm" variant="outline" onClick={() => void keepMine()}>Keep mine</Button>
+        </div>
+      )}
+      {failed && <p role="alert" className="comp-docs-tool__problem shrink-0 border-b border-border px-3 py-1.5">{failed}</p>}
+      <div className="comp-docs-tool__page relative min-h-0 flex-1">
+        <HtmlEditorPanel key={opening} ctx={ctx} filePath={file.path} folderPath={file.folder} readFile={read} writeFile={write} onDirtyChange={tab.onDirtyChange} askScripts />
+      </div>
     </div>
   );
 }

@@ -3790,7 +3790,7 @@
     {
       "name": "@rightplace/docs.readToolFile",
       "category": "files",
-      "permission": "docs:read",
+      "permission": "local_folder:read",
       "defaultEnabled": true,
       "description": "Read a Markdown or HTML file of a Local Folder, for Docs opened as a tool.",
       "handler": "backend",
@@ -3827,7 +3827,7 @@
     {
       "name": "@rightplace/docs.readToolPicture",
       "category": "files",
-      "permission": "docs:read",
+      "permission": "local_folder:read",
       "defaultEnabled": true,
       "description": "Read a picture that such a file shows, as base64.",
       "handler": "backend",
@@ -3864,7 +3864,7 @@
     {
       "name": "@rightplace/docs.writeToolFile",
       "category": "files",
-      "permission": "docs:write",
+      "permission": "local_folder:write",
       "defaultEnabled": true,
       "description": "Save a Markdown or HTML file of a Local Folder; with expectedSha256, not over a file that changed since.",
       "handler": "backend",

@@ -1,7 +1,7 @@
 //! One file of a Local Folder, opened with Docs as a tool ("Open with > Docs"). The Local Folder
 //! Applet reads and writes it: it holds the person's grant for that folder and refuses a path outside
-//! it. A caller of these methods holds Docs' permission, not the folder's, so they reach only the
-//! kinds of file the tool opens, and the pictures such a file shows.
+//! it. The manifest asks the caller of these methods for the folder's permission (`local_folder:*`), so
+//! Docs' own permission opens nothing here, and they reach only the kinds of file the tool needs.
 
 use rp_applet_guest::{Ctx, MethodError};
 use serde_json::{json, Value};
@@ -10,6 +10,8 @@ use crate::root::R;
 
 const HOLDER: &str = "@rightplace/local-folder";
 const TEXTS: &[&str] = &["md", "markdown", "html", "htm"];
+/// Read only: the styles and scripts an HTML file names.
+const READS: &[&str] = &["md", "markdown", "html", "htm", "css", "js", "mjs", "cjs"];
 const PICTURES: &[&str] = &["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp", "avif", "ico"];
 
 fn extension(path: &str) -> String {
@@ -38,7 +40,7 @@ fn call(ctx: &Ctx, params: &Value, kinds: &[&str], method: &str, more: &[&str]) 
 }
 
 pub fn read_tool_file(ctx: &Ctx, params: Value) -> R {
-    call(ctx, &params, TEXTS, "readFile", &[])
+    call(ctx, &params, READS, "readFile", &[])
 }
 
 pub fn read_tool_picture(ctx: &Ctx, params: Value) -> R {
@@ -74,6 +76,8 @@ mod tests {
         assert_eq!(read_tool_file(&ctx(), file("/w/a.MD")).unwrap()["name"], "@rightplace/local-folder.readFile");
         assert!(read_tool_file(&ctx(), file("/w/key.pem")).is_err());
         assert!(write_tool_file(&ctx(), file("/w/a.md/run.sh")).is_err());
+        assert!(read_tool_file(&ctx(), file("/w/a.css")).is_ok());
+        assert!(write_tool_file(&ctx(), file("/w/a.css")).is_err());
         assert!(read_tool_picture(&ctx(), file("/w/a.md")).is_err());
         let mut other = file("/w/a.md");
         other["hostUuid"] = json!("F2");
