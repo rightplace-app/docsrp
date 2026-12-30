@@ -48,7 +48,7 @@ export function useDocsAppletState(
   /** Optional ownership metadata; omitted for resource-independent slots. */
   scope?: CtxStorageScope,
   /** A tab opened for one file ("Open in New Tab"): the file is the truth for that tab, before and after hydrate. */
-  seed?: { openFilePath: string },
+  seed?: { openFilePath: string; /** Opened first in the Resource's own tab, whose state is kept. */ keep?: boolean },
 ): AppletStateApi {
   const stateRef = useRef<AppletStateApi | null>(null);
   if (stateRef.current == null) {
@@ -60,7 +60,7 @@ export function useDocsAppletState(
     stateRef.current = defineAppletState({
       store,
       // A tab opened for one file keeps its UI state in memory only: nothing is persisted per tab.
-      storage: seed ? createMemoryStorage() : createCtxStorage(ctx, scope ?? {}),
+      storage: seed && !seed.keep ? createMemoryStorage() : createCtxStorage(ctx, scope ?? {}),
       key,
       atoms: {
         expandedFolders: expandedFoldersAtom,
