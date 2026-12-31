@@ -152,8 +152,8 @@ it("a Viewer's page writes nothing on opening and offers nothing that writes", a
   expect(document.body.textContent).toContain("Copy all");
   expect(document.body.textContent).not.toContain("Paste");
   await act(async () => container.querySelector<HTMLButtonElement>(".comp-docs-search-toggle")!.click());
-  expect(container.querySelector(".comp-doc-find__input")).not.toBeNull();
-  expect(container.querySelector(".comp-doc-find__replace-input")).toBeNull();
+  expect(container.querySelector(".comp-find-bar__input")).not.toBeNull();
+  expect(container.querySelector(".comp-find-bar__replace-toggle")).toBeNull();
 }, 20_000);
 
 it("somebody who may edit gets the page as before", async () => {

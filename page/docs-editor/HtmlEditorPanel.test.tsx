@@ -6,7 +6,7 @@ import { expect, it, vi } from "vitest";
 import HtmlEditorPanel from "./HtmlEditorPanel";
 import { pathJoin, pathSeparator } from "./lib/path-utils";
 
-vi.mock("@rightplace/ui", () => ({ SegmentedToggle: () => null }));
+vi.mock("@rightplace/ui", async (original) => ({ ...(await original<object>()), SegmentedToggle: () => null }));
 vi.mock("@rightplace/code-editor", () => ({ CodeEditor: () => null }));
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;

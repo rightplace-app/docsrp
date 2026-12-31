@@ -4,6 +4,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { Button, useStatefulId } from "@rightplace/ui";
+import { MarkdownFind } from "../docs-editor/find/MarkdownFind.js";
 import { LiveMarkdownEditor, type LiveMarkdownEditorRef } from "@rightplace/markdown-editor";
 
 import HtmlEditorPanel from "../docs-editor/HtmlEditorPanel";
@@ -119,6 +120,9 @@ function MarkdownFile({ ctx, file }: { ctx: AppletCtx; file: ToolFile }) {
   const tab = useSyncTabToFile(ctx);
   const writer = useWriter(file);
   const [editor, setEditor] = useState<LiveMarkdownEditorRef | null>(null);
+  const root = useRef<HTMLDivElement>(null);
+  const editorRef = useRef<LiveMarkdownEditorRef | null>(null);
+  const attachEditor = useCallback((next: LiveMarkdownEditorRef | null) => { editorRef.current = next; setEditor(next); }, []);
   const [toolbar, setToolbar] = useState<HTMLDivElement | null>(null);
   const [pictures, setPictures] = useState<Record<string, string> | null>(null);
   const [failed, setFailed] = useState<string | null>(null);
@@ -251,6 +255,7 @@ function MarkdownFile({ ctx, file }: { ctx: AppletCtx; file: ToolFile }) {
   if (failed) return <p role="alert" className="comp-docs-tool__failed p-4 opacity-70">{failed}</p>;
   return (
     <div
+      ref={root}
       className="comp-docs-tool comp-docs-tool--markdown flex h-full w-full flex-col bg-background"
       onKeyDown={(event) => {
         if (event.key.toLowerCase() === "s" && (event.metaKey || event.ctrlKey) && !event.shiftKey && !event.altKey) {
@@ -268,10 +273,11 @@ function MarkdownFile({ ctx, file }: { ctx: AppletCtx; file: ToolFile }) {
           {problem.kind === "failed" && <Button size="sm" variant="outline" onClick={() => void save()}>Try again</Button>}
         </div>
       )}
+      <MarkdownFind editor={editorRef} root={root} />
       <div className="comp-docs-tool__text relative min-h-0 flex-1">
         {pictures === null ? <p className="comp-docs-tool__loading p-4 opacity-70">Opening {file.name}…</p> : (
           <LiveMarkdownEditor
-            ref={setEditor}
+            ref={attachEditor}
             className="absolute inset-0"
             toolbarContainer={toolbar}
             stateId={`docs-tool:${file.path}`}

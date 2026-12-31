@@ -10,6 +10,7 @@ import {
   Loader2,
   ArrowLeftToLine,
   ArrowRightToLine,
+  Search,
   Settings2,
   Trash2,
 } from "lucide-react";
@@ -67,6 +68,9 @@ import {
   buildTypedColumns,
   FieldConfigModal,
 } from "../components/typedColumns.js";
+import { DocToolbarButton } from "../../components/DocToolbar.js";
+import { FindBar } from "../../find/find-state.js";
+import { useGridFind, type FindRow } from "../../find/use-grid-find.js";
 import { useCsvFileView } from "../lib/use-csv-file-view.js";
 import { READ_ONLY_NOTICE, useReadOnly } from "../../lib/read-only.js";
 import { buildFormatMenu } from "../lib/buildFormatMenu.js";
@@ -288,6 +292,9 @@ function SpreadsheetViewProviderShell({ ctx, resourceId }: { ctx: AppletCtx; res
   );
 }
 
+/** Rows the find reads at a time. */
+const FIND_ROWS = 1000;
+
 // ── Main view ────────────────────────────────────────────────────────────
 
 function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceId: string; state: AppletStateApi }) {
@@ -326,6 +333,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
 
   const {
     ensureRows,
+    loadRows,
     loadViewRows,
     loadViewOrder,
     viewSourceRevision,
@@ -1883,6 +1891,8 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
         return;
       }
 
+      if ((e.target as Element).closest?.(".comp-find-bar")) return;
+
       if (e.key === "b" && cellStylesRef.current) {
         e.preventDefault();
         toggleStyleRef.current("bold");
@@ -2036,6 +2046,43 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [activeSheetId]);
 
+  // ── Find ───────────────────────────────────────────────────────────
+  // Over every row of the file (or of the view), read a part at a time; the rows on screen are taken as they are
+  // shown, with edits that are not saved yet.
+  const editorRef = useRef<HTMLDivElement | null>(null);
+  const viewOrder = csvView.active ? csvView.rowIndices : undefined;
+  const readRowsForFind = async function* (): AsyncGenerator<FindRow[]> {
+    const shown = rowIndexMap;
+    const findRow = (row: GridRow, position: number): FindRow => ({
+      key: String(row.rowIndex), position,
+      cells: Object.entries((shown.get(row.rowIndex) ?? row).cells)
+        .map(([column, cell]) => ({ column, name: `${column}${row.rowIndex + 1}`, text: cell.display || cell.raw }))
+        .filter((cell) => cell.text !== "")
+        .sort((a, b) => a.column.length - b.column.length || (a.column < b.column ? -1 : 1)),
+    });
+    for (let from = 0; ;) {
+      const page = viewOrder ? await loadViewRows(from, FIND_ROWS, { sorts: activeViewConfig.sorts, filters: activeViewConfig.filters }) : await loadRows(from, FIND_ROWS);
+      if (page.rows.length === 0) return;
+      yield page.rows.map((row, index) => findRow(row, viewOrder ? from + index : row.rowIndex));
+      from = viewOrder ? from + page.rows.length : page.rows[page.rows.length - 1].rowIndex + 1;
+      if (from >= page.rowCount) return;
+    }
+  };
+  // Rows that only came into view are no other rows; edits that are not saved yet are.
+  const unsaved = displayGrid === gridData ? null : displayGrid;
+  const findContent = useMemo(() => ({}), [activeSheetId, viewSourceRevision, gridData?.rowCount, gridData?.colCount, viewOrder, unsaved]);
+  const { find, bar: findBar } = useGridFind({
+    root: editorRef,
+    enabled: !loading && !!displayGrid && !sheetFileMissing && !viewUnavailable,
+    rowHeight: DOCS_SHEET_ROW_HEIGHT,
+    read: readRowsForFind,
+    onGo: (position) => {
+      if (viewOrder) showViewRows(position);
+      else ensureRows(Math.max(0, position - 50), position + 50);
+    },
+    content: findContent,
+  });
+
   // ── Error state ────────────────────────────────────────────────────
   if (loadError) {
     return (
@@ -2090,12 +2137,16 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
           {csvView.failure} <button type="button" className="underline" onClick={csvView.retry}>Retry</button>
         </p>
       )}
-      <div className="page-spreadsheet__editor flex min-h-0 flex-1 flex-col" inert={sheetFileMissing}>
+      <div ref={editorRef} className="page-spreadsheet__editor flex min-h-0 flex-1 flex-col" inert={sheetFileMissing}>
         {/* Toolbar */}
         <SpreadsheetToolbar
           dsType={dsType}
           turnOnFormatting={docsTurnOnFormatting}
           viewsSlot={
+            <>
+            <DocToolbarButton active={find.open} onClick={() => (find.open ? find.close() : find.show())} title="Find (⌘F)">
+              <Search size={14} />
+            </DocToolbarButton>
             <ViewsMenu
               sheetId={activeSheetId}
               views={views}
@@ -2105,6 +2156,7 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
               saveView={handleSaveView}
               deleteView={handleDeleteView}
             />
+            </>
           }
           activeStyle={activeStyle}
           activeNumberFormat={activeNumberFormat}
@@ -2137,6 +2189,8 @@ function SpreadsheetView({ ctx, resourceId, state }: { ctx: AppletCtx; resourceI
             onClose={() => setEditingField(null)}
           />
         )}
+
+        {find.open && FindBar && <FindBar {...findBar} placeholder="Find in sheet" />}
 
         {/* Grid — memoized inside SpreadsheetGrid so toolbar/popover renders
              don't cascade into the SmartTable subtree */}

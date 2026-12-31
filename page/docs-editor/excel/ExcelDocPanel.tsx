@@ -5,13 +5,12 @@
 // (cmd_excel_* → calamine + presentation reader).
 //
 // Chrome mirrors the other doc panels: the shared DocToolbar up top (title +
-// counts + a Search toggle that opens the shared DocFindPopup, whose query
-// drives SmartTable's row filter), and a bottom sheet-tab strip styled like
+// counts + the find toggle), and a bottom sheet-tab strip styled like
 // SmartTable's view bar.
 //
 // Values-first: cell values, dates, and basic cell styling (bold / colors /
 // alignment) from the presentation reader. Rows are eager-loaded (up to a cap)
-// so the search box covers the whole sheet, not just what's scrolled into view.
+// so the find covers the whole sheet, not just what's scrolled into view.
 //
 // Graceful degradation: the cmd_excel_* commands ship in the desktop binary. On
 // a build that predates them the probe rejects; the panel shows a calm "needs
@@ -25,7 +24,8 @@ import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { SmartTable, type ColumnDef } from "@rightplace/smart-table";
 import { FileSpreadsheet, Search } from "lucide-react";
 import { DocToolbar, DocToolbarButton, DocToolbarSpacer, DocToolbarTitle } from "../components/DocToolbar.js";
-import DocFindPopup from "../components/DocFindPopup.js";
+import { FindBar } from "../find/find-state.js";
+import { useGridFind, type FindRow } from "../find/use-grid-find.js";
 import { pathBasename } from "../lib/path-utils.js";
 import {
   cellDisplay,
@@ -45,11 +45,10 @@ interface Props {
   path: string;
   /** Docs folder root (basePath for all fs ops). */
   basePath: string;
-  /** Bumped by DocsEditorPanel when ⌘F fires — opens the find popup. */
-  findNonce?: number;
 }
 
 const ROW_KEY = "__k";
+const ROW_HEIGHT = 28;
 /** Rows requested per IPC call; the Rust side additionally clamps to 50k cells. */
 const WINDOW = 500;
 /** Cap on rows eager-loaded for preview + search. SmartTable virtualizes, so
@@ -94,30 +93,9 @@ function classifyError(err: unknown): LoadState {
   return { phase: "error", message: clean || "Could not read this workbook." };
 }
 
-export default function ExcelDocPanel({ ctx, path, basePath, findNonce }: Props) {
+export default function ExcelDocPanel({ ctx, path, basePath }: Props) {
   const methods = useMemo(() => resolveExcelMethods(ctx), [ctx]);
   const fileName = useMemo(() => pathBasename(path), [path]);
-
-  // Find popup: the query drives SmartTable's row filter (controlled
-  // `searchValue`) — no match navigation, filtering IS the result.
-  const [searchOpen, setSearchOpen] = useState(false);
-  const [searchQuery, setSearchQuery] = useState("");
-  const [findFocusNonce, setFindFocusNonce] = useState(0);
-  const openFind = useCallback(() => {
-    setSearchOpen(true);
-    setFindFocusNonce((n) => n + 1);
-  }, []);
-  const closeFind = useCallback(() => {
-    setSearchOpen(false);
-    setSearchQuery("");
-  }, []);
-  const lastFindNonce = useRef(findNonce);
-  useEffect(() => {
-    if (findNonce !== undefined && findNonce !== lastFindNonce.current) {
-      lastFindNonce.current = findNonce;
-      openFind();
-    }
-  }, [findNonce, openFind]);
 
   const [state, setState] = useState<LoadState>({ phase: "loading" });
   const [sheets, setSheets] = useState<ExcelSheetInfo[]>([]);
@@ -347,6 +325,19 @@ export default function ExcelDocPanel({ ctx, path, basePath, findNonce }: Props)
     });
   }, [rows, cols]);
 
+  // Find goes over every row that was read, not only those in view.
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const { find, bar: findBar } = useGridFind({
+    root: bodyRef,
+    enabled: state.phase === "ready",
+    rowHeight: ROW_HEIGHT,
+    content: rows,
+    read: () => [rows.map((cells, position): FindRow => ({
+      key: String(position), position,
+      cells: cells.slice(0, cols).map((cell, i) => ({ column: `c${i}`, name: `${columnLetter(i)}${position + 1}`, text: cellDisplay(cell) })).filter((cell) => cell.text !== ""),
+    }))],
+  });
+
   // ── Sheet tabs — styled to match SmartTable's bottom "view" bar ───────
   const sheetTabs = sheets.length > 0 && (
     <div className="comp-excel-viewer__sheet-tabs flex shrink-0 items-center gap-0.5 overflow-x-auto border-t border-border/50 bg-muted px-2 py-1 text-muted-foreground">
@@ -397,21 +388,12 @@ export default function ExcelDocPanel({ ctx, path, basePath, findNonce }: Props)
           </span>
         )}
 
-        <DocToolbarButton active={searchOpen} onClick={() => (searchOpen ? closeFind() : openFind())} title="Search (⌘F)">
+        <DocToolbarButton active={find.open} onClick={() => (find.open ? find.close() : find.show())} title="Find (⌘F)">
           <Search size={14} />
         </DocToolbarButton>
       </DocToolbar>
-      {searchOpen && (
-        <DocFindPopup
-          query={searchQuery}
-          onQueryChange={setSearchQuery}
-          onClose={closeFind}
-          focusNonce={findFocusNonce}
-          placeholder="Filter rows"
-          className="absolute right-3 top-[calc(var(--toolbar-height)+8px)] z-20"
-        />
-      )}
-      <div className="comp-excel-viewer__body flex min-h-0 flex-1 flex-col">
+      {find.open && FindBar && <FindBar {...findBar} placeholder="Find in sheet" />}
+      <div ref={bodyRef} className="comp-excel-viewer__body flex min-h-0 flex-1 flex-col">
         {state.phase === "loading" && message("Loading workbook…")}
         {state.phase === "locked" &&
           message("This workbook is password-protected", "Remove the password in Excel to preview it here.")}
@@ -432,10 +414,9 @@ export default function ExcelDocPanel({ ctx, path, basePath, findNonce }: Props)
               fitParent
               resizable
               reorderable={false}
-              searchValue={searchQuery}
               showToolbar={false}
               showFooter={false}
-              rowHeight={28}
+              rowHeight={ROW_HEIGHT}
               trackChanges={false}
               initialScrollTop={initialScrollAppliedRef.current ? 0 : scrollPosRef.current.top}
               initialScrollLeft={initialScrollAppliedRef.current ? 0 : scrollPosRef.current.left}

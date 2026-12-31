@@ -9,7 +9,7 @@
 // drag selects text via the PdfTextLayer overlay. Ctrl/Cmd + wheel (and
 // trackpad pinch) zoom; a page-number input jumps pages.
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { pdfjsLib } from "./lib/pdfjs.js";
 import { pdfiumSerial } from "./lib/pdfiumSerial.js";
@@ -49,7 +49,8 @@ import {
   DocToolbarSpacer,
   DocToolbarTitle,
 } from "../components/DocToolbar.js";
-import DocFindPopup from "../components/DocFindPopup.js";
+import { usePdfFind } from "./use-pdf-find.js";
+import { FindBar } from "../find/find-state.js";
 import type { Placement, PdfPlacePayload } from "./lib/placement.js";
 
 type FitMode = "none" | "width" | "height";
@@ -82,8 +83,6 @@ interface Props {
   rotation?: number;
   /** Bumped by the parent after an in-place edit (rotate) to force a re-fetch. */
   reloadToken?: number;
-  /** Bumped by DocsEditorPanel when ⌘F fires — opens the find popup. */
-  findNonce?: number;
 }
 
 const MIN_SCALE = 0.25;
@@ -114,7 +113,6 @@ export default function PdfViewer({
   onDiscard,
   rotation,
   reloadToken,
-  findNonce,
 }: Props) {
   const imgRef = useRef<HTMLImageElement | null>(null);
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
@@ -124,7 +122,8 @@ export default function PdfViewer({
   // fallback. When the open file is deleted out from under a mid-flight probe
   // the reject is expected — the silent path keeps it from popping a global
   // error toast (which a local try/catch can't stop). See pdfMethods.ts.
-  const m = resolveMethods(ctx, { silent: true });
+  // One for the document: the effects below read the file again for another one, and their results draw this again.
+  const m = useMemo(() => resolveMethods(ctx, { silent: true }), [ctx]);
 
   const [pageNum, setPageNum] = useState(1);
   const [numPages, setNumPages] = useState(0);
@@ -273,12 +272,14 @@ export default function PdfViewer({
   // pages simply stay non-selectable images. In the pdf.js render fallback the
   // fallback's own `pdfDoc` is reused instead (no second load).
   const [textDoc, setTextDoc] = useState<PDFDocumentProxy | null>(null);
+  const [textFailed, setTextFailed] = useState(false);
   useEffect(() => {
     if (usePdfjs) {
       setTextDoc(null);
       return;
     }
     let cancelled = false;
+    setTextFailed(false);
     let doc: PDFDocumentProxy | null = null;
     void (async () => {
       try {
@@ -291,8 +292,11 @@ export default function PdfViewer({
           return;
         }
         setTextDoc(doc);
-      } catch {
-        /* no text layer for this doc */
+      } catch (error) {
+        // No text layer for this doc: the pages stay pictures, and the find says so.
+        if (cancelled) return;
+        console.error("[docs-pdf] the text could not be read:", error);
+        setTextFailed(true);
       }
     })();
     return () => {
@@ -553,167 +557,7 @@ export default function PdfViewer({
   }, []);
 
   // ── Find in document ─────────────────────────────────────────────────────
-  // Case-insensitive text search over the pdf.js text (the same doc that
-  // powers the selectable text layer). Match offsets are computed against
-  // each page's items joined with NO separator — exactly the string the
-  // text-layer spans spell out in DOM order — so a match maps 1:1 onto span
-  // text nodes and is "highlighted" by selecting it (the native selection
-  // over the transparent spans is the highlight).
-  const [findOpen, setFindOpen] = useState(false);
-  const [findQuery, setFindQuery] = useState("");
-  const [findFocusNonce, setFindFocusNonce] = useState(0);
-  const [findMatches, setFindMatches] = useState<{ page: number; start: number; end: number }[]>([]);
-  const [findIdx, setFindIdx] = useState(0);
-  const pageTextsRef = useRef<string[] | null>(null);
-  const findRunRef = useRef(0);
-  const highlightTimerRef = useRef<number | null>(null);
-  const continuousRef = useRef(continuous);
-  continuousRef.current = continuous;
-
-  // Selectable doc changes (reload/edit) → drop the text cache.
-  useEffect(() => {
-    pageTextsRef.current = null;
-  }, [selectableDoc]);
-
-  const openFind = useCallback(() => {
-    setFindOpen(true);
-    setFindFocusNonce((n) => n + 1);
-  }, []);
-  const lastFindNonce = useRef(findNonce);
-  useEffect(() => {
-    if (findNonce !== undefined && findNonce !== lastFindNonce.current) {
-      lastFindNonce.current = findNonce;
-      openFind();
-    }
-  }, [findNonce, openFind]);
-
-  const ensurePageTexts = useCallback(async (): Promise<string[] | null> => {
-    if (pageTextsRef.current) return pageTextsRef.current;
-    const doc = selectableDoc;
-    if (!doc) return null;
-    try {
-      const texts: string[] = [];
-      for (let p = 1; p <= doc.numPages; p++) {
-        const page = await doc.getPage(p);
-        const tc = await page.getTextContent();
-        texts.push((tc.items as Array<{ str?: string }>).map((i) => i.str ?? "").join(""));
-      }
-      pageTextsRef.current = texts;
-      return texts;
-    } catch {
-      return null;
-    }
-  }, [selectableDoc]);
-
-  /** Select the match's text in its page's text layer (retrying until the
-   *  layer has rendered) and scroll it into view. */
-  const highlightMatch = useCallback((m: { page: number; start: number; end: number }) => {
-    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
-    let attempts = 0;
-    const tryOnce = () => {
-      attempts += 1;
-      const host = scrollRef.current;
-      const layer = host?.querySelector<HTMLElement>(
-        continuousRef.current ? `[data-pdf-page="${m.page}"] .rp-pdf-textlayer` : ".rp-pdf-textlayer",
-      );
-      const spans = layer ? Array.from(layer.querySelectorAll("span")) : [];
-      if (spans.length === 0) {
-        if (attempts < 40) highlightTimerRef.current = window.setTimeout(tryOnce, 50);
-        return;
-      }
-      let acc = 0;
-      let startNode: Text | null = null;
-      let startOff = 0;
-      let endNode: Text | null = null;
-      let endOff = 0;
-      for (const sp of spans) {
-        const tn = sp.firstChild;
-        if (!tn || tn.nodeType !== Node.TEXT_NODE) continue;
-        const len = tn.textContent?.length ?? 0;
-        if (!startNode && m.start < acc + len) {
-          startNode = tn as Text;
-          startOff = m.start - acc;
-        }
-        if (startNode && m.end <= acc + len) {
-          endNode = tn as Text;
-          endOff = m.end - acc;
-          break;
-        }
-        acc += len;
-      }
-      if (!startNode || !endNode) return; // layer text ≠ search text — bail quietly
-      try {
-        const range = document.createRange();
-        range.setStart(startNode, startOff);
-        range.setEnd(endNode, endOff);
-        const sel = window.getSelection();
-        sel?.removeAllRanges();
-        sel?.addRange(range);
-        startNode.parentElement?.scrollIntoView({ block: "center", behavior: "auto" });
-      } catch {
-        /* offsets raced a re-render — next step re-highlights */
-      }
-    };
-    tryOnce();
-  }, []);
-
-  const runFind = useCallback(
-    async (q: string) => {
-      setFindQuery(q);
-      const run = ++findRunRef.current;
-      if (!q) {
-        setFindMatches([]);
-        setFindIdx(0);
-        window.getSelection()?.removeAllRanges();
-        return;
-      }
-      const texts = await ensurePageTexts();
-      if (findRunRef.current !== run) return; // superseded by newer input
-      if (!texts) {
-        setFindMatches([]);
-        setFindIdx(0);
-        return;
-      }
-      const needle = q.toLowerCase();
-      const out: { page: number; start: number; end: number }[] = [];
-      for (let p = 0; p < texts.length && out.length < 5000; p++) {
-        const hay = texts[p].toLowerCase();
-        let i = hay.indexOf(needle);
-        while (i !== -1 && out.length < 5000) {
-          out.push({ page: p + 1, start: i, end: i + q.length });
-          i = hay.indexOf(needle, i + 1);
-        }
-      }
-      setFindMatches(out);
-      setFindIdx(0);
-      if (out.length) {
-        goToPage(out[0].page);
-        highlightMatch(out[0]);
-      }
-    },
-    [ensurePageTexts, goToPage, highlightMatch],
-  );
-
-  const stepFind = useCallback(
-    (dir: 1 | -1) => {
-      if (findMatches.length === 0) return;
-      const next = (findIdx + dir + findMatches.length) % findMatches.length;
-      setFindIdx(next);
-      const m = findMatches[next];
-      goToPage(m.page);
-      highlightMatch(m);
-    },
-    [findMatches, findIdx, goToPage, highlightMatch],
-  );
-
-  const closeFind = useCallback(() => {
-    if (highlightTimerRef.current) window.clearTimeout(highlightTimerRef.current);
-    setFindOpen(false);
-    setFindQuery("");
-    setFindMatches([]);
-    setFindIdx(0);
-    window.getSelection()?.removeAllRanges();
-  }, []);
+  const { find, bar: findBar } = usePdfFind({ scroller: scrollRef, doc: selectableDoc, page: pageNum, continuous, goToPage });
 
   // ── Bridge to the pages widget ──────────────────────────────────────────
   // Publish which PDF is open + the current page so the widget can render its
@@ -891,19 +735,6 @@ export default function PdfViewer({
 
   return (
     <div className="comp-pdf-viewer relative flex flex-col h-full w-full">
-      {findOpen && (
-        <DocFindPopup
-          className="absolute right-2 top-[calc(var(--toolbar-height)+4px)] z-20"
-          query={findQuery}
-          onQueryChange={(q) => void runFind(q)}
-          matches={{ current: findMatches.length ? findIdx + 1 : 0, total: findMatches.length }}
-          onNext={() => stepFind(1)}
-          onPrev={() => stepFind(-1)}
-          focusNonce={findFocusNonce}
-          onClose={closeFind}
-          placeholder="Find in document"
-        />
-      )}
       <DocToolbar className="comp-pdf-viewer__toolbar">
         <DocToolbarTitle
           icon={<FileType2 className="comp-pdf-viewer__header-icon h-4 w-4 shrink-0 text-red-500" />}
@@ -956,8 +787,8 @@ export default function PdfViewer({
           <ScrollIcon className="size-3.5" />
         </DocToolbarButton>
         <DocToolbarButton
-          active={findOpen}
-          onClick={() => (findOpen ? closeFind() : openFind())}
+          active={find.open}
+          onClick={() => (find.open ? find.close() : find.show())}
           title="Find in document (⌘F)"
         >
           <Search size={14} />
@@ -1143,6 +974,7 @@ export default function PdfViewer({
           </button>
         </div>
       )}
+      {find.open && FindBar && <FindBar {...findBar} busy={findBar.busy || (!selectableDoc && !textFailed)} countText={textFailed ? "Text not readable" : undefined} placeholder="Find in document" />}
       <div
         ref={scrollRef}
         className={`comp-pdf-viewer__page relative flex-1 min-h-0 overflow-auto ${

@@ -47,8 +47,6 @@ interface Props {
   /** Fired after the open doc's bytes change on disk (edit / undo / redo), so
    *  the host can emit resource-updated. */
   onSaved?: () => void;
-  /** Bumped by DocsEditorPanel when ⌘F fires — forwarded to the viewer. */
-  findNonce?: number;
   /** Bumped by DocsEditorPanel when somebody else may have changed the file. */
   diskRevision?: number;
 }
@@ -60,7 +58,6 @@ export default function PdfDocPanel({
   onDirtyChange,
   onFolderChanged,
   onSaved,
-  findNonce,
   diskRevision,
 }: Props) {
   const resourceId = (ctx as unknown as { resourceId?: string }).resourceId ?? "";
@@ -449,7 +446,6 @@ export default function PdfDocPanel({
         onSave={save}
         onDiscard={discard}
         rotation={rotation}
-        findNonce={findNonce}
       />
     </div>
   );

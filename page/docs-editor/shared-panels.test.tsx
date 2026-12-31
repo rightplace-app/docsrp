@@ -8,11 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 
 const shown = vi.hoisted(() => ({
-  viewer: {} as Record<string, any>, find: {} as Record<string, any>, options: {} as Record<string, unknown>,
+  viewer: {} as Record<string, any>, options: {} as Record<string, unknown>,
 }));
 vi.mock("@rightplace/code-editor", () => ({ CodeEditor: () => null }));
 vi.mock("./pdf/PdfViewer.js", () => ({ default: (props: Record<string, unknown>) => { shown.viewer = props; return null; } }));
-vi.mock("./components/DocFindPopup.js", () => ({ default: (props: Record<string, unknown>) => { shown.find = props; return null; } }));
 vi.mock("docx-preview", () => ({
   renderAsync: async (_data: unknown, body: HTMLElement, _style: unknown, options: Record<string, unknown>) => {
     shown.options = options;
@@ -109,8 +108,17 @@ it("Word: undo gives up when somebody else saved after the change", async () => 
   await render(<DocxDocPanel ctx={ctx} path="/d/a.docx" basePath="/d" />);
   const press = (title: string) => act(async () => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
   await press("Find and replace (⌘F)");
-  await act(async () => { await shown.find.onReplaceAll(); });
+  const type = (label: string, value: string) => act(async () => {
+    const field = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("Find in document", "there");
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Replace"]')!.click());
+  await type("Replace with", "here");
+  await act(async () => container.querySelector<HTMLButtonElement>(".comp-find-bar__replace-all")!.click());
   await settle();
+  expect(container.textContent).toContain("1 replaced.");
   file.content = b64("theirs");
   await press("Undo last change");
   await settle();

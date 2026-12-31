@@ -5,7 +5,8 @@
 // The bitmap is just pixels — dragging over it can't select anything. This
 // overlay rebuilds the page's text as transparent, absolutely-positioned
 // spans via pdf.js `TextLayer` (span positions are PERCENTAGES of the page
-// box; glyph sizes multiply the `--scale-factor` CSS var), so native
+// box; pdf.js 6 gives each span its size, width and turn as CSS variables, which the
+// styles below apply with `--total-scale-factor`), so native
 // drag-to-select and copy work directly over the image. A ResizeObserver
 // keeps `--scale-factor` equal to the DISPLAYED page width ÷ the page width
 // in points, which keeps glyphs aligned through every zoom and fit mode
@@ -19,11 +20,14 @@
 import { useEffect, useRef } from "react";
 import type { PDFDocumentProxy } from "pdfjs-dist";
 import { TextLayer } from "pdfjs-dist";
+import { pageText } from "./lib/page-text.js";
 
 // The applet ships no stylesheet — inject the minimal text-layer CSS once.
 const STYLE_ID = "rp-pdf-textlayer-style";
 const LAYER_CSS = `
 .rp-pdf-textlayer{position:absolute;inset:0;overflow:hidden;line-height:1;-webkit-text-size-adjust:none;text-size-adjust:none;forced-color-adjust:none;transform-origin:0 0;caret-color:CanvasText;}
+.rp-pdf-textlayer{--min-font-size:1;--text-scale-factor:calc(var(--total-scale-factor) * var(--min-font-size));--min-font-size-inv:calc(1 / var(--min-font-size));}
+.rp-pdf-textlayer>:not(.markedContent),.rp-pdf-textlayer .markedContent span:not(.markedContent){--font-height:0;--scale-x:1;--rotate:0deg;font-size:calc(var(--text-scale-factor) * var(--font-height));transform:rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));}
 .rp-pdf-textlayer span,.rp-pdf-textlayer br{color:transparent;position:absolute;white-space:pre;cursor:text;transform-origin:0% 0%;}
 .rp-pdf-textlayer span::selection{background:rgba(38,120,255,0.35);color:transparent;}
 `;
@@ -80,7 +84,7 @@ export default function PdfTextLayer({ doc, page, inert }: Props) {
         ro = new ResizeObserver(applyScale);
         ro.observe(host);
 
-        const textContent = await p.getTextContent();
+        const textContent = await pageText(p);
         if (cancelled) return;
         layer = new TextLayer({ textContentSource: textContent, container: host, viewport });
         await layer.render();
