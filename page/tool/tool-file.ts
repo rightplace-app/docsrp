@@ -1,7 +1,9 @@
 // A file handed to Docs as a tool: `{ file: { appletId, resourceId, folder, path, name } }`, where
 // `appletId` is the Applet that holds the folder (Local Folder's "Open with").
 
+import { isDocsFileUnavailable } from "../docs-editor/lib/docs-file-unavailable";
 import { callMethod } from "../host.js";
+import { methodErrorText } from "../lib/method-error";
 
 export interface ToolFile {
   resourceId: string;
@@ -24,6 +26,11 @@ export function kindOfToolFile(name: string): "markdown" | "html" | null {
 }
 
 const where = (file: ToolFile) => ({ hostUuid: file.resourceId, folder: file.folder });
+
+/** Whether the file was moved or deleted. The Local Folder says it in other words than a Docs folder does. */
+export function isToolFileGone(error: unknown): boolean {
+  return isDocsFileUnavailable(error) || /\broot file is unavailable\b/i.test(methodErrorText(error));
+}
 
 /** The file, or with `path` a style or script it names. */
 export async function readToolFile(file: ToolFile, path = file.path): Promise<string> {

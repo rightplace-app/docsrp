@@ -7,7 +7,6 @@ import { Button, useStatefulId } from "@rightplace/ui";
 import { LiveMarkdownEditor, type LiveMarkdownEditorRef } from "@rightplace/markdown-editor";
 
 import HtmlEditorPanel from "../docs-editor/HtmlEditorPanel";
-import { isDocsFileUnavailable } from "../docs-editor/lib/docs-file-unavailable";
 import { splitFrontmatter } from "../docs-editor/lib/frontmatter";
 import { createGuardedWriter, FileChangedError, FileUnavailableError } from "../docs-editor/lib/guarded-write";
 import { matchLayout } from "../docs-editor/lib/layout";
@@ -15,7 +14,7 @@ import { setPictureSource } from "../host.js";
 import { useSyncTabToFile } from "../lib/tab-file-sync";
 import { methodErrorText } from "../lib/method-error";
 import { sessionOfFile } from "./keep-file.js";
-import { kindOfToolFile, picturePath, picturesOf, readToolFile, toolFileOf, toolPicture, writeToolFile, type ToolFile } from "./tool-file.js";
+import { isToolFileGone, kindOfToolFile, picturePath, picturesOf, readToolFile, toolFileOf, toolPicture, writeToolFile, type ToolFile } from "./tool-file.js";
 
 /** Pictures shown at most, so one file cannot fill the page's memory. */
 const MOST_PICTURES = 60;
@@ -59,7 +58,7 @@ function useWriter(file: ToolFile) {
   return useMemo(() => createGuardedWriter({
     write: (_path, text, expectedSha256) => writeToolFile(file, text, expectedSha256),
     read: () => readToolFile(file),
-    isUnavailable: isDocsFileUnavailable,
+    isUnavailable: isToolFileGone,
   }), [file]);
 }
 
@@ -182,7 +181,7 @@ function MarkdownFile({ ctx, file }: { ctx: AppletCtx; file: ToolFile }) {
       if (!live) return;
       loaded.current = text;
       setPictures(found);
-    }).catch((error) => { if (live) setFailed(`${file.name} could not be opened: ${methodErrorText(error)}`); });
+    }).catch((error) => { if (live) setFailed(isToolFileGone(error) ? `${file.name} was moved or deleted.` : `${file.name} could not be opened: ${methodErrorText(error)}`); });
     return () => { live = false; };
   }, [file, tab]);
   useEffect(() => {

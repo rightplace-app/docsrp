@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { picturePath, picturesOf, toolFileOf } from "./tool-file.js";
+import { isToolFileGone, picturePath, picturesOf, toolFileOf } from "./tool-file.js";
 
 const file = { resourceId: "f1", folder: "/work", path: "/work/notes/plan.md", name: "plan.md" };
 
@@ -20,5 +20,13 @@ describe("a file handed to Docs as a tool", () => {
     expect(picturePath(file, "../../secret.png")).toBeNull();
     expect(picturePath(file, "https://example.com/a.png")).toBeNull();
     expect(picturePath(file, "notes.txt")).toBeNull();
+  });
+});
+
+describe("a file that is not there", () => {
+  it("is known by the Local Folder's words, and no other refusal is taken for it", () => {
+    expect(isToolFileGone({ error: { code: "stale_context", message: "root file is unavailable" } })).toBe(true);
+    expect(isToolFileGone({ error: { code: "resource_file_unavailable", message: "x" } })).toBe(true);
+    expect(isToolFileGone({ error: { code: "stale_context", message: "resource root is not activated" } })).toBe(false);
   });
 });
