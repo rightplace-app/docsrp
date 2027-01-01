@@ -117,6 +117,8 @@ import {
 import { CopyContextIcon } from "./CopyContextIcon.js";
 import { useIsTabActive, useTabProject, usePaneId, useTabId } from "./lib/pane-stubs.js";
 import { pathBasename, pathDirname, pathJoin } from "./lib/path-utils.js";
+import { resolveTabFile, toRelativePath } from "./lib/docs-tab-path.js";
+import { useHistoryStep } from "../lib/history-step.js";
 import { useSlashCommandItems } from "./useSlashCommandItems.js";
 import { usePaneActions } from "./lib/use-pane-actions.js";
 import { type DocHeading, docEditorFocusAtom } from "./lib/outline-atoms.js";
@@ -152,7 +154,7 @@ import { atom } from "jotai";
 //     bundle's editor only branches on this for one widget; const fallback.
 //   - ICON_MAP — host's project-icon map; only used for the footer
 //     breadcrumb which is stripped in the bundle's PaneFooterPortal.
-//   - useLocation / NavHistory — react-router + cross-pane nav history;
+//   - useLocation — react-router;
 //     the bundle owns its own URL state via ctx.
 //   - logResourceActivity — host's activity log (appcache.db). Stub for v1.
 interface SelectedFileInfo {
@@ -165,12 +167,6 @@ interface SelectedFileInfo {
   fileUrl?: string;
 }
 const sidebarViewModeAtom = atom<string>("tabs");
-const NavHistory = {
-  push: (_entry: Record<string, unknown>) => {},
-  back: () => {},
-  forward: () => {},
-  isSuppressed: () => false,
-};
 function logResourceActivity(
   _resourceId: string,
   _category: string,
@@ -512,7 +508,6 @@ export default function DocsEditorPanel({
   const ctxTabId = useTabId();
   const { splitPane, closeTab, closePane } = usePaneActions();
   const location = useLocation();
-  const currentViewMode = useAtomValue(sidebarViewModeAtom);
 
   const [openFileRef] = useState(() =>
     createEditorDocumentIdentity(persistedOpenFilePath ?? initialFilePath ?? null),
@@ -2394,17 +2389,6 @@ export default function DocsEditorPanel({
         } else {
           pendingLoadRef.current = opensInMarkdownEditor(node.id) ? node.id : null;
         }
-        // Push file switch to navigation history
-        if (!NavHistory.isSuppressed()) {
-          NavHistory.push({
-            path: location.pathname,
-            viewMode: currentViewMode,
-            tabId: ctxTabId ?? undefined,
-            paneId: ctxPaneId ?? undefined,
-            resourceState: { openFile: node.id },
-            timestamp: Date.now(),
-          });
-        }
         const payload = {
           id: node.id,
           name: node.name,
@@ -2419,7 +2403,7 @@ export default function DocsEditorPanel({
         setSelectedFileInfo(null);
       }
     },
-    [data, setSelectedFile, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, setSelectedFileInfo, folderPath, location, currentViewMode, ctxTabId, ctxPaneId, runTrackedFileOperation, reportSubviewDirty, browserMode, protectUnsavedFile, blockUnsafeFileChange, clearSavedDraft, leaveOpenDocument],
+    [data, setSelectedFile, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, setSelectedFileInfo, folderPath, runTrackedFileOperation, reportSubviewDirty, browserMode, protectUnsavedFile, blockUnsafeFileChange, clearSavedDraft, leaveOpenDocument],
   );
 
   const handleTreeDrop = useCallback(async (folderId: string, ids: string[]) => {
@@ -2711,26 +2695,18 @@ export default function DocsEditorPanel({
     return () => clearTimeout(timer);
   }, [isTabActive, loadFileIntoEditor]);
 
-  // Listen for back/forward navigation restoring a file within this resource
-  useEffect(() => {
-    const handler = async (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (!detail?.resourceState?.openFile) return;
-      // Only respond if this tab is the target
-      if (detail.tabId && detail.tabId !== ctxTabId) return;
-      const filePath = detail.resourceState.openFile as string;
-      if (filePath && filePath !== openFileRef.current) {
-        if (!(await leaveOpenDocument(filePath))) return;
-        loadFileIntoEditor(filePath);
-        openFileRef.current = filePath;
-        const fileName = pathBasename(filePath) ?? filePath;
-        setOpenFileName(fileName);
-        setPersistedOpenFilePath(filePath);
-      }
-    };
-    window.addEventListener("rp:nav-restore", handler);
-    return () => window.removeEventListener("rp:nav-restore", handler);
-  }, [ctxTabId, loadFileIntoEditor, setPersistedOpenFilePath, leaveOpenDocument]);
+  // The app's Back and Forward go through the documents that were open here.
+  const openRelative = folderPath && persistedOpenFilePath ? toRelativePath(folderPath, persistedOpenFilePath) : null;
+  useHistoryStep(ctx, "file", openRelative, async (file) => {
+    const path = resolveTabFile(folderPath, file);
+    if (!path) return "gone";
+    if (path === openFileRef.current) return;
+    const siblings = await adapter.listEntries({ path: pathDirname(path), basePath: folderPath, depth: 1 })
+      .catch((error: unknown) => (isDocsFileUnavailable(error) ? [] : null));
+    if (siblings && !siblings.some((entry) => entry.name === pathBasename(path))) return "gone";
+    if (!(await leaveOpenDocument(path))) return false;
+    await openFileByPath(path);
+  });
 
   // Listen for mention clicks from the DocsPanel widget
   useEffect(() => {
