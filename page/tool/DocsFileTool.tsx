@@ -1,5 +1,5 @@
-// Docs as a tool: one Markdown or HTML file of a Local Folder, edited and saved in its place. What
-// belongs to a Docs Resource (the tree, links, tags, sync, publishing) is not here.
+// Docs as a tool: one Markdown or HTML file of a Local Folder, edited and saved in its place; with no file
+// handed over, a folder the person opens for this tab (DocsFolderTool.tsx). What belongs to a Docs Resource (the tree, links, tags, sync, publishing) is not here.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
@@ -14,6 +14,7 @@ import { matchLayout } from "../docs-editor/lib/layout";
 import { setPictureSource } from "../host.js";
 import { useSyncTabToFile } from "../lib/tab-file-sync";
 import { methodErrorText } from "../lib/method-error";
+import { DocsFolderTool } from "./DocsFolderTool.js";
 import { sessionOfFile } from "./keep-file.js";
 import { isToolFileGone, kindOfToolFile, picturePath, picturesOf, readToolFile, toolFileOf, toolPicture, writeToolFile, type ToolFile } from "./tool-file.js";
 
@@ -42,16 +43,12 @@ export default function DocsFileTool({ ctx }: { ctx: AppletCtx }) {
   }, [asked, ctx, file]);
 
   if (!asked) return null;
-  if (!file) {
-    return (
-      <div className="comp-docs-tool comp-docs-tool--empty flex h-full flex-col items-center justify-center gap-2 bg-background p-6 text-center">
-        <h2 className="comp-docs-tool__title text-lg font-medium">Open a file with Docs</h2>
-        <p className="comp-docs-tool__note max-w-md opacity-70">
-          In a Local Folder, right-click a Markdown or HTML file and choose Open with, then Docs.
-        </p>
-      </div>
-    );
-  }
+  if (!file) return <DocsFolderTool ctx={ctx} />;
+  return <ToolFileView ctx={ctx} file={file} />;
+}
+
+/** One file, in the editor of its kind. */
+export function ToolFileView({ ctx, file }: { ctx: AppletCtx; file: ToolFile }) {
   return kindOfToolFile(file.name) === "html" ? <HtmlFile key={file.path} ctx={ctx} file={file} /> : <MarkdownFile key={file.path} ctx={ctx} file={file} />;
 }
 

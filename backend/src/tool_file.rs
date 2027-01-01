@@ -26,8 +26,10 @@ fn call(ctx: &Ctx, params: &Value, kinds: &[&str], method: &str, more: &[&str]) 
     if !kinds.contains(&extension(path).as_str()) {
         return Err(MethodError::invalid("Docs does not open this kind of file"));
     }
-    let rows = ctx.op("resources.listByType", json!({ "resourceType": "folder" }))?;
-    if !rows.as_array().is_some_and(|list| list.iter().any(|row| row["id"] == folder_id)) {
+    // A folder open in a Local Folder tool tab is no Resource: Core answers for it, and only while that tab has it.
+    let in_tool_tab = folder_id.starts_with(&format!("tool:{HOLDER}:"));
+    let rows = if in_tool_tab { Value::Null } else { ctx.op("resources.listByType", json!({ "resourceType": "folder" }))? };
+    if !in_tool_tab && !rows.as_array().is_some_and(|list| list.iter().any(|row| row["id"] == folder_id)) {
         return Err(MethodError::new("The Local Folder of this file is not available to this account"));
     }
     let mut asked = json!({ "resourceId": folder_id, "basePath": folder, "path": path });
@@ -80,6 +82,11 @@ mod tests {
         assert!(write_tool_file(&ctx(), file("/w/a.css")).is_err());
         assert!(read_tool_picture(&ctx(), file("/w/a.md")).is_err());
         let mut other = file("/w/a.md");
+        let mut tab = file("/w/a.md");
+        tab["hostUuid"] = json!("tool:@rightplace/local-folder:t1");
+        assert_eq!(read_tool_file(&ctx(), tab.clone()).unwrap()["params"]["resourceId"], "tool:@rightplace/local-folder:t1");
+        tab["hostUuid"] = json!("tool:@acme/other:t1");
+        assert!(read_tool_file(&ctx(), tab).is_err());
         other["hostUuid"] = json!("F2");
         assert!(write_tool_file(&ctx(), other).is_err());
     }

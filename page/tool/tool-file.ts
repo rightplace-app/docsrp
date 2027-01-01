@@ -10,6 +10,8 @@ export interface ToolFile {
   folder: string;
   path: string;
   name: string;
+  /** In a folder opened in this tab itself: Docs' own methods reach it, not Local Folder's. */
+  own?: true;
 }
 
 export function toolFileOf(seed: unknown): ToolFile | null {
@@ -34,13 +36,17 @@ export function isToolFileGone(error: unknown): boolean {
 
 /** The file, or with `path` a style or script it names. */
 export async function readToolFile(file: ToolFile, path = file.path): Promise<string> {
-  const answer = await callMethod<{ content?: unknown }>("@rightplace/docs.readToolFile", { ...where(file), path });
+  const answer = file.own
+    ? await callMethod<{ content?: unknown }>("@rightplace/docs.readFile", { path, basePath: file.folder })
+    : await callMethod<{ content?: unknown }>("@rightplace/docs.readToolFile", { ...where(file), path });
   if (typeof answer?.content !== "string") throw new Error(`${path} is not a text file`);
   return answer.content;
 }
 
 export async function writeToolFile(file: ToolFile, content: string, expectedSha256?: string): Promise<void> {
-  await callMethod("@rightplace/docs.writeToolFile", { ...where(file), path: file.path, content, ...(expectedSha256 ? { expectedSha256 } : {}) });
+  const more = { path: file.path, content, ...(expectedSha256 ? { expectedSha256 } : {}) };
+  if (file.own) await callMethod("@rightplace/docs.writeFile", { ...more, basePath: file.folder });
+  else await callMethod("@rightplace/docs.writeToolFile", { ...where(file), ...more });
 }
 
 const MIME: Record<string, string> = {
@@ -50,7 +56,9 @@ const MIME: Record<string, string> = {
 
 /** A picture of the folder, by its whole path, as a `data:` address. */
 export async function toolPicture(file: ToolFile, path: string): Promise<string> {
-  const base64 = await callMethod<string>("@rightplace/docs.readToolPicture", { ...where(file), path });
+  const base64 = file.own
+    ? await callMethod<string>("@rightplace/docs.readFileBase64", { path, basePath: file.folder })
+    : await callMethod<string>("@rightplace/docs.readToolPicture", { ...where(file), path });
   return `data:${MIME[path.split(".").pop()?.toLowerCase() ?? ""] ?? "application/octet-stream"};base64,${base64}`;
 }
 
