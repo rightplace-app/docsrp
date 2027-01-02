@@ -57,6 +57,17 @@ function tell(book: Book, how: "push" | "replace"): void {
   });
 }
 
+/** Shows the screen the page was left on. When it is gone, what the page shows takes its place, without a step. */
+function bringBack(book: Book, key: string, screen: Screen): void {
+  const last = book.state[key];
+  void Promise.resolve((screen.show as ShowScreen<unknown>)(last)).then((answer) => {
+    if ((answer !== false && answer !== "gone") || !same(book.state[key], last)) return;
+    if (screen.value === null || screen.value === undefined) { book.waiting.add(key); return; }
+    book.state = { ...book.state, [key]: screen.value };
+    tell(book, "replace");
+  }, (error) => console.error("[history] the last screen was not shown:", error));
+}
+
 /**
  * `value` says which screen is open; each change is a step for Back and Forward. `show` opens a screen again, usually
  * the setter of the value. A value that is not known yet is null or undefined: it is no step, and neither is the first.
@@ -77,11 +88,7 @@ export function useHistoryStep<T>(ctx: { sdk: object }, key: string, value: T | 
     // Where the page was when it was last here.
     if (book.waiting.delete(key) && !same(own.value, book.state[key])) {
       comesBack.current = true;
-      void Promise.resolve((own.show as ShowScreen<unknown>)(book.state[key])).then((answer) => {
-        if (answer !== false && answer !== "gone") return;
-        book.state = { ...book.state, [key]: own.value ?? undefined };
-        tell(book, "replace");
-      }, (error) => console.error("[history] the last screen was not shown:", error));
+      bringBack(book, key, own);
     }
     return () => { if (book.screens.get(key) === own) book.screens.delete(key); };
   }, [history, key]);
@@ -92,7 +99,10 @@ export function useHistoryStep<T>(ctx: { sdk: object }, key: string, value: T | 
     if (!history || json === null) return;
     const book = bookOf(history);
     const next: unknown = JSON.parse(json);
+    // The page did not know its screens yet when it was asked for the last one: now it does.
+    const asksAgain = book.waiting.delete(key);
     if (same(book.state[key], next)) return;
+    if (asksAgain) { bringBack(book, key, screen.current); return; }
     const isFirst = !(key in book.state);
     book.state = { ...book.state, [key]: next };
     tell(book, isFirst ? "replace" : "push");
