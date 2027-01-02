@@ -44,10 +44,6 @@ vi.mock("../../host.js", () => ({
   listen: async () => () => {},
   callMethod: async () => null,
 }));
-vi.mock("@rightplace/stock-images-picker", () => ({
-  StockImageDetailModal: () => null, StockImagesPicker: () => null, StockImagesAlphaBadge: () => null,
-  STOCK_IMAGES_PICKER_MODAL: {}, useDesignBundleAccess: () => false,
-}));
 vi.mock("./components/CanvasPageDropdown.js", () => ({ default: () => null }));
 vi.mock("./lib/use-is-light.js", () => ({ useIsLight: () => true }));
 

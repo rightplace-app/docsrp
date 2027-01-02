@@ -22,9 +22,6 @@ vi.mock("../canvas/engine/CanvasSurface", () => ({
   },
 }));
 vi.mock("@excalidraw/excalidraw", () => ({ THEME: { LIGHT: "light", DARK: "dark" }, MainMenu: Object.assign(() => null, { Item: () => null, Separator: () => null, DefaultItems: {} }) }));
-vi.mock("@rightplace/stock-images-picker", () => ({
-  StockImageDetailModal: () => null, StockImagesPicker: () => null, StockImagesAlphaBadge: () => null, STOCK_IMAGES_PICKER_MODAL: {}, useDesignBundleAccess: () => false,
-}));
 
 import { setDocsCtx } from "../../host";
 import { createDocsDataSource } from "../adapter/index";

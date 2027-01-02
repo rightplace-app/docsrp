@@ -18,9 +18,6 @@ vi.mock("../dbml/DbmlDocPanel.js", () => ({ default: () => null }));
 vi.mock("../canvas/DocsCanvasHost.js", () => ({ default: () => null }));
 vi.mock("../sheet/DocsSheetHost.js", () => ({ default: () => null }));
 vi.mock("@rightplace/code-editor", () => ({ CodeEditor: () => null }));
-vi.mock("@rightplace/stock-images-picker", () => ({
-  StockImageDetailModal: () => null, StockImagesPicker: () => null, StockImagesAlphaBadge: () => null, STOCK_IMAGES_PICKER_MODAL: {}, useDesignBundleAccess: () => false,
-}));
 
 import { EditorView } from "@codemirror/view";
 import { setDocsCtx } from "../../host";

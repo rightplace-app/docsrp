@@ -41,7 +41,6 @@ import { FileNavigator } from "@rightplace/file-navigator";
 import { sidebarNavigation } from "@rightplace/file-navigator";
 import type { FileNode } from "@rightplace/file-navigator";
 import { Button, ContextMenu, ResizeHandle, useResize, PromptTemplatesModal, ConfirmDialog, Modal, useToast } from "@rightplace/ui";
-import { StockImagesPicker, buildAttribution, type NormalizedImage } from "@rightplace/stock-images-picker";
 import type { ContextMenuState, ContextMenuItem, PromptTemplateDescriptor, PromptTemplateSkillRef } from "@rightplace/ui";
 import { createFsHelpers } from "./lib/fs-source.js";
 import { deleteDocsEntryAndNotify } from "./lib/deleteDocsEntryAndNotify.js";
@@ -83,7 +82,6 @@ import DocsRenameInput from "./components/DocsRenameInput.js";
 import { useDocsFileTree } from "./lib/use-docs-file-tree.js";
 import { copyContext, itemsContext } from "./lib/copy-context.js";
 import { createClipboardHelpers } from "./lib/clipboard-files.js";
-import { insertStockImage } from "./lib/stockImageInsert.js";
 import type { DocsDataSource } from "./adapter/index.js";
 import { convertFileSrc, getCurrentWebview, importFiles, listen, onAppletDataChanged, openDialog, revealItemInDir, startDrag } from "../host.js";
 import {
@@ -109,7 +107,6 @@ import {
   X,
   Network,
   Images,
-  ImagePlus,
   Cloud,
   CloudOff,
   Wrench,
@@ -1182,94 +1179,6 @@ export default function DocsEditorPanel({
       return copyFiles(sourcePaths, mediaDir, folderPath);
     });
   }, [copyFiles, createFolder, folderPath, runTrackedFileOperation]);
-
-  // ── Stock image insert (Stock Images picker) ─
-  // Flow: .download (fires required provider tracking, returns direct URL)
-  // → .fetchToTemp (temp file on disk; bytes never cross IPC as arrays)
-  // → Core copies the temp file into media/ (this page and Docs' backend cannot read outside the folder)
-  // → Tiptap setImage with attribution alt.
-  const [stockPickerOpen, setStockPickerOpen] = useState(false);
-  const [stockImportId, setStockImportId] = useState<string | null>(null);
-  const stockTargetRef = useRef<ReturnType<typeof captureImageTarget> | null>(null);
-  const stockPendingRef = useRef(false);
-  useEffect(() => () => { stockTargetRef.current = null; }, []);
-  const openStockPicker = useCallback(() => {
-    const target = captureImageTarget();
-    if (!target.isCurrent()) {
-      setImageNotice("Document changed. Image was not inserted.");
-      return;
-    }
-    setImageNotice(null);
-    stockTargetRef.current = target;
-    setStockPickerOpen(true);
-  }, [captureImageTarget]);
-  const closeStockPicker = useCallback(() => {
-    stockTargetRef.current = null;
-    setStockPickerOpen(false);
-  }, []);
-  // A framed page may call only its own methods: Docs' backend forwards the picker's
-  // calls to @wiredwp.com/stock-images by the method's verb.
-  const callStockImages = useCallback(
-    (name: string, params: Record<string, unknown>) =>
-      (ctx.methods as Record<string, (p: unknown) => Promise<unknown>>)["@rightplace/docs.callStockImages"]({
-        method: name.slice(name.lastIndexOf(".") + 1),
-        params,
-      }),
-    [ctx],
-  );
-  const handleStockPick = useCallback(
-    async (image: NormalizedImage) => {
-      if (stockPendingRef.current) return;
-      const target = stockTargetRef.current;
-      if (!target?.editor || !target.isCurrent()) {
-        setImageNotice("Document changed. Image was not inserted.");
-        closeStockPicker();
-        return;
-      }
-      stockPendingRef.current = true;
-      setStockImportId(`${image.provider}:${image.id}`);
-      try {
-        const result = await insertStockImage({
-          target,
-          image,
-          isCancelled: () => stockTargetRef.current !== target,
-          download: async (selected) => {
-            const result = (await callStockImages("@wiredwp.com/stock-images.download", {
-              provider: selected.provider,
-              id: selected.id,
-              url: selected.full,
-              downloadLocation: selected.downloadLocation,
-            })) as { url: string };
-            return result.url;
-          },
-          fetchToTemp: async (url) => (await callStockImages("@wiredwp.com/stock-images.fetchToTemp", { url })) as string,
-          importImage: async (path) => {
-            const [copied] = await copyImagesToMedia([path]);
-            if (!copied) throw new Error("The image could not be copied to the media folder");
-            return convertFileSrc(copied);
-          },
-          attribution: buildAttribution,
-        });
-        if (result === "changed") {
-          setImageNotice("Document changed. Image was not inserted.");
-        } else if (result === "partial") {
-          setImageNotice("Image could not be inserted. Check the document before trying again.");
-        }
-        if (result !== "cancelled") closeStockPicker();
-      } catch (e) {
-        console.error("[docs] stock image insert failed", e);
-        if (stockTargetRef.current === target) {
-          if (isReadOnlyRefusal(e)) setOperationNotice(READ_ONLY_NOTICE);
-          else setImageNotice("Image could not be inserted. Check the document before trying again.");
-          closeStockPicker();
-        }
-      } finally {
-        stockPendingRef.current = false;
-        setStockImportId(null);
-      }
-    },
-    [callStockImages, closeStockPicker, copyImagesToMedia],
-  );
 
   // Extract headings from editor and push to atom (called after setContent)
   const syncHeadings = useCallback(() => {
@@ -3015,7 +2924,6 @@ export default function DocsEditorPanel({
     setLinkUrlDialog(null);
     setPicker(null);
     setCtxMenu(null);
-    closeStockPicker();
     if (mediaTarget.current) closeMediaLibrary();
     // Unsaved text is kept to be copied. A PDF's changes are in its file already.
     if (open && (textEditorOpenRef.current || panelFlushRef.current) && (isDirtyRef.current || autoSaveTimerRef.current)) {
@@ -4793,15 +4701,6 @@ export default function DocsEditorPanel({
                   <div className="shrink-0 flex items-center gap-0.5">
                     <button
                       type="button"
-                      onClick={openStockPicker}
-                      className="comp-docs-stock-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
-                      title="Stock images"
-                      aria-label="Stock images"
-                    >
-                      <ImagePlus size={14} aria-hidden="true" />
-                    </button>
-                    <button
-                      type="button"
                       onClick={openMarkdownMediaLibrary}
                       className="comp-docs-media-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
                       title="Media library"
@@ -4950,14 +4849,6 @@ export default function DocsEditorPanel({
           onClose={closeMediaLibrary}
         />
       )}
-
-      {/* Stock image picker (Stock Images) */}
-      <Modal open={stockPickerOpen} onClose={closeStockPicker} maxWidth={880}>
-        <Modal.Header>Insert stock image</Modal.Header>
-        <Modal.Body className="comp-docs-editor__stock-picker" style={{ height: "60vh" }}>
-          <StockImagesPicker callMethod={callStockImages} onPick={handleStockPick} importingId={stockImportId} resourceId={resourceId} />
-        </Modal.Body>
-      </Modal>
 
       {/* Leaving a document whose edits could not be saved (design 6.7) */}
       <Modal open={leavePrompt !== null} onClose={() => leavePrompt?.resolve(false)} size="sm"

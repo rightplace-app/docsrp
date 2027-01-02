@@ -24,7 +24,6 @@ mod read;
 mod root;
 mod shared;
 mod sheet;
-mod stock_images;
 mod tool_file;
 
 use root::R;
@@ -65,7 +64,6 @@ rp_applet_guest::methods! {
     writeBinary => write_binary,
     writeNewBinary => write_new_binary,
     fetchRemoteToTemp => fetch_remote_to_temp,
-    callStockImages => call_stock_images,
     writeBase64 => write_base64,
     createFile => create_file,
     createDocument => create_document,
@@ -140,7 +138,6 @@ delegate! {
     write_binary => files::write_binary,
     write_new_binary => files::write_new_binary,
     fetch_remote_to_temp => files::fetch_remote_to_temp,
-    call_stock_images => stock_images::call_stock_images,
     write_base64 => files::write_base64,
     create_file => files::create_file,
     create_document => new_document::create,

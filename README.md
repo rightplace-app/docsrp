@@ -30,7 +30,6 @@ Workspace packages:
 - `@rightplace/file-navigator`
 - `@rightplace/markdown-editor`
 - `@rightplace/smart-table`
-- `@rightplace/stock-images-picker`
 - `@rightplace/ui`
 - `rp-applet-guest` (Rust crate, the guest SDK of the Applet's methods)
 

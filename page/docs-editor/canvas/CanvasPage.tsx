@@ -8,16 +8,8 @@ import { CanvasSurface } from "./engine/CanvasSurface";
 import { referencedImages } from "./engine/document";
 import { THEME, MainMenu, exportToBlob, exportToSvg } from "@excalidraw/excalidraw";
 import "@excalidraw/excalidraw/index.css";
-import { HelpCircle, Download, FileImage, ImagePlus, Images } from "lucide-react";
+import { HelpCircle, Download, FileImage, Images } from "lucide-react";
 import { Button, Modal, Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@rightplace/ui";
-import {
-  StockImagesPicker,
-  StockImageDetailModal,
-  StockImagesAlphaBadge,
-  STOCK_IMAGES_PICKER_MODAL,
-  useDesignBundleAccess,
-  type NormalizedImage,
-} from "@rightplace/stock-images-picker";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import type { ExcalidrawElement } from "@excalidraw/excalidraw/element/types";
 import type { ExcalidrawImperativeAPI } from "@excalidraw/excalidraw/types";
@@ -29,10 +21,8 @@ import CanvasPageDropdown from "./components/CanvasPageDropdown.js";
 import { useResourceSync } from "../lib/use-resource-sync.js";
 import { useAppletViewState } from "./lib/use-applet-view-state.js";
 import { useIsLight } from "./lib/use-is-light.js";
-import { fetchStockImageToTemp } from "./lib/stock-import.js";
 import { newCanvasImage } from "./lib/asset-paths.js";
 import { isImagePath, type DocsMediaAsset } from "../lib/docs-media.js";
-import { SerialImportQueue } from "./lib/serial-import-queue.js";
 import { READ_ONLY_NOTICE, isReadOnly, isReadOnlyRefusal, useReadOnly } from "../lib/read-only.js";
 import { useLiveCanvas } from "../live/canvas-live.js";
 import { useLiveFile } from "../live/use-live-file.js";
@@ -47,11 +37,6 @@ interface Props {
    * rename can move the package only after the scene on disk is current (null on unmount).
    */
   registerFlush?: (flush: (() => Promise<void>) | null) => void;
-}
-
-interface QueuedStockImage {
-  id: string;
-  image: NormalizedImage;
 }
 
 function generatePageId(): string {
@@ -784,39 +769,6 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
     };
   }, []);
 
-  // ── Stock image insert (Stock Images picker) ─
-  // Flow: .download (fires required provider tracking, returns direct URL)
-  // → Stock Images' normalized fetchToTemp (stable image extension)
-  // → the existing handleDropPaths insert pipeline.
-  const [stockPickerOpen, setStockPickerOpen] = useState(false);
-  const [stockDetailImage, setStockDetailImage] = useState<NormalizedImage | null>(null);
-  const [stockImport, setStockImport] = useState<{ id: string; status: string } | null>(null);
-  const [stockImportedIds, setStockImportedIds] = useState<Set<string>>(() => new Set());
-  const [stockQueue, setStockQueue] = useState<QueuedStockImage[]>([]);
-  const stockImportedIdsRef = useRef(new Set<string>());
-  const stockQueueRef = useRef(new SerialImportQueue<QueuedStockImage>());
-  const stockQueuedIds = useMemo(() => new Set(stockQueue.map((item) => item.id)), [stockQueue]);
-  const hasDesignBundle = useDesignBundleAccess(ctx);
-  useEffect(() => {
-    if (hasDesignBundle) return;
-    setStockPickerOpen(false);
-    setStockDetailImage(null);
-    setStockImportedIds(new Set());
-    stockImportedIdsRef.current.clear();
-    stockQueueRef.current.clearQueued();
-    setStockQueue([]);
-  }, [hasDesignBundle]);
-  // A framed page may call only its own methods: Docs' backend forwards the picker's
-  // calls to @wiredwp.com/stock-images by the method's verb.
-  const callStockImages = useCallback(
-    (name: string, params: Record<string, unknown>) =>
-      (ctx.methods as Record<string, (p: unknown) => Promise<unknown>>)["@rightplace/docs.callStockImages"]({
-        method: name.slice(name.lastIndexOf(".") + 1),
-        params,
-      }),
-    [ctx],
-  );
-
   // Drop handler for both Finder paths and browser-image URLs.
   const handleDropPaths = useCallback(
     async (imagePaths: string[], position?: { x: number; y: number }, sharedAsset?: DocsMediaAsset): Promise<boolean> => {
@@ -906,8 +858,8 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
 
         // Excalidraw normally reports this through onChange, but that callback
         // can arrive after the host begins unmounting the page (for example
-        // when the user navigates away immediately after a stock-image
-        // import). Keep the latest scene eagerly so the unmount flush cannot
+        // when the user navigates away immediately after adding a
+        // picture). Keep the latest scene eagerly so the unmount flush cannot
         // serialize the pre-import scene and prune the newly written asset.
         latestSceneRef.current = {
           elements: nextElements,
@@ -976,46 +928,6 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
       unlisten?.();
     };
   }, [folderPath, handleDropPaths, adapter]);
-
-  const processStockQueue = useCallback(async () => {
-    const queue = stockQueueRef.current;
-    await queue.drain(async ({ id: importId, image }) => {
-      setStockQueue(queue.queuedItems());
-      setStockImport({ id: importId, status: "Resolving image…" });
-      try {
-        const { url } = (await callStockImages("@wiredwp.com/stock-images.download", {
-          provider: image.provider,
-          id: image.id,
-          url: image.full,
-          downloadLocation: image.downloadLocation,
-        })) as { url: string };
-        setStockImport({ id: importId, status: "Downloading image…" });
-        const tempPath = await fetchStockImageToTemp(callStockImages, url);
-        setStockImport({ id: importId, status: "Adding to canvas…" });
-        const inserted = await handleDropPaths([tempPath]);
-        if (!inserted) throw new Error("Canvas is not ready to add the stock image");
-        stockImportedIdsRef.current.add(importId);
-        setStockImportedIds(new Set(stockImportedIdsRef.current));
-      } catch (e) {
-        console.error("[canvas] stock image insert failed:", e);
-        setStockImport({ id: importId, status: "Insert failed — please try again" });
-        await new Promise((resolve) => setTimeout(resolve, 1200));
-      }
-    });
-    setStockImport(null);
-  }, [callStockImages, handleDropPaths]);
-
-  const handleStockPick = useCallback(
-    (image: NormalizedImage) => {
-      const importId = `${image.provider}:${image.id}`;
-      const queue = stockQueueRef.current;
-      if (stockImportedIdsRef.current.has(importId) || queue.hasPending(importId)) return;
-      if (!queue.enqueue({ id: importId, image })) return;
-      setStockQueue(queue.queuedItems());
-      void processStockQueue();
-    },
-    [processStockQueue],
-  );
 
   // Save doc to disk when it changes (rename, delete, reorder).
   useEffect(() => {
@@ -1238,20 +1150,6 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
                 onClick={() => onOpenMediaLibrary((asset) => handleDropPaths([asset.path], undefined, asset))}>
                 <Images size={16} />
               </button>
-              {hasDesignBundle && (
-                <button
-                  type="button"
-                  className="comp-canvas__stock-image-btn flex items-center justify-center w-8 h-8 rounded hover:bg-foreground/[0.06]"
-                  data-rp-action="stock-images.open"
-                  title="Insert stock image"
-                  onClick={() => {
-                    setStockImportedIds(new Set());
-                    setStockPickerOpen(true);
-                  }}
-                >
-                  <ImagePlus size={16} />
-                </button>
-              )}
               {pageDropdown}
             </div>
           ) : null
@@ -1282,49 +1180,6 @@ export default function CanvasPage({ ctx, adapter, relativePath, onOpenMediaLibr
         </div>
       )}
       <CanvasHelpModal open={helpOpen} onClose={() => setHelpOpen(false)} />
-      {/* Stock image picker (Stock Images) */}
-      <Modal
-        open={hasDesignBundle && stockPickerOpen && !readOnly}
-        onClose={() => {
-          setStockPickerOpen(false);
-          setStockDetailImage(null);
-          setStockImportedIds(new Set());
-          stockImportedIdsRef.current.clear();
-          stockQueueRef.current.clearQueued();
-          setStockQueue([]);
-        }}
-        maxWidth={STOCK_IMAGES_PICKER_MODAL.maxWidth}
-        height={STOCK_IMAGES_PICKER_MODAL.height}
-        className={`comp-canvas__stock-picker-modal ${STOCK_IMAGES_PICKER_MODAL.className}`}
-      >
-        <Modal.Header className="comp-canvas__stock-picker-header shrink-0">
-          Insert stock image <StockImagesAlphaBadge />
-        </Modal.Header>
-        <Modal.Body
-          className={`comp-canvas__stock-picker ${STOCK_IMAGES_PICKER_MODAL.bodyClassName}`}
-        >
-          <StockImagesPicker
-            callMethod={callStockImages}
-            onPick={handleStockPick}
-            onPreview={setStockDetailImage}
-            importingId={stockImport?.id}
-            importStatus={stockImport?.status}
-            queuedIds={stockQueuedIds}
-            importedIds={stockImportedIds}
-            resourceId={resourceId}
-          />
-        </Modal.Body>
-      </Modal>
-      <StockImageDetailModal
-        image={hasDesignBundle && !readOnly ? stockDetailImage : null}
-        resourceId={resourceId}
-        confirmLabel="Add to canvas"
-        onClose={() => setStockDetailImage(null)}
-        onConfirm={async (image) => {
-          setStockDetailImage(null);
-          await handleStockPick(image);
-        }}
-      />
     </div>
   );
 }

@@ -38,7 +38,6 @@
     "@rightplace/file-navigator": "link:../../rightplace-project/packages/file-navigator",
     "@rightplace/markdown-editor": "link:../../rightplace-project/packages/markdown-editor",
     "@rightplace/smart-table": "link:../../rightplace-project/packages/smart-table",
-    "@rightplace/stock-images-picker": "link:../../rightplace-project/packages/stock-images-picker",
     "@rightplace/ui": "link:../../rightplace-project/packages/ui",
     "@tauri-apps/api": "2.10.1",
     "@tauri-apps/plugin-dialog": "2.7.0",

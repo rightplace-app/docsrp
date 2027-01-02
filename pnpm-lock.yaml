@@ -174,9 +174,6 @@ importers:
       '@rightplace/smart-table':
         specifier: link:../../rightplace-project/packages/smart-table
         version: link:../../rightplace-project/packages/smart-table
-      '@rightplace/stock-images-picker':
-        specifier: link:../../rightplace-project/packages/stock-images-picker
-        version: link:../../rightplace-project/packages/stock-images-picker
       '@rightplace/ui':
         specifier: link:../../rightplace-project/packages/ui
         version: link:../../rightplace-project/packages/ui

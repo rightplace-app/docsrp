@@ -41,10 +41,6 @@ vi.mock("../../host.js", () => ({
   listen: async () => () => {},
   callMethod: async () => null,
 }));
-vi.mock("@rightplace/stock-images-picker", () => ({
-  StockImageDetailModal: () => null, StockImagesPicker: () => null, StockImagesAlphaBadge: () => null,
-  STOCK_IMAGES_PICKER_MODAL: {}, useDesignBundleAccess: () => true,
-}));
 
 import { READ_ONLY_NOTICE, setAccessSource } from "../lib/read-only.js";
 import DocsCanvasHost from "./DocsCanvasHost.js";
@@ -106,7 +102,7 @@ it("a Viewer turns pages and exports; nothing is written", async () => {
   const { adapter } = await open("read");
   expect(surface.props.viewModeEnabled).toBe(true);
   expect(menu()).toEqual(["Export as PNG…", "Export as SVG…", "theme", "Help"]);
-  expect(q(".comp-canvas__media-library, .comp-canvas__stock-image-btn")).toBeNull();
+  expect(q(".comp-canvas__media-library")).toBeNull();
 
   await act(async () => q(".comp-canvas-page-dropdown__trigger")!.click());
   expect(q(".comp-canvas-page-dropdown__add, .comp-canvas-page-row__rename, .comp-canvas-page-row__delete, .comp-canvas-page-row__grip")).toBeNull();
