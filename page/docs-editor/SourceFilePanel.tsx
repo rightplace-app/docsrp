@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { CodeEditor } from "@rightplace/code-editor";
+import { FindableCodeEditor } from "./find/FindableCodeEditor.js";
 import { DocToolbar, DocToolbarTitle } from "./components/DocToolbar.js";
 import { KIND_ICONS, KIND_ICON_CLASS, type SourceFileLanguage } from "./lib/docs-nav.js";
 import { pathBasename } from "./lib/path-utils.js";
@@ -42,7 +42,7 @@ export default function SourceFilePanel({ filePath, folderPath, language, readFi
         ) : content === null ? (
           <p role="status" className="comp-docs-source-file__loading p-3">Loading…</p>
         ) : (
-          <CodeEditor value={content} language={language} readOnly minimap={false} hideStatusBar />
+          <FindableCodeEditor value={content} language={language} readOnly minimap={false} hideStatusBar />
         )}
       </div>
     </div>

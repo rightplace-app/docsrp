@@ -662,6 +662,12 @@ export function useSpreadsheet(
     return ds.getViewOrder(activeSheetId, from, count, view);
   }, [activeSheetId, ds]);
 
+  /** Rows of the file itself, for what goes over all of them (the find). */
+  const loadRows = useCallback((from: number, count: number) => {
+    if (!activeSheetId || !ds.getRows) throw new Error("CSV rows are unavailable.");
+    return ds.getRows(activeSheetId, from, count);
+  }, [activeSheetId, ds]);
+
   const loadViewRows = useCallback((from: number, count: number, view: ViewQuery) => {
     if (!activeSheetId || !ds.getViewRows) throw new Error("CSV views are unavailable.");
     return ds.getViewRows(activeSheetId, from, count, view);
@@ -680,6 +686,7 @@ export function useSpreadsheet(
   return {
     ensureRows,
     loadViewOrder,
+    loadRows,
     loadViewRows,
     viewSourceRevision,
     type: ds.type,

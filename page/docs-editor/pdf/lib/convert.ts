@@ -5,6 +5,7 @@
 //   - extractText: page.getTextContent() → text per page (no canvas needed).
 
 import { pdfjsLib } from "./pdfjs.js";
+import { pageText } from "./page-text.js";
 
 export async function renderPagesToImages(
   bytes: Uint8Array,
@@ -42,7 +43,7 @@ export async function extractText(
   const out: { page: number; text: string }[] = [];
   for (const i of indices) {
     const page = await doc.getPage(i + 1);
-    const content = await page.getTextContent();
+    const content = await pageText(page);
     const text = content.items
       .map((it) => ("str" in it ? (it as { str: string }).str : ""))
       .join(" ");

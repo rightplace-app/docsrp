@@ -91,7 +91,7 @@ const PREFIX = "@rightplace/docs.";
 /** Methods that change the Resource's folder or what it publishes. */
 export const WRITING_METHODS: ReadonlySet<string> = new Set([
   "initResource", "recoverCsvOperation",
-  "writeFile", "writeBinary", "writeNewBinary", "writeBase64",
+  "writeFile", "writeBinary", "writeNewBinary", "writeBase64", "writeToolFile",
   "createFile", "createDocument", "createFromData", "createFolder",
   "delete", "trash", "rename", "copyFiles", "moveFiles", "pasteClipboardFiles", "settleImported",
   "docxToMarkdown", "docxReplaceText", "docxSetParagraphText",

@@ -4,19 +4,24 @@
 // headers, footers and footnotes. (In-place paragraph editing was removed from
 // the UI; the docxSetParagraphText sidecar method still exists for agents.)
 
-import { useEffect, useRef } from "react";
+import { useEffect, useRef, type Ref } from "react";
 import { renderAsync } from "docx-preview";
 
 interface Props {
   bytes: Uint8Array;
   zoom: number;
+  /** What scrolls the pages, for the find. */
+  pagesRef?: Ref<HTMLDivElement>;
   onRenderError: (message: string) => void;
   onOpenLink?: (url: string) => void;
 }
 
-export default function DocxViewer({ bytes, zoom, onRenderError, onOpenLink }: Props) {
+export default function DocxViewer({ bytes, zoom, pagesRef, onRenderError, onOpenLink }: Props) {
   const bodyRef = useRef<HTMLDivElement | null>(null);
   const styleRef = useRef<HTMLDivElement | null>(null);
+  // Drawn once for its bytes: another handler from the panel is no other document, and drawing again goes back to the top.
+  const onRenderErrorRef = useRef(onRenderError);
+  onRenderErrorRef.current = onRenderError;
 
   useEffect(() => {
     const body = bodyRef.current;
@@ -37,13 +42,13 @@ export default function DocxViewer({ bytes, zoom, onRenderError, onOpenLink }: P
       // An embedded HTML part would be drawn as a frame with whatever the file holds.
       renderAltChunks: false,
     }).catch((e: unknown) => {
-      if (!cancelled) onRenderError(e instanceof Error ? e.message : String(e));
+      if (!cancelled) onRenderErrorRef.current(e instanceof Error ? e.message : String(e));
     });
 
     return () => {
       cancelled = true;
     };
-  }, [bytes, onRenderError]);
+  }, [bytes]);
 
   // A link never takes the frame anywhere. A bookmark of the document scrolls to it.
   const onLink = (event: React.MouseEvent) => {
@@ -60,7 +65,7 @@ export default function DocxViewer({ bytes, zoom, onRenderError, onOpenLink }: P
   };
 
   return (
-    <div className="comp-docs-docx-panel__viewer flex-1 overflow-auto" onClick={onLink} onAuxClick={onLink}>
+    <div ref={pagesRef} className="comp-docs-docx-panel__viewer flex-1 overflow-auto" onClick={onLink} onAuxClick={onLink}>
       <div ref={styleRef} />
       <div ref={bodyRef} style={{ zoom }} />
     </div>

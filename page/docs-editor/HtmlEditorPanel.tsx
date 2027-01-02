@@ -11,7 +11,7 @@
 //           rendered page: Cmd/Ctrl+F (find), Cmd/Ctrl +/-/0 (zoom),
 //           Enter / Shift+Enter (next / prev match), Esc (close find).
 //   Edit  — Monaco (CodeEditor) over the raw HTML source, with debounced
-//           auto-save to disk (Monaco owns Cmd+F in this mode).
+//           auto-save to disk.
 //
 // Owns its own load/save for the one file; DocsEditorPanel keeps the tree,
 // selection, tab-title, and dirty wiring shared via the props below.
@@ -19,7 +19,6 @@
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 import { SegmentedToggle } from "@rightplace/ui";
-import { CodeEditor } from "@rightplace/code-editor";
 import { Eye, Code2, FileCode, Search, ZoomIn, ZoomOut } from "lucide-react";
 import {
   DocToolbar,
@@ -28,9 +27,11 @@ import {
   DocToolbarSpacer,
   DocToolbarTitle,
 } from "./components/DocToolbar.js";
-import DocFindPopup from "./components/DocFindPopup.js";
+import { FindBar, findInBlocks, firstFrom, markOf, useFindState, usePlaces } from "./find/find-state.js";
+import { FindableCodeEditor } from "./find/FindableCodeEditor.js";
 import type { OpenPanelFlush } from "./lib/open-panel-flush.js";
 import { isDocsFileUnavailable } from "./lib/docs-file-unavailable.js";
+import { asksForScripts } from "./lib/script-mark.js";
 import { useForeign, useReadOnly } from "./lib/read-only.js";
 import { blockDocumentScripts, injectViewerStyles, prepareHtmlPreview, renderHtmlPreview, resolveHtmlPreviewLink } from "./htmlPreview.js";
 
@@ -49,12 +50,12 @@ interface HtmlEditorPanelProps {
   onSaved?: () => void;
   /** Open a resolved relative HTML link through the Docs navigator. */
   onOpenFile?: (filePath: string) => Promise<void>;
-  /** Bumped by DocsEditorPanel when ⌘F fires — opens the find popup. */
-  findNonce?: number;
   /** The file was moved or deleted: DocsEditorPanel closes it or protects the edits. */
   onUnavailable?: (filePath: string) => void;
   /** Desktop: lets leaving the document save this panel's text now, or drop it (design 6.7). */
   registerFlush?: (handle: OpenPanelFlush | null) => void;
+  /** The page runs its scripts only when asked, as somebody else's does (a file from anywhere). */
+  askScripts?: boolean;
   /** Docs is protecting unsaved edits of this file: no autosave may write to the old path. */
   holdSaves?: boolean;
 }
@@ -71,9 +72,9 @@ const VIEW_SOURCE = "rp-html-view";
  *  the host. `__IID__` is replaced per-mount so split views don't cross-wire. */
 const VIEW_CONTROLLER = String.raw`<script>(function(){
   var HOST="${HOST_SOURCE}", SELF="${VIEW_SOURCE}", IID="__IID__";
-  var marks=[], current=-1, zoom=1;
+  var zoom=1, blocks=[], sets={}, watch=null, readT;
   var st=document.createElement("style");
-  st.textContent=".rp-find{background:#fde68a;color:#111;border-radius:2px;}.rp-find--current{background:#f59e0b;color:#111;}";
+  st.textContent="::highlight(rp-find){background-color:#ffe27a;color:#111;}::highlight(rp-find-similar){background-color:rgb(217 142 4 / 0.18);text-decoration:underline 2px #d98e04;}::highlight(rp-find-now){background-color:#ff9f33;color:#111;}";
   (document.head||document.documentElement).appendChild(st);
   function send(type,extra){ var m={source:SELF,iid:IID,type:type}; if(extra) for(var k in extra) m[k]=extra[k]; parent.postMessage(m,"*"); }
   document.addEventListener("click",function(e){
@@ -87,40 +88,55 @@ const VIEW_CONTROLLER = String.raw`<script>(function(){
     e.preventDefault();
     send("open-local-html",{href:href});
   });
-  function clear(){ for(var i=0;i<marks.length;i++){ var mk=marks[i], p=mk.parentNode; if(p){ p.replaceChild(document.createTextNode(mk.textContent),mk); p.normalize(); } } marks=[]; current=-1; }
-  function report(){ send("find-result",{total:marks.length,current:marks.length?current+1:0}); }
-  function highlight(q){
-    clear();
-    if(!q){ report(); return; }
-    var needle=q.toLowerCase();
-    var walker=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT,{acceptNode:function(n){
-      if(!n.nodeValue||!n.nodeValue.trim()) return NodeFilter.FILTER_REJECT;
-      var p=n.parentNode; if(p&&(p.nodeName==="SCRIPT"||p.nodeName==="STYLE"||p.nodeName==="MARK")) return NodeFilter.FILTER_REJECT;
-      return n.nodeValue.toLowerCase().indexOf(needle)!==-1?NodeFilter.FILTER_ACCEPT:NodeFilter.FILTER_REJECT;
-    }});
-    var targets=[],node; while((node=walker.nextNode())) targets.push(node);
-    for(var t=0;t<targets.length;t++){
-      var textNode=targets[t], text=textNode.nodeValue, lower=text.toLowerCase();
-      var frag=document.createDocumentFragment(), i=0, idx;
-      while((idx=lower.indexOf(needle,i))!==-1){
-        if(idx>i) frag.appendChild(document.createTextNode(text.slice(i,idx)));
-        var mk=document.createElement("mark"); mk.className="rp-find"; mk.textContent=text.slice(idx,idx+q.length);
-        frag.appendChild(mk); marks.push(mk); i=idx+q.length;
-      }
-      if(i<text.length) frag.appendChild(document.createTextNode(text.slice(i)));
-      if(textNode.parentNode) textNode.parentNode.replaceChild(frag,textNode);
-    }
-    if(marks.length){ current=0; activate(); }
-    report();
+  // Find: the text goes to the host a block at a time (a paragraph, a cell), and what is found comes back to be marked.
+  // The page's own elements are not changed.
+  var BLOCK=/^(ADDRESS|ARTICLE|ASIDE|BLOCKQUOTE|BODY|BUTTON|CAPTION|DD|DETAILS|DIV|DL|DT|FIGCAPTION|FIGURE|FOOTER|FORM|H[1-6]|HEADER|HR|LI|MAIN|NAV|OL|P|PRE|SECTION|SUMMARY|TABLE|TBODY|TD|TFOOT|TH|THEAD|TR|UL)$/;
+  var PASSED=/^(SCRIPT|STYLE|NOSCRIPT|TEXTAREA|INPUT|SELECT|SVG|TEMPLATE|IFRAME|OBJECT|CANVAS|VIDEO|AUDIO)$/i;
+  function readText(){
+    var open=null; blocks=[];
+    (function visit(parent){ for(var n=parent.firstChild;n;n=n.nextSibling){
+      if(n.nodeType===3){ if(!n.data) continue; if(!open) blocks.push(open={text:"",pieces:[]}); open.pieces.push({node:n,start:open.text.length}); open.text+=n.data.replace(/\s/g," "); continue; }
+      if(n.nodeType!==1) continue;
+      if(n.tagName==="BR"){ if(open) open.text+="\n"; continue; }
+      if(PASSED.test(n.tagName)) continue;
+      var own=BLOCK.test(n.tagName); if(own) open=null; visit(n); if(own) open=null;
+    } })(document.body);
+    blocks=blocks.filter(function(b){ return b.text.trim(); });
+    send("find-text",{texts:blocks.map(function(b){ return b.text; })});
   }
-  function activate(){ for(var i=0;i<marks.length;i++) marks[i].classList.toggle("rp-find--current",i===current); if(marks[current]) marks[current].scrollIntoView({block:"center",behavior:"smooth"}); }
-  function step(dir){ if(!marks.length) return; current=(current+dir+marks.length)%marks.length; activate(); report(); }
+  function rangeOf(block,part){
+    var b=blocks[block], first=null, last=null; if(!b) return null;
+    for(var i=0;i<b.pieces.length;i++){ var p=b.pieces[i], from=Math.max(part[0],p.start), to=Math.min(part[1],p.start+p.node.length); if(from>=to) continue; if(!first) first=[p.node,from-p.start]; last=[p.node,to-p.start]; }
+    if(!first||!first[0].isConnected||!last[0].isConnected) return null;
+    var r=document.createRange(); r.setStart(first[0],first[1]); r.setEnd(last[0],last[1]); return r;
+  }
+  var canMark=typeof Highlight!=="undefined"&&typeof CSS!=="undefined"&&"highlights" in CSS;
+  function mark(marks){
+    if(!canMark) return;
+    ["rp-find-similar","rp-find","rp-find-now"].forEach(function(name,i){ if(!sets[name]){ sets[name]=new Highlight(); sets[name].priority=i; CSS.highlights.set(name,sets[name]); } sets[name].clear(); });
+    marks.forEach(function(m){ m.parts.forEach(function(part){ var r=rangeOf(m.block,part); if(r) sets[m.mark==="hit"?"rp-find":"rp-find-"+m.mark].add(r); }); });
+  }
+  function goTo(block,part){
+    var r=rangeOf(block,part); if(!r) return;
+    if(!canMark){ var s=getSelection(); s.removeAllRanges(); s.addRange(r); }
+    var holder=r.startContainer.parentElement; if(holder) holder.scrollIntoView({block:"nearest"});
+    var at=r.getBoundingClientRect(), high=window.innerHeight;
+    if(at.height&&(at.top<8||at.bottom>high-24)) window.scrollBy(0,at.top-high*0.4);
+  }
+  function startFind(){
+    readText();
+    if(watch) return;
+    watch=new MutationObserver(function(){ clearTimeout(readT); readT=setTimeout(readText,150); });
+    watch.observe(document.body,{childList:true,characterData:true,subtree:true});
+  }
+  function endFind(){ if(watch) watch.disconnect(); watch=null; clearTimeout(readT); mark([]); blocks=[]; }
   function applyZoom(z){ zoom=Math.max(0.25,Math.min(5,z)); document.documentElement.style.zoom=String(zoom); send("zoom",{level:Math.round(zoom*100)}); }
   window.addEventListener("message",function(e){
     var d=e.data||{}; if(d.source!==HOST) return;
-    if(d.type==="find") highlight(d.query||"");
-    else if(d.type==="find-step") step(d.dir);
-    else if(d.type==="clear-find") clear();
+    if(d.type==="start-find") startFind();
+    else if(d.type==="mark-find") mark(d.marks||[]);
+    else if(d.type==="go-find") goTo(d.block,d.part);
+    else if(d.type==="end-find") endFind();
     else if(d.type==="zoom") applyZoom((d.level||100)/100);
     else if(d.type==="zoom-step") applyZoom(zoom+(d.delta||0));
     else if(d.type==="zoom-reset") applyZoom(1);
@@ -135,6 +151,7 @@ const VIEW_CONTROLLER = String.raw`<script>(function(){
   window.addEventListener("keydown",function(e){
     var mod=e.metaKey||e.ctrlKey;
     if(mod&&(e.key==="f"||e.key==="F")){ e.preventDefault(); send("open-find"); }
+    else if(mod&&(e.key==="g"||e.key==="G")){ e.preventDefault(); send("step-find",{by:e.shiftKey?-1:1}); }
     else if(mod&&(e.key==="="||e.key==="+")){ e.preventDefault(); applyZoom(zoom+0.1); }
     else if(mod&&e.key==="-"){ e.preventDefault(); applyZoom(zoom-0.1); }
     else if(mod&&e.key==="0"){ e.preventDefault(); applyZoom(1); }
@@ -157,19 +174,20 @@ export default function HtmlEditorPanel({
   onDirtyChange,
   onSaved,
   onOpenFile,
-  findNonce,
   onUnavailable,
   holdSaves = false,
   registerFlush,
+  askScripts = false,
 }: HtmlEditorPanelProps) {
   const [mode, setMode] = useState<HtmlMode>("view");
   // A Viewer reads the source where others edit it.
   const readOnly = useReadOnly();
   // Somebody else's page runs no script of its own until asked, for this opening of the file.
-  const foreign = useForeign();
+  const [html, setHtml] = useState("");
+  const asks = askScripts || asksForScripts(html);
+  const foreign = useForeign() || asks;
   const [scriptsAllowed, setScriptsAllowed] = useState(false);
   const scripts = !foreign || scriptsAllowed;
-  const [html, setHtml] = useState("");
   const [loaded, setLoaded] = useState(false);
   const [unreadable, setUnreadable] = useState(false);
   const holdSavesRef = useRef(holdSaves);
@@ -186,10 +204,11 @@ export default function HtmlEditorPanel({
 
 
   // Browser-style find + zoom state (View mode only).
-  const [findOpen, setFindOpen] = useState(false);
-  const [findQuery, setFindQuery] = useState("");
-  const [findResult, setFindResult] = useState<{ current: number; total: number }>({ current: 0, total: 0 });
-  const [findFocusNonce, setFindFocusNonce] = useState(0);
+  const bodyRef = useRef<HTMLDivElement>(null);
+  const find = useFindState(bodyRef, mode === "view");
+  const { open: findOpen, show: openFind, close: closeFind, step: findStep } = find;
+  /** The text of the page, a paragraph or a cell each, as the sandboxed page tells it. */
+  const [pageTexts, setPageTexts] = useState<{ text: string }[]>([]);
   const [zoom, setZoom] = useState(100);
 
   const savedRef = useRef("");
@@ -343,27 +362,6 @@ export default function HtmlEditorPanel({
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  const closeFind = useCallback(() => {
-    setFindOpen(false);
-    setFindResult({ current: 0, total: 0 });
-    post({ type: "clear-find" });
-  }, [post]);
-
-  const openFind = useCallback(() => {
-    setFindOpen(true);
-    setFindFocusNonce((n) => n + 1);
-  }, []);
-
-  // ⌘F routed down from DocsEditorPanel (it owns the window keydown + the
-  // macOS `menu-find` re-emit for every doc type).
-  const lastFindNonce = useRef(findNonce);
-  useEffect(() => {
-    if (findNonce !== undefined && findNonce !== lastFindNonce.current) {
-      lastFindNonce.current = findNonce;
-      if (mode === "view") openFind();
-    }
-  }, [findNonce, mode, openFind]);
-
   // Register before a new sandboxed frame can ask for its document.
   useLayoutEffect(() => {
     const onMsg = (e: MessageEvent) => {
@@ -372,17 +370,18 @@ export default function HtmlEditorPanel({
         iframeRef.current.contentWindow?.postMessage({ type: "rp-html-preview:render", html: preview.html }, "*");
         return;
       }
-      const d = e.data as { source?: string; iid?: string; type?: string; total?: number; current?: number; level?: number; x?: number; y?: number; href?: unknown } | null;
+      const d = e.data as { source?: string; iid?: string; type?: string; texts?: unknown; by?: number; level?: number; x?: number; y?: number; href?: unknown } | null;
       if (!d || d.source !== VIEW_SOURCE || d.iid !== instanceIdRef.current) return;
       if (d.type === "preview-loaded") {
         iframeLoadedRef.current = true;
         if (zoom !== 100) post({ type: "zoom", level: zoom });
-        if (findOpen && findQuery) post({ type: "find", query: findQuery });
+        if (findOpen) post({ type: "start-find" });
         restoreScroll();
       } else if (d.type === "open-local-html" && typeof d.href === "string") {
         const nextPath = resolveHtmlPreviewLink(d.href, filePath, folderPath);
         if (nextPath && nextPath !== filePath) void onOpenFile?.(nextPath).catch(() => {});
-      } else if (d.type === "find-result") setFindResult({ current: d.current ?? 0, total: d.total ?? 0 });
+      } else if (d.type === "find-text") setPageTexts(Array.isArray(d.texts) ? d.texts.map((text) => ({ text: String(text) })) : []);
+      else if (d.type === "step-find") findStep.current(d.by === -1 ? -1 : 1);
       else if (d.type === "zoom") setZoom(d.level ?? 100);
       else if (d.type === "open-find") openFind();
       else if (d.type === "close-find") closeFind();
@@ -398,17 +397,29 @@ export default function HtmlEditorPanel({
     };
     window.addEventListener("message", onMsg);
     return () => window.removeEventListener("message", onMsg);
-  }, [closeFind, openFind, ctx, viewKey, filePath, folderPath, onOpenFile, preview, zoom, findOpen, findQuery, post, restoreScroll]);
+  }, [closeFind, openFind, ctx, viewKey, filePath, folderPath, onOpenFile, preview, zoom, findOpen, findStep, post, restoreScroll]);
 
-  // Push the current query into the iframe whenever it changes / find opens.
+  // The sandboxed page tells its text while the find is open, and marks the places in itself.
   useEffect(() => {
-    if (mode !== "view" || !findOpen) return;
-    post({ type: "find", query: findQuery });
-  }, [findQuery, findOpen, mode, post]);
+    if (!findOpen) return;
+    post({ type: "start-find" });
+    return () => { post({ type: "end-find" }); setPageTexts([]); };
+  }, [findOpen, post]);
+  const { query: findQuery, options: findOptions } = find;
+  const findHits = useMemo(() => (findOpen ? findInBlocks(pageTexts, findQuery, findOptions) : []), [findOpen, pageTexts, findQuery, findOptions]);
+  const { now: findNow, bar: findBar } = usePlaces(find, {
+    hits: findHits,
+    start: (hits) => firstFrom(hits, () => true),
+    same: (a, b) => a.block === b.block && a.parts[0][0] === b.parts[0][0],
+    go: (hit) => post({ type: "go-find", block: hit.block, part: hit.parts[0] }),
+    result: (hit) => ({ text: pageTexts[hit.block]?.text ?? "", parts: hit.parts, similar: hit.similar }),
+  });
+  useEffect(() => {
+    if (findOpen) post({ type: "mark-find", marks: findHits.map((hit, index) => ({ block: hit.block, parts: hit.parts, mark: markOf(hit, index === findNow) })) });
+  }, [findOpen, findHits, findNow, post]);
 
-  // Host-side keyboard shortcuts (zoom + Esc; ⌘F is owned by DocsEditorPanel,
-  // which routes it here via `findNonce` — the injected controller still
-  // forwards shortcuts fired INSIDE the sandboxed page).
+  // Host-side zoom keys; the injected controller has those pressed INSIDE the
+  // sandboxed page. The find's keys are the shared find's.
   useEffect(() => {
     if (mode !== "view") return;
     const onKey = (e: KeyboardEvent) => {
@@ -422,14 +433,11 @@ export default function HtmlEditorPanel({
       } else if (mod && e.key === "0") {
         e.preventDefault();
         post({ type: "zoom-reset" });
-      } else if (e.key === "Escape" && findOpen) {
-        e.preventDefault();
-        closeFind();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [mode, findOpen, post, closeFind]);
+  }, [mode, post]);
 
   // Iframe drag-through. While a press started on a PARENT element is held
   // (e.g. dragging the file-tree resize handle, which lives in the host DOM to
@@ -545,26 +553,16 @@ export default function HtmlEditorPanel({
 
       {mode === "view" && !scripts && (
         <div role="status" className="comp-html-editor__scripts-off flex items-center gap-2 border-b border-header-border px-3 py-1">
-          <span className="flex-1 opacity-70">Scripts in this page are off, because somebody else can change it.</span>
+          <span className="flex-1 opacity-70">{asks ? "Scripts in this page are off until you run them." : "Scripts in this page are off, because somebody else can change it."}</span>
           <button type="button" className="comp-html-editor__run-scripts rounded px-2 hover:bg-foreground/[0.06]" onClick={() => setScriptsAllowed(true)}>
             Run scripts
           </button>
         </div>
       )}
 
-      <div className="comp-html-editor__body relative flex-1 min-h-0">
-        {mode === "view" && findOpen && (
-          <DocFindPopup
-            className="absolute top-2 right-3 z-10"
-            query={findQuery}
-            onQueryChange={setFindQuery}
-            matches={findResult}
-            onNext={() => post({ type: "find-step", dir: 1 })}
-            onPrev={() => post({ type: "find-step", dir: -1 })}
-            focusNonce={findFocusNonce}
-            onClose={closeFind}
-            placeholder="Find in page"
-          />
+      <div ref={bodyRef} className="comp-html-editor__body relative flex min-h-0 flex-1 flex-col">
+        {mode === "view" && findOpen && FindBar && (
+          <FindBar {...findBar} placeholder="Find in page" />
         )}
 
         {unreadable ? (
@@ -575,14 +573,14 @@ export default function HtmlEditorPanel({
             <iframe
               key={preview.version}
               ref={iframeRef}
-              className="comp-html-editor__view w-full h-full border-0 bg-white"
+              className="comp-html-editor__view w-full min-h-0 flex-1 border-0 bg-white"
               sandbox="allow-scripts"
               src="/_rp-html-preview.html"
               title="HTML preview"
             />
           </>
         ) : (
-          <CodeEditor
+          <FindableCodeEditor
             value={html}
             language="html"
             readOnly={readOnly}

@@ -117,6 +117,8 @@ import {
 import { CopyContextIcon } from "./CopyContextIcon.js";
 import { useIsTabActive, useTabProject, usePaneId, useTabId } from "./lib/pane-stubs.js";
 import { pathBasename, pathDirname, pathJoin } from "./lib/path-utils.js";
+import { resolveTabFile, toRelativePath } from "./lib/docs-tab-path.js";
+import { useHistoryStep } from "../lib/history-step.js";
 import { useSlashCommandItems } from "./useSlashCommandItems.js";
 import { usePaneActions } from "./lib/use-pane-actions.js";
 import { type DocHeading, docEditorFocusAtom } from "./lib/outline-atoms.js";
@@ -134,7 +136,7 @@ import ExcelDocPanel from "./excel/ExcelDocPanel.js";
 import { getPreparedDocsUiEngine } from "./engine.js";
 import NewDocumentDialog, { type DocumentKind } from "./components/NewDocumentDialog.js";
 import DocsMediaLibrary from "./components/DocsMediaLibrary.js";
-import DocFindPopup from "./components/DocFindPopup.js";
+import { MarkdownFind } from "./find/MarkdownFind.js";
 import ReadOnlyLine from "./components/ReadOnlyLine.js";
 import DocsSyncControl, { headerText, repairText, statusText, syncDot } from "./components/DocsSyncControl.js";
 import { DocsAsideLine, DocsFolderStopped, DocsFolderTaken, DocsMassDelete, DocsRootUnavailable, DocsSyncBadge } from "./components/DocsSyncScreens.js";
@@ -152,7 +154,7 @@ import { atom } from "jotai";
 //     bundle's editor only branches on this for one widget; const fallback.
 //   - ICON_MAP — host's project-icon map; only used for the footer
 //     breadcrumb which is stripped in the bundle's PaneFooterPortal.
-//   - useLocation / NavHistory — react-router + cross-pane nav history;
+//   - useLocation — react-router;
 //     the bundle owns its own URL state via ctx.
 //   - logResourceActivity — host's activity log (appcache.db). Stub for v1.
 interface SelectedFileInfo {
@@ -165,12 +167,6 @@ interface SelectedFileInfo {
   fileUrl?: string;
 }
 const sidebarViewModeAtom = atom<string>("tabs");
-const NavHistory = {
-  push: (_entry: Record<string, unknown>) => {},
-  back: () => {},
-  forward: () => {},
-  isSuppressed: () => false,
-};
 function logResourceActivity(
   _resourceId: string,
   _category: string,
@@ -512,7 +508,6 @@ export default function DocsEditorPanel({
   const ctxTabId = useTabId();
   const { splitPane, closeTab, closePane } = usePaneActions();
   const location = useLocation();
-  const currentViewMode = useAtomValue(sidebarViewModeAtom);
 
   const [openFileRef] = useState(() =>
     createEditorDocumentIdentity(persistedOpenFilePath ?? initialFilePath ?? null),
@@ -2394,17 +2389,6 @@ export default function DocsEditorPanel({
         } else {
           pendingLoadRef.current = opensInMarkdownEditor(node.id) ? node.id : null;
         }
-        // Push file switch to navigation history
-        if (!NavHistory.isSuppressed()) {
-          NavHistory.push({
-            path: location.pathname,
-            viewMode: currentViewMode,
-            tabId: ctxTabId ?? undefined,
-            paneId: ctxPaneId ?? undefined,
-            resourceState: { openFile: node.id },
-            timestamp: Date.now(),
-          });
-        }
         const payload = {
           id: node.id,
           name: node.name,
@@ -2419,7 +2403,7 @@ export default function DocsEditorPanel({
         setSelectedFileInfo(null);
       }
     },
-    [data, setSelectedFile, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, setSelectedFileInfo, folderPath, location, currentViewMode, ctxTabId, ctxPaneId, runTrackedFileOperation, reportSubviewDirty, browserMode, protectUnsavedFile, blockUnsafeFileChange, clearSavedDraft, leaveOpenDocument],
+    [data, setSelectedFile, setPersistedOpenFilePath, onFileOpen, loadFileIntoEditor, setSelectedFileInfo, folderPath, runTrackedFileOperation, reportSubviewDirty, browserMode, protectUnsavedFile, blockUnsafeFileChange, clearSavedDraft, leaveOpenDocument],
   );
 
   const handleTreeDrop = useCallback(async (folderId: string, ids: string[]) => {
@@ -2565,81 +2549,44 @@ export default function DocsEditorPanel({
     return true;
   }, []);
 
-  // ── In-document find/replace (markdown) ─────────────────────────
-  // The shared DocFindPopup drives the MarkdownEditor's search extension
-  // directly (setSearchTerm / nextMatch / replaceMatch / …). The editor's
-  // own EditorSearchBar is suppressed via `externalSearch` so this popup
-  // is the single search UI, same as every other doc type.
-  const [mdFind, setMdFind] = useState({
-    open: false,
-    query: "",
-    replace: "",
-    caseSensitive: false,
-    focusNonce: 0,
-  });
-  const [mdMatches, setMdMatches] = useState({ current: 0, total: 0 });
-  const readMdMatches = useCallback(() => {
-    setMdMatches(editorRef.current?.search.count() ?? { current: 0, total: 0 });
-  }, []);
-  const openMdFind = useCallback(() => {
-    setMdFind((f) => ({ ...f, open: true, focusNonce: f.focusNonce + 1 }));
-  }, []);
-  const closeMdFind = useCallback(() => {
-    editorRef.current?.search.clear();
-    setMdFind((f) => ({ ...f, open: false }));
-    setMdMatches({ current: 0, total: 0 });
-    editorRef.current?.focus();
-  }, []);
-  // Close (and clear highlights) when switching to another file.
+  // ── Find ────────────────────────────────────────────────────────
+  // Every kind of document has the app's own find bar (find/), which hears Cmd/Ctrl+F and Edit > Find by itself.
+  // While the person is in the file tree the keys are the tree's search instead: `data-rp-find-area` says then that
+  // they belong to a part of the page the document is not in.
+  const contentRef = useRef<HTMLDivElement>(null);
+  const showMarkdownFind = useRef<() => void>(() => {});
   useEffect(() => {
-    setMdFind((f) => (f.open ? { ...f, open: false } : f));
-    setMdMatches({ current: 0, total: 0 });
-  }, [persistedOpenFilePath]);
-
-  // ⌘F for the non-markdown panels — each opens its own DocFindPopup when
-  // this nonce bumps (threaded down as the `findNonce` prop).
-  const [panelFindNonce, setPanelFindNonce] = useState(0);
-
-  const handleFindShortcut = useCallback(() => {
-    if (focusNavSearch()) return;
-    const filePath = openFileRef.current;
-    if (!filePath || isImagePath(filePath) || sourceFileLanguage(filePath)) return;
-    const isMarkdown =
-      !isHtmlPath(filePath) &&
-      !isPdfPath(filePath) &&
-      !isDocxPath(filePath) &&
-      !isCanvasPath(filePath) && !isCsvPath(filePath) &&
-      !isDbmlPath(filePath) &&
-      !isExcelPath(filePath);
-    if (isMarkdown) {
-      openMdFind();
-      return;
-    }
-    if (isDbmlPath(filePath)) return; // diagram — no in-doc text search
-    setPanelFindNonce((n) => n + 1);
-  }, [focusNavSearch, openMdFind]);
-
+    const page = docsRootRef.current;
+    if (!page) return;
+    const onFocus = () => {
+      const inTree = !!fileSearchInput.current && !!document.activeElement?.closest(".comp-docs-nav");
+      contentRef.current?.toggleAttribute("data-rp-find-area", inTree);
+    };
+    const onBlur = () => queueMicrotask(onFocus);
+    page.addEventListener("focusin", onFocus);
+    page.addEventListener("focusout", onBlur);
+    return () => {
+      page.removeEventListener("focusin", onFocus);
+      page.removeEventListener("focusout", onBlur);
+    };
+  }, []);
   useEffect(() => {
     if (appletVisibility !== "visible") return;
     const onKey = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && (e.key === "f" || e.key === "F")) {
-        if (sourceFileLanguage(openFileRef.current ?? "") && !document.activeElement?.closest(".comp-docs-nav")) return;
-        e.preventDefault();
-        handleFindShortcut();
-      }
+      if ((e.metaKey || e.ctrlKey) && !e.shiftKey && !e.altKey && e.key.toLowerCase() === "f" && focusNavSearch()) e.preventDefault();
     };
-    window.addEventListener("keydown", onKey);
+    window.addEventListener("keydown", onKey, true);
     let unlisten: (() => void) | undefined;
     let alive = true;
-    listen("menu-find", () => handleFindShortcut())
+    listen("menu-find", () => { focusNavSearch(); })
       .then((u) => { if (!alive) u(); else unlisten = u; })
       .catch(() => {});
     return () => {
-      window.removeEventListener("keydown", onKey);
+      window.removeEventListener("keydown", onKey, true);
       alive = false;
       unlisten?.();
     };
-  }, [appletVisibility, handleFindShortcut, openFileRef]);
+  }, [appletVisibility, focusNavSearch]);
 
   useEffect(() => {
     return ctx.viewActivity?.registerCloseFlush?.(async ({ signal }) => {
@@ -2748,26 +2695,18 @@ export default function DocsEditorPanel({
     return () => clearTimeout(timer);
   }, [isTabActive, loadFileIntoEditor]);
 
-  // Listen for back/forward navigation restoring a file within this resource
-  useEffect(() => {
-    const handler = async (e: Event) => {
-      const detail = (e as CustomEvent).detail;
-      if (!detail?.resourceState?.openFile) return;
-      // Only respond if this tab is the target
-      if (detail.tabId && detail.tabId !== ctxTabId) return;
-      const filePath = detail.resourceState.openFile as string;
-      if (filePath && filePath !== openFileRef.current) {
-        if (!(await leaveOpenDocument(filePath))) return;
-        loadFileIntoEditor(filePath);
-        openFileRef.current = filePath;
-        const fileName = pathBasename(filePath) ?? filePath;
-        setOpenFileName(fileName);
-        setPersistedOpenFilePath(filePath);
-      }
-    };
-    window.addEventListener("rp:nav-restore", handler);
-    return () => window.removeEventListener("rp:nav-restore", handler);
-  }, [ctxTabId, loadFileIntoEditor, setPersistedOpenFilePath, leaveOpenDocument]);
+  // The app's Back and Forward go through the documents that were open here.
+  const openRelative = folderPath && persistedOpenFilePath ? toRelativePath(folderPath, persistedOpenFilePath) : null;
+  useHistoryStep(ctx, "file", openRelative, async (file) => {
+    const path = resolveTabFile(folderPath, file);
+    if (!path) return "gone";
+    if (path === openFileRef.current) return;
+    const siblings = await adapter.listEntries({ path: pathDirname(path), basePath: folderPath, depth: 1 })
+      .catch((error: unknown) => (isDocsFileUnavailable(error) ? [] : null));
+    if (siblings && !siblings.some((entry) => entry.name === pathBasename(path))) return "gone";
+    if (!(await leaveOpenDocument(path))) return false;
+    await openFileByPath(path);
+  });
 
   // Listen for mention clicks from the DocsPanel widget
   useEffect(() => {
@@ -4370,7 +4309,7 @@ export default function DocsEditorPanel({
   const noteViewButtons = (
     <>
       <button
-        onClick={openMdFind}
+        onClick={() => showMarkdownFind.current()}
         className="comp-docs-search-toggle flex items-center justify-center w-7 h-7 rounded opacity-70 hover:opacity-100 hover:bg-foreground/[0.06]"
         title="Search in document (⌘F)"
       >
@@ -4614,7 +4553,7 @@ export default function DocsEditorPanel({
           </div>
         )}
         <div className="flex min-h-0 min-w-0 flex-1 overflow-hidden">
-          <div className="comp-docs-editor__content relative flex min-w-0 flex-1 flex-col overflow-hidden" style={editorBackgroundStyle}>
+          <div ref={contentRef} className="comp-docs-editor__content relative flex min-w-0 flex-1 flex-col overflow-hidden" style={editorBackgroundStyle}>
             {!editsRefused && <ReadOnlyLine />}
             {operationNotice && (
               <div role="status" className="comp-docs-operation-notice flex items-center gap-2 border-b border-header-border px-2 py-1">
@@ -4689,7 +4628,6 @@ export default function DocsEditorPanel({
               <PreparedHtmlEditorPanel
                 key={panelSessionKey}
                 ctx={ctx}
-                findNonce={panelFindNonce}
                 filePath={openFileRef.current as string}
                 folderPath={folderPath}
                 onOpenFile={openFileByPath}
@@ -4711,7 +4649,6 @@ export default function DocsEditorPanel({
               <PreparedPdfDocPanel
                 key={openFileRef.current ?? "pdf"}
                 ctx={ctx}
-                findNonce={panelFindNonce}
                 path={openFileRef.current as string}
                 basePath={folderPath}
                 diskRevision={diskRevision}
@@ -4729,7 +4666,6 @@ export default function DocsEditorPanel({
               <PreparedDocxDocPanel
                 key={openFileRef.current ?? "docx"}
                 ctx={ctx}
-                findNonce={panelFindNonce}
                 path={openFileRef.current as string}
                 basePath={folderPath}
                 diskRevision={diskRevision}
@@ -4796,10 +4732,12 @@ export default function DocsEditorPanel({
               <PreparedExcelDocPanel
                 key={openFileRef.current ?? "excel"}
                 ctx={ctx}
-                findNonce={panelFindNonce}
                 path={openFileRef.current as string}
                 basePath={folderPath}
               />
+            )}
+            {hasTextEditor && (
+              <MarkdownFind key={openPath} editor={editorRef} root={contentRef} readOnly={readOnly} showRef={showMarkdownFind} />
             )}
             {hasTextEditor && (
               <div className="contents"
@@ -4878,50 +4816,6 @@ export default function DocsEditorPanel({
               />
               </div>
             )}
-            {hasTextEditor && mdFind.open && (
-              <DocFindPopup
-                className="absolute right-3 top-2 z-20"
-                query={mdFind.query}
-                onQueryChange={(q) => {
-                  setMdFind((f) => ({ ...f, query: q }));
-                  editorRef.current?.search.set(q, mdFind.replace, mdFind.caseSensitive);
-                  readMdMatches();
-                }}
-                matches={mdMatches}
-                onNext={() => {
-                  editorRef.current?.search.next();
-                  readMdMatches();
-                }}
-                onPrev={() => {
-                  editorRef.current?.search.prev();
-                  readMdMatches();
-                }}
-                {...(readOnly ? {} : {
-                  replaceValue: mdFind.replace,
-                  onReplaceValueChange: (v: string) => {
-                    setMdFind((f) => ({ ...f, replace: v }));
-                  },
-                  onReplaceOne: () => {
-                    editorRef.current?.search.replaceOne(mdFind.replace);
-                    readMdMatches();
-                  },
-                  onReplaceAll: () => {
-                    editorRef.current?.search.replaceAll(mdFind.replace);
-                    readMdMatches();
-                  },
-                })}
-                caseSensitive={mdFind.caseSensitive}
-                onCaseSensitiveChange={(v) => {
-                  setMdFind((f) => ({ ...f, caseSensitive: v }));
-                  editorRef.current?.search.set(mdFind.query, mdFind.replace, v);
-                  readMdMatches();
-                }}
-                focusNonce={mdFind.focusNonce}
-                onClose={closeMdFind}
-                placeholder="Find in document"
-              />
-            )}
-
             {/* File-not-found error */}
             {fileError && (!hasFile || !isFileLoaded) && (
               <div className="flex-1 flex flex-col items-center justify-center gap-2 text-sm">

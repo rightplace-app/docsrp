@@ -8,11 +8,10 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
 
 const shown = vi.hoisted(() => ({
-  viewer: {} as Record<string, any>, find: {} as Record<string, any>, options: {} as Record<string, unknown>,
+  viewer: {} as Record<string, any>, options: {} as Record<string, unknown>,
 }));
 vi.mock("@rightplace/code-editor", () => ({ CodeEditor: () => null }));
 vi.mock("./pdf/PdfViewer.js", () => ({ default: (props: Record<string, unknown>) => { shown.viewer = props; return null; } }));
-vi.mock("./components/DocFindPopup.js", () => ({ default: (props: Record<string, unknown>) => { shown.find = props; return null; } }));
 vi.mock("docx-preview", () => ({
   renderAsync: async (_data: unknown, body: HTMLElement, _style: unknown, options: Record<string, unknown>) => {
     shown.options = options;
@@ -27,6 +26,7 @@ import DocxViewer from "./docx/DocxViewer";
 import HtmlEditorPanel from "./HtmlEditorPanel";
 import { CHANGED_BY_OTHER_NOTICE } from "./lib/changed-by-other";
 import { sha256BytesHex } from "./lib/guarded-write";
+import { withScriptMark } from "./lib/script-mark";
 import PdfDocPanel from "./pdf/PdfDocPanel";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -108,8 +108,17 @@ it("Word: undo gives up when somebody else saved after the change", async () => 
   await render(<DocxDocPanel ctx={ctx} path="/d/a.docx" basePath="/d" />);
   const press = (title: string) => act(async () => container.querySelector<HTMLButtonElement>(`button[title="${title}"]`)!.click());
   await press("Find and replace (⌘F)");
-  await act(async () => { await shown.find.onReplaceAll(); });
+  const type = (label: string, value: string) => act(async () => {
+    const field = container.querySelector<HTMLInputElement>(`input[aria-label="${label}"]`)!;
+    Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(field, value);
+    field.dispatchEvent(new Event("input", { bubbles: true }));
+  });
+  await type("Find in document", "there");
+  await act(async () => container.querySelector<HTMLButtonElement>('button[aria-label="Replace"]')!.click());
+  await type("Replace with", "here");
+  await act(async () => container.querySelector<HTMLButtonElement>(".comp-find-bar__replace-all")!.click());
   await settle();
+  expect(container.textContent).toContain("1 replaced.");
   file.content = b64("theirs");
   await press("Undo last change");
   await settle();
@@ -158,4 +167,26 @@ it("HTML: somebody else's page runs no script of its own until asked", async () 
   await settle();
   expect(drawn()).toContain("theirs()");
   expect(container.textContent).not.toContain("Scripts in this page are off");
+});
+
+it("HTML: a page saved from the Docs tool asks before its scripts run, in the person's own Docs too", async () => {
+  const { ctx } = disk();
+  const own = { ...ctx, resource: { access: "write", shared: false } } as unknown as AppletCtx;
+  const page = '<!DOCTYPE html><html><body><script>theirs()</script></body></html>';
+  const frame = () => {
+    const view = container.querySelector("iframe")!;
+    const post = vi.spyOn(view.contentWindow!, "postMessage").mockImplementation(() => {});
+    window.dispatchEvent(new MessageEvent("message", { data: { type: "rp-html-preview:ready" }, source: view.contentWindow }));
+    const html = (post.mock.calls[0]![0] as unknown as { html: string }).html;
+    post.mockRestore();
+    return html;
+  };
+  setDocsCtx(own);
+  await act(async () => root.render(<HtmlEditorPanel ctx={own} filePath="/d/kept.html" folderPath="/d" readFile={async () => withScriptMark(page)} writeFile={vi.fn()} />));
+  await settle();
+  expect(frame()).not.toContain("theirs()");
+  expect(container.textContent).toContain("Scripts in this page are off until you run them.");
+  await act(async () => root.render(<HtmlEditorPanel key="own" ctx={own} filePath="/d/own.html" folderPath="/d" readFile={async () => page} writeFile={vi.fn()} />));
+  await settle();
+  expect(frame()).toContain("theirs()");
 });

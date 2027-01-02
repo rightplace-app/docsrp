@@ -23,7 +23,7 @@ import { resolveDocsMethods } from "./lib/docxMethods.js";
 import { base64ToBytes, sniffMagic } from "./lib/docxBytes.js";
 import DocxViewer from "./DocxViewer.js";
 import DocxConvertReport, { type ConvertReport } from "./DocxConvertReport.js";
-import DocFindPopup from "../components/DocFindPopup.js";
+import { FindBar, useTextFind } from "../find/find-state.js";
 import { useReadOnly } from "../lib/read-only.js";
 import { sha256BytesHex } from "../lib/guarded-write.js";
 import { CHANGED_BY_OTHER_NOTICE } from "../lib/changed-by-other.js";
@@ -52,8 +52,6 @@ interface Props {
   onFolderChanged?: () => void;
   onSaved?: () => void;
   onOpenFile?: (path: string) => void;
-  /** Bumped by DocsEditorPanel when ⌘F fires — opens the find popup. */
-  findNonce?: number;
   /** Bumped by DocsEditorPanel when somebody else may have changed the file. */
   diskRevision?: number;
   /** Opens a link of the document, as a Markdown note's link is opened. */
@@ -68,11 +66,10 @@ export default function DocxDocPanel({
   onFolderChanged,
   onSaved,
   onOpenFile,
-  findNonce,
   diskRevision,
   onOpenLink,
 }: Props) {
-  // Everything this panel offers besides reading writes a file: its find only serves the replace.
+  // Everything this panel offers besides reading and finding writes a file.
   const readOnly = useReadOnly();
   const [b64, setB64] = useState<string | null>(null);
   const [bytes, setBytes] = useState<Uint8Array | null>(null);
@@ -99,27 +96,28 @@ export default function DocxDocPanel({
     }
   }, [ctx, path, basePath]);
 
-  // Find & replace popup. Docx replace is a whole-document sidecar op
-  // (docxReplaceText) — there's no incremental match navigation, so the
-  // popup shows find + replace + match-case + "All" with a result line.
-  const [findOpen, setFindOpen] = useState(false);
-  const [findQuery, setFindQuery] = useState("");
+  // Find goes over the pages as they are drawn. Replacing is done in the file, all places at once
+  // (docxReplaceText), and what came of it is said in the notice line.
+  const pagesRef = useRef<HTMLDivElement>(null);
+  const find = useTextFind({ root: pagesRef });
   const [findReplace, setFindReplace] = useState("");
-  const [findCase, setFindCase] = useState(false);
-  const [findStatus, setFindStatus] = useState<string | null>(null);
-  const [findFocusNonce, setFindFocusNonce] = useState(0);
-  const openFind = useCallback(() => {
-    setFindOpen(true);
-    setFindStatus(null);
-    setFindFocusNonce((n) => n + 1);
-  }, []);
-  const lastFindNonce = useRef(findNonce);
-  useEffect(() => {
-    if (findNonce !== undefined && findNonce !== lastFindNonce.current) {
-      lastFindNonce.current = findNonce;
-      openFind();
-    }
-  }, [findNonce, openFind]);
+  const replaceAll = async () => {
+    if (busyRef.current || !find.query.trim()) return;
+    let result: ReplaceResult = { replacements: 0, skippedCrossRun: 0, skippedLocked: 0 };
+    await mutate(async (m) => {
+      result = (await m["@rightplace/docs.docxReplaceText"]({
+        path,
+        basePath,
+        find: find.query.trim(),
+        replace: findReplace,
+        matchCase: find.options.matchCase,
+      })) as ReplaceResult;
+    });
+    const parts = [`${result.replacements} replaced`];
+    if (result.skippedCrossRun > 0) parts.push(`${result.skippedCrossRun} skipped (mixed formatting)`);
+    if (result.skippedLocked > 0) parts.push(`${result.skippedLocked} skipped (tracked changes)`);
+    setNotice(`${parts.join(", ")}.`);
+  };
 
   const fileName = path.split(/[\\/]/).pop() ?? path;
 
@@ -280,18 +278,19 @@ export default function DocxDocPanel({
           <ZoomIn size={14} />
         </DocToolbarButton>
 
+        <DocToolbarSeparator />
+
+        <DocToolbarButton
+          onClick={() => (find.open ? find.close() : find.show())}
+          disabled={busy || !!error}
+          active={find.open}
+          title={readOnly ? "Find (⌘F)" : "Find and replace (⌘F)"}
+        >
+          <Search size={14} />
+        </DocToolbarButton>
+
         {!readOnly && (
           <>
-            <DocToolbarSeparator />
-
-            <DocToolbarButton
-              onClick={() => (findOpen ? setFindOpen(false) : openFind())}
-              disabled={busy || !!error}
-              active={findOpen}
-              title="Find and replace (⌘F)"
-            >
-              <Search size={14} />
-            </DocToolbarButton>
             <DocToolbarButton
               onClick={() => void undo()}
               disabled={busy || undoDepth === 0}
@@ -335,12 +334,22 @@ export default function DocxDocPanel({
         </div>
       )}
 
+      {find.open && FindBar && (
+        <FindBar {...find.bar} placement="docked" placeholder="Find in document" busy={busy} replace={readOnly ? undefined : {
+          value: findReplace,
+          onChange: setFindReplace,
+          onAll: () => void replaceAll(),
+          untouched: find.bar.results?.filter((result) => result.similar).length,
+        }} />
+      )}
+
       {error ? (
         <div className="comp-docs-docx-panel__error flex-1 flex items-center justify-center p-6 text-center opacity-70">
           {error}
         </div>
       ) : bytes ? (
         <DocxViewer
+          pagesRef={pagesRef}
           bytes={bytes}
           zoom={zoom}
           onOpenLink={onOpenLink}
@@ -350,46 +359,6 @@ export default function DocxDocPanel({
         <div className="comp-docs-docx-panel__loading flex-1 flex items-center justify-center opacity-70">
           Loading…
         </div>
-      )}
-
-      {findOpen && !readOnly && (
-        <DocFindPopup
-          className="absolute right-2 top-[calc(var(--toolbar-height)+4px)] z-20"
-          query={findQuery}
-          onQueryChange={(q) => {
-            setFindQuery(q);
-            setFindStatus(null);
-          }}
-          replaceValue={findReplace}
-          onReplaceValueChange={setFindReplace}
-          onReplaceAll={async () => {
-            let result: ReplaceResult = {
-              replacements: 0,
-              skippedCrossRun: 0,
-              skippedLocked: 0,
-            };
-            await mutate(async (m) => {
-              result = (await m["@rightplace/docs.docxReplaceText"]({
-                path,
-                basePath,
-                find: findQuery,
-                replace: findReplace,
-                matchCase: findCase,
-              })) as ReplaceResult;
-            });
-            const parts = [`${result.replacements} replaced`];
-            if (result.skippedCrossRun > 0) parts.push(`${result.skippedCrossRun} skipped (mixed formatting)`);
-            if (result.skippedLocked > 0) parts.push(`${result.skippedLocked} skipped (tracked changes)`);
-            setFindStatus(`${parts.join(", ")}.`);
-          }}
-          caseSensitive={findCase}
-          onCaseSensitiveChange={setFindCase}
-          busy={busy}
-          status={findStatus}
-          focusNonce={findFocusNonce}
-          onClose={() => setFindOpen(false)}
-          placeholder="Find in document"
-        />
       )}
 
       <DocxConvertReport

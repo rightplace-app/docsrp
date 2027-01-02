@@ -92,9 +92,9 @@ describe("file panels", () => {
   });
 
   const docx = () => <DocxDocPanel ctx={ctx} path="/d/a.docx" basePath="/d" />;
-  it("Word: a Viewer has the zoom alone", async () => {
+  it("Word: a Viewer has the zoom and the find alone", async () => {
     await show("read", docx);
-    expect(titles()).toEqual(["Zoom out", "Reset zoom", "Zoom in"]);
+    expect(titles()).toEqual(["Zoom out", "Reset zoom", "Zoom in", "Find (⌘F)"]);
     await changeRole("write");
     expect(titles()).toEqual(["Zoom out", "Reset zoom", "Zoom in", "Find and replace (⌘F)", "Undo last change", "More actions"]);
   });

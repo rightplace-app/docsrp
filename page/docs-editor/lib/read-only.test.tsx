@@ -145,7 +145,7 @@ describe("guardWrites", () => {
       // A place the person picks, a temporary file, the clipboard, a notice that something changed.
       "saveTextAs", "saveBytesAs", "openTextFile", "fetchRemoteToTemp", "copyFilesToClipboard", "resourceContentChanged",
     ];
-    const declared = manifest.methods.filter(({ permission }) => permission === "docs:write").map(({ name }) => name.slice(PREFIX.length));
+    const declared = manifest.methods.filter(({ permission }) => permission === "docs:write" || permission === "local_folder:write").map(({ name }) => name.slice(PREFIX.length));
     expect(declared.sort()).toEqual([...WRITING_METHODS, ...elsewhere].sort());
   });
 });

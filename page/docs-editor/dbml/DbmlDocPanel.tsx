@@ -10,7 +10,7 @@
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { AppletCtx } from "@rightplace/applet-sdk/v2";
-import { CodeEditor } from "@rightplace/code-editor";
+import { FindableCodeEditor } from "../find/FindableCodeEditor.js";
 import type { ReactFlowInstance, Viewport } from "@xyflow/react";
 import {
   Database,
@@ -467,7 +467,7 @@ export default function DbmlDocPanel({
                 </div>
               )}
               <div className="comp-docs-dbml__editor min-h-0 flex-1">
-                <CodeEditor
+                <FindableCodeEditor
                   value={source}
                   language="plaintext"
                   readOnly={readOnly}

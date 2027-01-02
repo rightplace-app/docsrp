@@ -2,9 +2,10 @@
 // tab, and the two side panels ("panel/docs-pdf-pages-widget", "panel/docs-links-widget").
 
 import { createElement } from "react";
-import { defineApplet, type AppletCtx } from "@rightplace/applet-sdk/v2";
+import { appletOpenedAs, defineApplet, type AppletCtx } from "@rightplace/applet-sdk/v2";
 
 import App from "./App.js";
+import DocsFileTool from "./tool/DocsFileTool.js";
 import DocsAppearance from "./docs-editor/components/DocsAppearance";
 import PdfPagesPanel from "./docs-editor/pdf/WidgetPanel";
 import LinksPanel from "./docs-editor/links/LinksPanel";
@@ -29,6 +30,7 @@ export const mount = defineApplet({
     // Docs settings > Appearance (registered in applet.json tabs[]): the content width.
     if (tabPath === "appearance") return createElement(DocsAppearance, { ctx });
     if (tabPath === "settings" || tabPath === "agent" || tabPath === "automate") return null;
+    if ((ctx.openedAs ?? appletOpenedAs(ctx.resourceId)) === "tool") return createElement(DocsFileTool, { ctx: ctx as AppletCtx });
     void registerLifecycle(ctx as AppletCtx);
     return createElement(App, { ctx });
   },
