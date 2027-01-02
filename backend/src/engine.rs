@@ -9,9 +9,7 @@
 //!   last `scanLinks` of the same sidecar process recorded
 //!   (`LINK_ROOT_BY_PROJECT`), if a Docs Resource of the project was
 //!   configured there. A Wasm instance lives for one call, so the module uses
-//!   the configured folder of the selected Docs Resource of that project,
-//!   read with the same `cmd_get_project` / `cmd_list_resources_by_type`
-//!   calls.
+//!   the folder of the selected Docs Resource of that project (`implicit_root`).
 //! - `getTemplate` expands `{{date}}` / `{{time}}` in UTC unless the caller
 //!   passes `tzOffsetMinutes` (the runner has no time zone database).
 
@@ -229,41 +227,19 @@ fn strip_md(name: &str) -> &str {
     name.strip_suffix(".md").unwrap_or(name)
 }
 
-/// `parseConfig` without throwing: `None` where it threw.
-fn parsed_config(config_json: &str) -> Option<serde_json::Map<String, Value>> {
-    let config: serde_json::Map<String, Value> = serde_json::from_str::<Value>(config_json).ok()?.as_object()?.clone();
-    match config.get("folderPath") {
-        Some(Value::String(folder)) if !folder.trim().is_empty() => Some(config),
-        Some(_) => None,
-        None => Some(config),
-    }
-}
-
-/// `resourceConfiguredRoot(resource, project)`.
-fn configured_root(resource: &Value, project_folder: &str) -> Option<AbsPath> {
-    if resource["resourceType"] != "docs" {
-        return None;
-    }
-    let config = parsed_config(resource["configJson"].as_str()?)?;
-    let configured = config.get("folderPath")?.as_str()?;
-    let project = AbsPath::parse(project_folder)?;
-    match AbsPath::parse(configured) {
-        Some(absolute) => Some(absolute),
-        None => {
-            let resolved = AbsPath::parse(&format!("{}{}{configured}", project.render(), project.separator()))?;
-            project.contains(&resolved).then_some(resolved)
-        }
-    }
-}
-
-/// `implicitConfiguredRoot` (see the module notes): the configured folder of
-/// the selected Docs Resource in `projectId`; `None` on any failure.
+/// The root to scan when the caller names none: the selected Docs Resource's folder, if it is in
+/// `projectId`. Core says where a project's folder is to nobody (`projects.list` has no path), and
+/// nothing here needs it: files are read through the Resource's root, and the answers hold paths under
+/// it. So a folder kept relative to its project is named from `/`, only to tell its files apart.
 fn implicit_root(ctx: &Ctx, project_id: &str) -> Option<AbsPath> {
     let selected = ctx.resource_id.as_deref()?;
-    let project_folder = crate::shared::project_folder(ctx, project_id)?;
     let row = ctx.op("resources.get", json!({ "id": selected })).ok()?;
-    (row.is_object() && row["projectId"].as_str() == Some(project_id)).then_some(())?;
-    configured_root(&row, &project_folder)
+    if row["resourceType"] != "docs" || row["projectId"].as_str() != Some(project_id) {
+        return None;
+    }
+    let config: Value = serde_json::from_str(row["configJson"].as_str()?).ok()?;
+    let folder = config["folderPath"].as_str().filter(|f| !f.trim().is_empty())?;
+    AbsPath::parse(folder).or_else(|| AbsPath::parse(&format!("/{folder}")))
 }
 
 /// `resolveIndexRoot`: `folderPath` when given, else the implicit root.
@@ -432,39 +408,37 @@ mod tests {
         assert_eq!(date_time(0).0.len(), 10);
     }
 
-    /// Without `folderPath`, the selected Docs Resource's configured folder
-    /// (relative to the project) is scanned; another project's row or a
-    /// relative path escaping the project gives no root.
+    /// Without `folderPath`, the selected Docs Resource's folder is scanned, although Core's
+    /// project list (here as Core answers it) says no folder; another project's id gives no root.
     #[test]
     fn implicit_root_is_the_selected_resource_folder() {
-        let seen: Rc<RefCell<Vec<Value>>> = Rc::default();
-        let sink = seen.clone();
-        set_op_handler(move |op, params| {
-            sink.borrow_mut().push(json!({ "op": op, "params": params }));
-            Ok(match op {
-                "projects.list" => json!([{ "id": "P0", "folderPath": "/elsewhere" }, { "id": "P1", "folderPath": "/proj" }]),
-                "resources.get" => json!({ "id": "R1", "projectId": "P1", "resourceType": "docs", "configJson": "{\"folderPath\":\"rightplace/docs/r1\"}" }),
-                "localFs.openResourceRoot" => json!({ "rootGrantId": "g" }),
-                "localFs.resourceRoot.listEntries" => json!([]),
-                _ => json!({ "lockRef": "L" }),
-            })
-        });
-        let ctx = Ctx { applet_id: "@rightplace/docs".into(), resource_id: Some("R1".into()) };
-        assert_eq!(get_tags(&ctx, json!({ "projectId": "P1" })).unwrap(), json!([]));
-        // The selected Resource's folder (relative to its project) is listed from the root's top.
-        let list = seen.borrow().iter().find(|c| c["op"] == "localFs.resourceRoot.listEntries").cloned().unwrap();
-        assert_eq!(list["params"]["path"], json!(""));
-        assert_eq!(seen.borrow()[0]["op"], json!("projects.list"));
-        // Another project's id gives no root and no listing.
-        seen.borrow_mut().clear();
-        assert_eq!(get_tags(&ctx, json!({ "projectId": "P0" })).unwrap(), json!([]));
-        assert!(!seen.borrow().iter().any(|c| c["op"] == "localFs.resourceRoot.listEntries"));
-        assert!(configured_root(&json!({ "resourceType": "docs", "configJson": "{\"folderPath\":\"../x\"}" }), "/proj").is_none());
-        assert!(configured_root(&json!({ "resourceType": "docs", "configJson": "{\"folderPath\":\"\"}" }), "/proj").is_none());
-        assert_eq!(configured_root(&json!({ "resourceType": "docs", "configJson": "{\"folderPath\":\"/abs/d\"}" }), "/proj").unwrap().render(), "/abs/d");
-        // No selected Resource: nothing to scan, no calls.
-        seen.borrow_mut().clear();
-        assert_eq!(get_backlinks(&Ctx::default(), json!({ "projectId": "P1", "fileName": "a" })).unwrap(), json!([]));
-        assert!(seen.borrow().is_empty());
+        for folder in ["rightplace/docs/r1", "/abs/d", "C:\\d"] {
+            let seen: Rc<RefCell<Vec<String>>> = Rc::default();
+            let sink = seen.clone();
+            let config = json!({ "folderPath": folder }).to_string();
+            set_op_handler(move |op, params| {
+                sink.borrow_mut().push(op.to_owned());
+                Ok(match op {
+                    "projects.list" => json!([{ "id": "P1", "name": "One", "icon": null, "color": null }]),
+                    "resources.get" => json!({ "id": "R1", "projectId": "P1", "resourceType": "docs", "configJson": config }),
+                    "localFs.openResourceRoot" => json!({ "rootGrantId": "g" }),
+                    "localFs.resourceRoot.listEntries" if params["path"] == "" => json!([{ "name": "Sub", "type": "directory" }, { "name": "a.md", "type": "file" }]),
+                    "localFs.resourceRoot.listEntries" => json!([{ "name": "b.md", "type": "file" }]),
+                    "localFs.resourceRoot.readText" if params["path"] == "a.md" => json!("#meeting [[b]]"),
+                    "localFs.resourceRoot.readText" => json!("#budget"),
+                    _ => json!({ "lockRef": "L" }),
+                })
+            });
+            let ctx = Ctx { applet_id: "@rightplace/docs".into(), resource_id: Some("R1".into()) };
+            let tags = get_tags(&ctx, json!({ "projectId": "P1" })).unwrap();
+            assert_eq!(tags.as_array().unwrap().iter().map(|t| t["tag"].as_str().unwrap()).collect::<Vec<_>>(), ["budget", "meeting"], "{folder}");
+            let links = get_backlinks(&ctx, json!({ "projectId": "P1", "fileName": "b.md" })).unwrap();
+            assert_eq!(links[0]["sourceFile"], "a.md", "{folder}");
+            // Another project's id, or no selected Resource: nothing is listed.
+            seen.borrow_mut().clear();
+            assert_eq!(get_tags(&ctx, json!({ "projectId": "P0" })).unwrap(), json!([]));
+            assert_eq!(get_backlinks(&Ctx::default(), json!({ "projectId": "P1", "fileName": "b" })).unwrap(), json!([]));
+            assert!(!seen.borrow().iter().any(|op| op.starts_with("localFs.")));
+        }
     }
 }

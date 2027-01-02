@@ -7,9 +7,11 @@ offer to fix with `writeFile` only on explicit request.
 
 - `linkAudit` takes **`resourceId`** directly.
 - `scanLinks`, `getBacklinks`, `getUnlinkedMentions` take **`projectId`** (the
-  resource's project — `rprp context project`).
-- `scanLinks` and `getUnlinkedMentions` also take **`folderPath`** = the docs
-  resource's absolute root (`rprp resource get <resourceId>` → `configJson.folderPath`).
+  resource's project), and the Docs resource with `--resource <resourceId>` on `rprp execute`.
+- `scanLinks` and `getUnlinkedMentions` also take **`folderPath`** = the Docs resource's
+  absolute root. Read `configJson.folderPath` and `projectId` with
+  `rprp resource get <resourceId>`; a relative `folderPath` is joined to `project.folderPath`
+  from `rprp project get <projectId>`.
 - `getBacklinks` takes **`fileName`** (the target file's name, e.g. `meeting-notes.md`).
 
 ## When to use this skill
@@ -20,9 +22,8 @@ offer to fix with `writeFile` only on explicit request.
 
 ## Steps
 
-1. **Resolve identifiers:** `resourceId` (given), `projectId`
-   (`rprp context project`), `folderPath` (`rprp resource get <resourceId>`
-   → `configJson.folderPath`).
+1. **Resolve identifiers:** `resourceId` (given), its `projectId`, and the
+   absolute `folderPath`, as above.
 
 2. **Run the appropriate audit:**
    - Overall health rollup →

@@ -5,9 +5,12 @@ Find documents by keyword or tag, or browse by folder. Read-only; no writes.
 ## Identifier conventions — this skill spans three call shapes
 
 - `searchDocs` takes **`resourceId`** directly.
-- `getTags` takes **`projectId`** (the resource's project — `rprp context project`).
-- `listEntries` takes **`path` + `basePath`** (absolute; `basePath` = resource root
-  from `rprp resource get <resourceId>` → `configJson.folderPath`).
+- `getTags` takes **`projectId`**, and the Docs resource with `--resource <resourceId>` on
+  `rprp execute`; without it the answer is empty.
+- `listEntries` and `readFile` take **`path` + `basePath`**, both absolute, and `--resource`
+  too. `basePath` is the Docs resource's absolute root. Read `configJson.folderPath` and `projectId` with
+  `rprp resource get <resourceId>`; a relative `folderPath` is joined to `project.folderPath`
+  from `rprp project get <projectId>`.
 
 ## When to use this skill
 
@@ -17,9 +20,8 @@ Find documents by keyword or tag, or browse by folder. Read-only; no writes.
 
 ## Steps
 
-1. **Resolve identifiers:** `resourceId` (given), `projectId`
-   (`rprp context project`), and `basePath` (`rprp resource get <resourceId>`
-   → `configJson.folderPath`).
+1. **Resolve identifiers:** `resourceId` (given), its `projectId`, and the absolute
+   `basePath`, as above.
 
 2. **Choose the right lookup:**
    - Keyword in body/path →
@@ -32,7 +34,7 @@ Find documents by keyword or tag, or browse by folder. Read-only; no writes.
    - Open a match → `@rightplace/docs.readFile({ path: "${basePath}/${match.path}", basePath })`:
      a match's `path` starts at the Docs folder.
    - All known tags →
-     `@rightplace/docs.getTags({ projectId })`. Returns the tag index with file
+     `@rightplace/docs.getTags({ projectId })` with `--resource <resourceId>`. Returns the tag index with file
      references. Use it to confirm a tag exists or to list tags.
    - Browse by folder →
      `@rightplace/docs.listEntries({ path: basePath, basePath, depth? })`.

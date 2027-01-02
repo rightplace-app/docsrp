@@ -23,13 +23,6 @@ pub fn read_lease(ctx: &Ctx, path: &str, base: &str) -> R {
     Ok(lease["leaseId"].clone())
 }
 
-/// A project's folder (`projects.list`), or `None`.
-pub fn project_folder(ctx: &Ctx, project_id: &str) -> Option<String> {
-    let projects = ctx.op("projects.list", json!({})).ok()?;
-    projects.as_array()?.iter().find(|p| p["id"].as_str() == Some(project_id))?["folderPath"].as_str().map(str::to_owned)
-}
-
-
 /// A failed `config.returns.parse(result)` of `defineMethod`.
 pub fn invalid_returns() -> MethodError {
     MethodError::coded("METHOD_VALIDATION_FAILED", "Validation failed for returns")

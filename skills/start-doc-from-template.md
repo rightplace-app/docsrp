@@ -6,9 +6,11 @@ of writing from scratch.
 
 ## Identifier conventions
 
-`listTemplates` and `getTemplate` take **`folderPath`** = the docs resource's
-absolute root (`rprp resource get <resourceId>` → `configJson.folderPath`). The
-final write uses the fs `path` + `basePath` convention (same root as `basePath`).
+`listTemplates` and `getTemplate` take **`folderPath`** = the Docs resource's
+absolute root. Read `configJson.folderPath` and `projectId` with
+`rprp resource get <resourceId>`; a relative `folderPath` is joined to `project.folderPath`
+from `rprp project get <projectId>`. Name the resource
+with `--resource <resourceId>` on `rprp execute`. The final write uses the fs `path` + `basePath` convention (same root as `basePath`).
 
 ## When to use this skill
 
@@ -17,8 +19,7 @@ final write uses the fs `path` + `basePath` convention (same root as `basePath`)
 
 ## Steps
 
-1. **Resolve `folderPath`** from `rprp resource get <resourceId>`
-   → `configJson.folderPath`.
+1. **Resolve the absolute `folderPath`**, as above.
 
 2. **List available templates:**
    `@rightplace/docs.listTemplates({ folderPath })` → the `_templates/*.md` filenames.

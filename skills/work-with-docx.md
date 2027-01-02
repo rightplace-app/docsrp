@@ -5,9 +5,12 @@ docs, and make safe text-only edits in place.
 
 ## Identifier conventions
 
-Every method here takes **`path` + `basePath`**. `basePath` is the resource root
-(`rprp resource get <resourceId>` → `configJson.folderPath`); `path` is relative
-to it, e.g. `proposals/acme.docx`.
+Every method here takes **`path` + `basePath`**, both absolute, and the Docs resource with
+`--resource <resourceId>` on `rprp execute`. `basePath` is the Docs resource's
+absolute root. Read `configJson.folderPath` and `projectId` with
+`rprp resource get <resourceId>`; a relative `folderPath` is joined to `project.folderPath`
+from `rprp project get <projectId>`.
+`path` is the file's whole path, e.g. `${basePath}/proposals/acme.docx`.
 
 ## When to use this skill
 
@@ -21,7 +24,7 @@ Always start with `docxExtractText`. It returns the whole text plus indexed
 paragraphs:
 
 ```
-@rightplace/docs.docxExtractText { "path": "proposals/acme.docx", "basePath": "<resource root>" }
+@rightplace/docs.docxExtractText { "path": "${basePath}/proposals/acme.docx", "basePath": "${basePath}" }
 → { ok: true, text: "…", paragraphs: [{ index, text, locked }] }
 ```
 
@@ -34,8 +37,8 @@ If the user wants to restructure, restyle, or substantially rewrite, convert
 rather than patch:
 
 ```
-@rightplace/docs.docxToMarkdown { "path": "proposals/acme.docx", "basePath": "<resource root>" }
-→ { ok: true, outPath: "proposals/acme.md", warnings: [...] }
+@rightplace/docs.docxToMarkdown { "path": "${basePath}/proposals/acme.docx", "basePath": "${basePath}" }
+→ { ok: true, outPath: "${basePath}/proposals/acme.md", warnings: [...] }
 ```
 
 The original `.docx` is never modified. **Always report the `warnings`** — they
