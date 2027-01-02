@@ -508,7 +508,7 @@
       "category": "search",
       "permission": "docs:read",
       "defaultEnabled": true,
-      "description": "Search markdown files in a docs resource by path substring and/or content text. Returns matches[] with path/snippet/lineNumber. Use when an agent needs to find a doc by its body, not just its title.",
+      "description": "Search the Markdown documents of a Docs Resource, subfolders too, by what is in them or in their path. All words of query have to be in the document (any order, upper or lower case); the lines that have them come back. Documents whose path has the words come first, without lineNumber. At most 10 lines of one document. Templates and files that are not .md are not searched.",
       "handler": "backend",
       "paramsSchema": {
         "type": "object",
@@ -519,16 +519,19 @@
           },
           "query": {
             "type": "string",
-            "default": ""
+            "default": "",
+            "description": "Words to find. No wildcards, no operators."
           },
           "pathContains": {
-            "type": "string"
+            "type": "string",
+            "description": "Only documents whose path has this text, for example Meetings/. Alone, it lists them."
           },
           "limit": {
             "type": "integer",
             "minimum": 1,
             "maximum": 200,
-            "default": 50
+            "default": 50,
+            "description": "Most matches to return."
           }
         },
         "required": [
@@ -542,22 +545,22 @@
           "ok": {
             "type": "boolean"
           },
-          "error": {
-            "type": "string"
-          },
           "matches": {
             "type": "array",
             "items": {
               "type": "object",
               "properties": {
                 "path": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "Under the Docs folder, for example Notes/Idea.md. readFile wants it behind the folder's whole path."
                 },
                 "snippet": {
-                  "type": "string"
+                  "type": "string",
+                  "description": "The line, cut around the words when it is long."
                 },
                 "lineNumber": {
-                  "type": "integer"
+                  "type": "integer",
+                  "description": "The line in the file, from 1."
                 }
               },
               "required": [
@@ -565,10 +568,25 @@
                 "snippet"
               ],
               "additionalProperties": false
+            }
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true when there is more than limit allows."
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
             },
-            "default": []
+            "description": "Documents over 4 MB. Their text was not read."
           }
         },
+        "required": [
+          "ok",
+          "matches",
+          "truncated"
+        ],
         "additionalProperties": false
       },
       "tags": [
@@ -582,7 +600,7 @@
       "category": "search",
       "permission": "docs:read",
       "defaultEnabled": true,
-      "description": "Aggregate doc-graph health for a resource: counts of broken wiki-links, orphan docs (no inbound), and unlinked mentions. Use when triaging a docs resource for stale or disconnected content.",
+      "description": "Check the links between the Markdown documents of a Docs Resource: links that lead nowhere (wiki links and links to files in the folder; web addresses are not checked), documents no other document links to (HOME.md is left out), and places that name another document without a link to it. Counts, and the first places of each.",
       "handler": "backend",
       "paramsSchema": {
         "type": "object",
@@ -590,6 +608,13 @@
           "resourceId": {
             "type": "string",
             "minLength": 1
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 500,
+            "default": 100,
+            "description": "Most places to return of each kind. The counts are always complete."
           }
         },
         "required": [
@@ -603,22 +628,104 @@
           "ok": {
             "type": "boolean"
           },
-          "error": {
-            "type": "string"
+          "docs": {
+            "type": "integer",
+            "description": "Documents checked."
           },
           "brokenLinks": {
-            "type": "integer",
-            "default": 0
+            "type": "integer"
           },
           "orphanDocs": {
-            "type": "integer",
-            "default": 0
+            "type": "integer"
           },
           "unlinkedMentions": {
-            "type": "integer",
-            "default": 0
+            "type": "integer"
+          },
+          "truncated": {
+            "type": "boolean",
+            "description": "true when there is more than limit allows."
+          },
+          "broken": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Under the Docs folder, for example Notes/Idea.md. readFile wants it behind the folder's whole path."
+                },
+                "lineNumber": {
+                  "type": "integer",
+                  "description": "The line in the file, from 1."
+                },
+                "target": {
+                  "type": "string",
+                  "description": "What the link says."
+                }
+              },
+              "required": [
+                "path",
+                "lineNumber",
+                "target"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "orphans": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "mentions": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "path": {
+                  "type": "string",
+                  "description": "Under the Docs folder, for example Notes/Idea.md. readFile wants it behind the folder's whole path."
+                },
+                "lineNumber": {
+                  "type": "integer",
+                  "description": "The line in the file, from 1."
+                },
+                "doc": {
+                  "type": "string",
+                  "description": "The document that is named there."
+                },
+                "snippet": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "path",
+                "lineNumber",
+                "doc",
+                "snippet"
+              ],
+              "additionalProperties": false
+            }
+          },
+          "skipped": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Documents over 4 MB. Their text was not read."
           }
         },
+        "required": [
+          "ok",
+          "docs",
+          "brokenLinks",
+          "orphanDocs",
+          "unlinkedMentions",
+          "truncated",
+          "broken",
+          "orphans",
+          "mentions"
+        ],
         "additionalProperties": false
       },
       "tags": [

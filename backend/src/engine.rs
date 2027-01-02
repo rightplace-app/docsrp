@@ -370,7 +370,7 @@ pub fn get_template(ctx: &Ctx, params: Value) -> R {
         .replace("{{title}}", strip_md(&name))))
 }
 
-fn is_word(c: char) -> bool {
+pub(crate) fn is_word(c: char) -> bool {
     c.is_alphanumeric() || c == '_' || matches!(c, '\u{0300}'..='\u{036F}')
 }
 

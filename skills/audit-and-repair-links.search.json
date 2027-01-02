@@ -1,0 +1,29 @@
+{
+  "format": "chunk-1",
+  "requests": [
+    "Are any links broken in my notes?",
+    "What links to this page?",
+    "Clean up dead links in my docs",
+    "check wiki links",
+    "Which notes are not linked from anywhere?",
+    "find orphan pages in my documentation",
+    "I renamed a few notes, did that break anything?",
+    "Places that name a document but do not link to it",
+    "link audit of the Docs library",
+    "My notes are a mess of pages nobody can reach, show me which",
+    "Turn plain mentions of Roadmap into links",
+    "Before we hand over the docs, make sure every reference goes somewhere",
+    "clicking this reference in my note does nothing, are there more like it?",
+    "backlinks of meeting-notes",
+    "show missing pictures in my notes",
+    "how well connected are my notes?",
+    "Fix the references that point to deleted documents",
+    "Which documents refer to the style guide?",
+    "list unlinked mentions",
+    "health check for my knowledge base",
+    "we moved half the folder, find what no longer resolves",
+    "Who points at this note? I want to delete it",
+    "find brokn links",
+    "count the dead references in the handbook"
+  ]
+}

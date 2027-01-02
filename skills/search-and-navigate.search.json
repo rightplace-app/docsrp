@@ -1,0 +1,29 @@
+{
+  "format": "chunk-1",
+  "requests": [
+    "Which of my docs mention pricing?",
+    "Find my notes tagged meeting",
+    "What's in the projects folder of my docs?",
+    "search notes for invoice",
+    "Where did I write down the wifi setup?",
+    "I know I wrote something about the migration, no idea in which note",
+    "list all documents in the Docs library",
+    "show me everything tagged todo",
+    "which tags do I use in my notes?",
+    "Look through my notes for what we decided about refunds",
+    "do I have a document about onboarding already?",
+    "find the note where I quoted Dana",
+    "keyword search in markdown files",
+    "Before you write a new page, check whether one exists on this subject",
+    "what did I write about the Berlin trip",
+    "the notes folder has hundreds of files, get me the ones on backups",
+    "find docs with Q3 in the file name",
+    "Did I ever take notes on that interview?",
+    "open the doc that talks about the API limits",
+    "serach my documents for budget",
+    "browse my notes by folder",
+    "Which pages would I have to update if the product name changes?",
+    "What do my notes say about the contract deadline?",
+    "get me an overview of the documentation folder"
+  ]
+}

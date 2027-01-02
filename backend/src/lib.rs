@@ -17,6 +17,7 @@ mod files;
 mod from_data;
 mod new_document;
 mod pdf;
+mod library;
 mod link_index;
 mod link_resolve;
 mod lock;
@@ -116,6 +117,8 @@ delegate! {
     preview_source => read::preview_source,
     scan_links => engine::scan_links,
     get_backlinks => engine::get_backlinks,
+    search_docs => library::search_docs,
+    link_audit => library::link_audit,
     get_tags => engine::get_tags,
     list_templates => engine::list_templates,
     get_template => engine::get_template,
@@ -187,14 +190,6 @@ fn excel_get_range(ctx: &Ctx, params: Value) -> R {
 fn health(ctx: &Ctx, _: Value) -> R {
     let applet = if ctx.applet_id.is_empty() { root::APPLET_ID.to_owned() } else { ctx.applet_id.clone() };
     Ok(json!({ "ok": true, "appletId": applet, "pid": 0, "nodeVersion": "unknown", "serverTs": rp_applet_guest::now_ms() as i64 }))
-}
-
-fn search_docs(_: &Ctx, _: Value) -> R {
-    Ok(json!({ "ok": false, "error": "not_implemented", "matches": [] }))
-}
-
-fn link_audit(_: &Ctx, _: Value) -> R {
-    Ok(json!({ "ok": false, "error": "not_implemented", "brokenLinks": 0, "orphanDocs": 0, "unlinkedMentions": 0 }))
 }
 
 #[cfg(test)]

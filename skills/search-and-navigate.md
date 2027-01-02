@@ -24,8 +24,13 @@ Find documents by keyword or tag, or browse by folder. Read-only; no writes.
 2. **Choose the right lookup:**
    - Keyword in body/path →
      `@rightplace/docs.searchDocs({ resourceId, query: "X" })`.
-     Optional `pathContains` narrows by path substring; `limit` caps results
-     (default 50, max 200). Returns `{ ok, matches: [{ path, snippet, lineNumber? }] }`.
+     Every word of `query` has to be in the document, in any order; case does not
+     matter. Optional `pathContains` narrows by path (alone, it lists those documents);
+     `limit` caps results (default 50, max 200). Returns
+     `{ ok, matches: [{ path, snippet, lineNumber? }], truncated }`. A match without
+     `lineNumber` was found by its path.
+   - Open a match → `@rightplace/docs.readFile({ path: "${basePath}/${match.path}", basePath })`:
+     a match's `path` starts at the Docs folder.
    - All known tags →
      `@rightplace/docs.getTags({ projectId })`. Returns the tag index with file
      references. Use it to confirm a tag exists or to list tags.
@@ -38,7 +43,13 @@ Find documents by keyword or tag, or browse by folder. Read-only; no writes.
 
 ## Notes
 
-- `searchDocs` searches body text and path substrings — there is **no `tag` arg**.
+- `searchDocs` covers Markdown documents in all subfolders, not templates, and not `.html`,
+  `.csv`, `.docx` or `.pdf` files; look for those with `listEntries`.
+- It matches letters, not meaning: try the other words a person could have used
+  ("invoice", "bill"), and the other language when the notes are in two.
+- At most 10 lines of one document come back. `truncated: true`: narrow it with more words
+  or `pathContains`. `skipped` names documents over 4 MB, which were not read.
+- `searchDocs` has **no `tag` arg**.
   To work by tag, call `getTags` first to find which files carry it, then read those.
 - Empty results do not mean "no docs exist" — suggest a broader query or `listEntries`.
 - Tags are case-sensitive on most file systems — present them exactly as returned.

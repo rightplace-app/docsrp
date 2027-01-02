@@ -27,25 +27,32 @@ offer to fix with `writeFile` only on explicit request.
 2. **Run the appropriate audit:**
    - Overall health rollup →
      `@rightplace/docs.linkAudit({ resourceId })`. Returns
-     `{ ok, brokenLinks: <n>, orphanDocs: <n>, unlinkedMentions: <n> }`. Start here.
+     the counts `brokenLinks`, `orphanDocs`, `unlinkedMentions`, and the places:
+     `broken: [{ path, lineNumber, target }]`, `orphans: [path]`,
+     `mentions: [{ path, lineNumber, doc, snippet }]` (the first 100 of each; `limit` up
+     to 500). Start here; most questions need nothing else.
    - Backlinks for one doc →
      `@rightplace/docs.getBacklinks({ projectId, fileName })`.
    - Unlinked mentions (text citing a file that isn't wiki-linked) →
      `@rightplace/docs.getUnlinkedMentions({ projectId, folderPath, fileName })`.
-   - Re-scan to refresh the index →
-     `@rightplace/docs.scanLinks({ projectId, folderPath })`. Run this if `linkAudit`
-     or `getBacklinks` look stale.
+   - Every wiki link, working or not → `@rightplace/docs.scanLinks({ projectId, folderPath })`.
+     All of these read the files when they are called; nothing has to be refreshed first.
 
 3. **Surface findings** — group broken links by source doc; show the broken target
-   alongside a context snippet. Keep it scannable; don't paste full documents.
+   and its line. Keep it scannable; don't paste full documents.
 
 4. **Offer to fix** — on approval, `readFile` → edit the link → `writeFile`
    (path+basePath; see `create-and-edit-documents`). Do NOT auto-apply fixes.
 
 ## Notes
 
-- `linkAudit` can be slow on large libraries — warn the user if the resource has
-  many docs.
+- `linkAudit` reads every document, so it takes a while on a large library.
+- Checked: `[[wiki links]]` and `[text](other.md)` links to files of the folder, pictures
+  included. Text in code is left out. Links with a path that starts with `/` or leaves the
+  folder are not checked.
+- An orphan is no mistake by itself: a note may stand alone. Show the list, suggest where a
+  link would fit, and delete nothing. `HOME.md` is never listed.
+- Before you turn a mention into a link, read the line: a document named `Plan` is also named
+  by "the plan is to leave early". Very short names and dates are not looked for.
 - Repairs are text edits only — never `delete` or `rename` from this skill.
-- Only internal document paths are validated; external URL reachability is not
-  checked.
+- Web addresses are not checked.
