@@ -145,28 +145,4 @@ export interface DocsDataSource {
   // ── Notifications / events ──────────────────────────────────────────────
   notifyResourceContentChanged(args: { resourceId: string }): Promise<void>;
 
-  // ── Publish ─────────────────────────────────────────────────────────────
-  publishCreateSite(args: {
-    projectId: string;
-    hostname: string;
-    kind: string;
-  }): Promise<void>;
-  publishDeleteSite(args: { hostname: string }): Promise<void>;
-  publishSetAcl(args: {
-    projectId: string;
-    rows: Array<{
-      path: string;
-      mode: string;
-      password?: string;
-      handlerKind?: string;
-    }>;
-  }): Promise<void>;
-  publishGetAcl(args: { projectId: string }): Promise<
-    Array<{
-      path: string;
-      mode: string;
-      password?: string;
-      handlerKind?: string;
-    }>
-  >;
 }

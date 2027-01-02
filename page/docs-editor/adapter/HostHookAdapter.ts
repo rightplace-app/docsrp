@@ -174,21 +174,4 @@ export class HostHookAdapter implements DocsDataSource {
   notifyResourceContentChanged(args: { resourceId: string }) {
     return this.invoke<void>("@rightplace/docs.resourceContentChanged", args);
   }
-
-  // ── Publish ───────────────────────────────────────────────────────────
-  publishCreateSite(args: { projectId: string; hostname: string; kind: string }) {
-    return this.invoke<void>("@rightplace/docs.createSite", args);
-  }
-  publishDeleteSite(args: { hostname: string }) {
-    return this.invoke<void>("@rightplace/docs.deleteSite", args);
-  }
-  publishSetAcl(args: Parameters<DocsDataSource["publishSetAcl"]>[0]) {
-    return this.invoke<void>("@rightplace/docs.setAcl", args as unknown as Record<string, unknown>);
-  }
-  publishGetAcl(args: { projectId: string }) {
-    return this.invoke<Awaited<ReturnType<DocsDataSource["publishGetAcl"]>>>(
-      "@rightplace/docs.getAcl",
-      args,
-    );
-  }
 }

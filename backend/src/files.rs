@@ -569,25 +569,6 @@ pub fn resource_content_changed(ctx: &Ctx, params: Value) -> R {
     Ok(ctx.op("resource.notifyContentChanged", json!({ "resourceId": params["resourceId"], "bindingRef": binding }))?)
 }
 
-pub fn create_site(ctx: &Ctx, params: Value) -> R {
-    Ok(ctx.op("publish.createSite", json!({ "projectId": params["projectId"], "hostname": params["hostname"], "kind": params["kind"] }))?)
-}
-
-pub fn delete_site(ctx: &Ctx, params: Value) -> R {
-    Ok(ctx.op("publish.deleteSite", json!({ "hostname": params["hostname"] }))?)
-}
-
-pub fn set_acl(ctx: &Ctx, mut params: Value) -> R {
-    if let Value::Object(map) = &mut params {
-        map.remove("resourceId");
-    }
-    Ok(ctx.op("publish.setAcl", params)?)
-}
-
-pub fn get_acl(ctx: &Ctx, params: Value) -> R {
-    Ok(ctx.op("publish.getAcl", json!({ "projectId": params["projectId"] }))?)
-}
-
 /// The isolated `initResource` (`docs-ops.ts::initializeExistingRoot`).
 pub fn init_resource(ctx: &Ctx, params: Value) -> R {
     let resource_id = text(&params, "resourceId")?;

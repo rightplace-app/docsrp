@@ -94,7 +94,6 @@ export const WRITING_METHODS: ReadonlySet<string> = new Set([
   "writeFile", "writeBinary", "writeNewBinary", "writeBase64",
   "createFile", "createDocument", "createFromData", "createFolder",
   "delete", "trash", "rename", "copyFiles", "moveFiles", "pasteClipboardFiles", "settleImported",
-  "createSite", "deleteSite", "setAcl",
   "docxToMarkdown", "docxReplaceText", "docxSetParagraphText",
   "rotatePages", "merge", "split", "extractPages", "reorderPages", "deletePages",
   "addText", "addImage", "addWatermark", "addPageNumbers", "cropPages", "imagesToPdf",

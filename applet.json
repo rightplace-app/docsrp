@@ -29,7 +29,7 @@
   "name": "Docs",
   "description": "Create and edit Markdown documents, CSV spreadsheets and multi-page canvases in one library.",
   "deleteMessage": "If this Docs Applet uses an external path, deleting it only unlinks that folder from this project. The external files stay in place.",
-  "agent_instruction": "Manage markdown documents inside a docs resource. The applet mixes THREE identifier conventions — mind them: fs ops take `path`+`basePath` (absolute; basePath = configJson.folderPath from `rprp resource get <resourceId>`), graph/publish ops take `projectId` (`rprp context project`), and search/linkAudit take `resourceId` directly. File ops (path+basePath): listEntries, readFile, writeFile, createFile, createFromData (basePath + folder + items: a new Markdown file from typed items), createFolder, rename, copyFiles, moveFiles, delete. Doc-graph ops (projectId, plus folderPath for scanLinks/getUnlinkedMentions): scanLinks, getBacklinks, getUnlinkedMentions, getTags. Templates (folderPath): listTemplates, getTemplate. Publish administration (projectId): createSite, setAcl, getAcl. Content publication is performed by the explicit pub-store workflow, not private sync. Composed verbs (resourceId): searchDocs (path+text query across the resource) and linkAudit (broken/orphan-link rollup). Teardown of a published site is UI-only (no agent tool). See each skill for exact call shapes.",
+  "agent_instruction": "Manage markdown documents inside a docs resource. The applet mixes THREE identifier conventions — mind them: fs ops take `path`+`basePath` (absolute; basePath = configJson.folderPath from `rprp resource get <resourceId>`), graph ops take `projectId` (`rprp context project`), and search/linkAudit take `resourceId` directly. File ops (path+basePath): listEntries, readFile, writeFile, createFile, createFromData (basePath + folder + items: a new Markdown file from typed items), createFolder, rename, copyFiles, moveFiles, delete. Doc-graph ops (projectId, plus folderPath for scanLinks/getUnlinkedMentions): scanLinks, getBacklinks, getUnlinkedMentions, getTags. Templates (folderPath): listTemplates, getTemplate. Composed verbs (resourceId): searchDocs (path+text query across the resource) and linkAudit (broken/orphan-link rollup). See each skill for exact call shapes.",
   "author": "RightPlace Team",
   "icon": "FileText",
   "color": "#3b82f6",
@@ -89,7 +89,6 @@
     "fs:local:read",
     "fs:local:write",
     "native:capabilities",
-    "project_sync:publish",
     "filesystem:read",
     "filesystem:write",
     "filesystem:delete",
@@ -209,10 +208,6 @@
     {
       "id": "clipboard",
       "label": "Clipboard"
-    },
-    {
-      "id": "publish",
-      "label": "Publish"
     },
     {
       "id": "events",
@@ -1976,106 +1971,6 @@
       "returnsSchema": {},
       "tags": [
         "kind:action",
-        "safety:read-only"
-      ]
-    },
-    {
-      "name": "@rightplace/docs.createSite",
-      "category": "publish",
-      "permission": "docs:write",
-      "defaultEnabled": true,
-      "description": "Provision a published site for the docs resource.",
-      "handler": "backend",
-      "paramsSchema": {
-        "type": "object",
-        "properties": {
-          "projectId": {
-            "type": "string"
-          },
-          "hostname": {
-            "type": "string"
-          },
-          "kind": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "projectId",
-          "hostname",
-          "kind"
-        ],
-        "additionalProperties": false
-      },
-      "returnsSchema": {},
-      "tags": [
-        "kind:setter",
-        "safety:write"
-      ]
-    },
-    {
-      "name": "@rightplace/docs.deleteSite",
-      "category": "publish",
-      "permission": "docs:write",
-      "defaultEnabled": true,
-      "description": "Tear down a published site.",
-      "handler": "backend",
-      "paramsSchema": {
-        "type": "object",
-        "properties": {
-          "hostname": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "hostname"
-        ],
-        "additionalProperties": false
-      },
-      "returnsSchema": {},
-      "tags": [
-        "kind:setter",
-        "safety:destructive"
-      ]
-    },
-    {
-      "name": "@rightplace/docs.setAcl",
-      "category": "publish",
-      "permission": "docs:write",
-      "defaultEnabled": true,
-      "description": "Replace project ACL rows.",
-      "handler": "backend",
-      "paramsSchema": {
-        "type": "object",
-        "additionalProperties": {}
-      },
-      "returnsSchema": {},
-      "tags": [
-        "kind:setter",
-        "safety:write"
-      ]
-    },
-    {
-      "name": "@rightplace/docs.getAcl",
-      "category": "publish",
-      "permission": "docs:read",
-      "defaultEnabled": true,
-      "description": "Read current ACL rows for a project.",
-      "handler": "backend",
-      "paramsSchema": {
-        "type": "object",
-        "properties": {
-          "projectId": {
-            "type": "string"
-          }
-        },
-        "required": [
-          "projectId"
-        ],
-        "additionalProperties": false
-      },
-      "returnsSchema": {},
-      "tags": [
-        "kind:getter",
         "safety:read-only"
       ]
     },
@@ -3859,13 +3754,11 @@
     "@rightplace/docs.createFile",
     "@rightplace/docs.createFolder",
     "@rightplace/docs.createFromData",
-    "@rightplace/docs.createSite",
     "@rightplace/docs.delete",
     "@rightplace/docs.docxExtractText",
     "@rightplace/docs.docxReplaceText",
     "@rightplace/docs.docxSetParagraphText",
     "@rightplace/docs.docxToMarkdown",
-    "@rightplace/docs.getAcl",
     "@rightplace/docs.getBacklinks",
     "@rightplace/docs.getTags",
     "@rightplace/docs.getTemplate",
@@ -3878,7 +3771,6 @@
     "@rightplace/docs.rename",
     "@rightplace/docs.scanLinks",
     "@rightplace/docs.searchDocs",
-    "@rightplace/docs.setAcl",
     "@rightplace/docs.writeFile"
   ],
   "toolVersion": "2026-05-06-083846",
@@ -3990,26 +3882,6 @@
         {
           "critical": false,
           "method": "@rightplace/docs.scanLinks"
-        }
-      ]
-    },
-    {
-      "id": "publish-to-web",
-      "title": "Set up a docs website and who can see it",
-      "description": "Creates a site for publishing your docs and sets who can view it; publishing the chosen folders is done in the app. Use for \"make these notes public\", \"create a website from my docs\", \"only let my team see the published site\".",
-      "path": "skills/publish-to-web.md",
-      "requires": [
-        {
-          "critical": true,
-          "method": "@rightplace/docs.createSite"
-        },
-        {
-          "critical": false,
-          "method": "@rightplace/docs.setAcl"
-        },
-        {
-          "critical": false,
-          "method": "@rightplace/docs.getAcl"
         }
       ]
     },
