@@ -102,6 +102,18 @@ describe("docs applet.json — methods array", () => {
     expect(names).not.toContain("@rightplace/docs.bootstrap");
   });
 
+  // "Save as resource" hands the folder open in the tool to this field; without it a new empty folder is made.
+  it("takes a folder in the add form, at the place its root profile reads, and asks for none", () => {
+    const { addForm, nativeCapabilities } = manifest as unknown as {
+      addForm: { fields: { key: string; type: string; required?: boolean; nativeRootProfileId?: string }[] };
+      nativeCapabilities: { resourceFileRoots: { id: string; externalAbsolutePointer?: string }[] };
+    };
+    const field = addForm.fields.find((one) => one.type === "rp-folder-picker");
+    const root = nativeCapabilities.resourceFileRoots.find((one) => one.id === field?.nativeRootProfileId);
+    expect(root?.externalAbsolutePointer).toBe(`/${field?.key}`);
+    expect(field?.required).toBeFalsy();
+  });
+
   it("accepts explicit folder roots for backlinks and tags without changing required parameters", () => {
     const backlinks = manifest.methods.find((m) => m.name === "@rightplace/docs.getBacklinks");
     const tags = manifest.methods.find((m) => m.name === "@rightplace/docs.getTags");

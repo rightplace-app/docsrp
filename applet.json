@@ -3929,6 +3929,14 @@
   "addForm": {
     "fields": [
       {
+        "id": "folderPath",
+        "type": "rp-folder-picker",
+        "key": "folderPath",
+        "label": "Folder (optional)",
+        "placeholder": "Choose Folder",
+        "nativeRootProfileId": "docs-root"
+      },
+      {
         "id": "name-env",
         "type": "rp-name-env",
         "key": "_meta",
