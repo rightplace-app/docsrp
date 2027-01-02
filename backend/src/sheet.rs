@@ -73,7 +73,7 @@ fn empty_layout() -> Value {
     json!({ "version": 1, "colWidths": {}, "rowHeights": {}, "cellStyles": {}, "views": [], "columns": [] })
 }
 
-fn sha256_hex(text: &str) -> String {
+pub(crate) fn sha256_hex(text: &str) -> String {
     use sha2::{Digest, Sha256};
     format!("{:x}", Sha256::digest(text.as_bytes()))
 }

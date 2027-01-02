@@ -240,6 +240,9 @@ pub fn delete(ctx: &Ctx, params: Value) -> R {
     Ok(Value::Null)
 }
 
+/// The most entries one request to delete a folder can name.
+const DELETE_MOST: usize = 2000;
+
 /// What the person is asked before an agent's, or another Applet's, [`delete`] runs (`approval: "check"`).
 /// It only reads.
 pub fn check_approval(ctx: &Ctx, params: Value) -> R {
@@ -258,15 +261,41 @@ pub fn check_approval(ctx: &Ctx, params: Value) -> R {
     let Some(stat) = root.stat_if_present(&rel)? else {
         return refuse(&format!("There is no \"{rel}\" in this Docs folder."));
     };
-    let stamp = |of: &Value| format!("{}:{}", of["size"], of["modifiedAt"]);
-    let (mut items, mut state) = (vec![rel.clone()], stamp(&stat));
+    let stamp = |path: &str, of: &Value| json!([path, of["size"], of["modifiedAt"]]);
+    let (mut items, mut state) = (vec![rel.clone()], vec![stamp(&rel, &stat)]);
     let folder = stat["isDir"] == true;
     if folder {
-        let listed = root.call("listEntries", &rel, json!({ "options": {} }))?;
-        let inside: Vec<&Value> = listed.as_array().into_iter().flatten().collect();
-        items.extend(inside.iter().filter_map(|entry| Some(format!("{rel}/{}", entry["name"].as_str()?))));
-        state = inside.iter().map(|entry| format!("{} {}", entry["name"], stamp(entry))).collect::<Vec<_>>().join("\n");
+        // All of it, also below and hidden: the person sees what goes, and a change after the question stops it.
+        let mut open = vec![rel.clone()];
+        while let Some(dir) = open.pop() {
+            let listed = root.call("listEntries", &dir, json!({ "options": {} }))?;
+            let mut inside: Vec<(String, &Value)> = listed
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter_map(|entry| Some((format!("{dir}/{}", entry["name"].as_str()?), entry)))
+                .collect();
+            inside.sort_by(|a, b| a.0.cmp(&b.0));
+            if items.len() + inside.len() > DELETE_MOST {
+                return refuse(&format!("This folder holds more than {DELETE_MOST} files. Move it to the Trash, or delete smaller folders."));
+            }
+            for (path, entry) in inside {
+                state.push(stamp(&path, entry));
+                if entry["type"] == "directory" {
+                    open.push(path.clone());
+                }
+                items.push(path);
+            }
+        }
+    } else if rel.to_ascii_lowercase().ends_with(".csv") {
+        // Its formatting goes with it (`csv_files::transfer`).
+        let layout = crate::csv::json_companion(&rel);
+        if let Some(stat) = root.stat_if_present(&layout)? {
+            state.push(stamp(&layout, &stat));
+            items.push(layout);
+        }
     }
+    let state = crate::sheet::sha256_hex(&Value::Array(state).to_string());
     let name = rel.rsplit('/').next().unwrap_or(&rel);
     Ok(json!({
         "answer": "ask", "action": "delete", "actionLabel": "Delete files for good",
@@ -675,22 +704,35 @@ mod portable_import_tests {
     #[test]
     fn a_delete_for_good_is_described_to_the_person_first() {
         set_realm(Realm::Shared);
-        rp_applet_guest::testing::set_op_handler_with_details(|op, params| match (op, params["path"].as_str().unwrap_or_default()) {
+        let deep = Rc::new(RefCell::new(5));
+        let size = deep.clone();
+        rp_applet_guest::testing::set_op_handler_with_details(move |op, params| match (op, params["path"].as_str().unwrap_or_default()) {
             ("localFs.openResourceRoot", _) => Ok(json!({"rootGrantId": "g"})),
-            ("localFs.resourceRoot.stat", "a.md") => Ok(json!({"isDir": false, "size": 3, "modifiedAt": 7})),
-            ("localFs.resourceRoot.stat", "old") => Ok(json!({"isDir": true, "modifiedAt": 9})),
+            ("localFs.resourceRoot.stat", "a.md" | "plain.csv" | "Sheet.CSV") => Ok(json!({"isDir": false, "size": 3, "modifiedAt": 7})),
+            ("localFs.resourceRoot.stat", "Sheet.CSV.layout.json") => Ok(json!({"isDir": false, "size": *size.borrow(), "modifiedAt": 7})),
+            ("localFs.resourceRoot.stat", "old" | "big") => Ok(json!({"isDir": true, "modifiedAt": 9})),
             ("localFs.resourceRoot.stat", _) => Err(("failed".to_owned(), "gone".to_owned(), Some(json!({"code": "not_found"})))),
-            ("localFs.resourceRoot.listEntries", "old") => Ok(json!([{"name": "b.md", "type": "file", "size": 1, "modifiedAt": 2}])),
+            ("localFs.resourceRoot.listEntries", "old") => Ok(json!([{"name": "sub", "type": "directory", "modifiedAt": 2}, {"name": ".b", "type": "file", "size": 1, "modifiedAt": 2}])),
+            ("localFs.resourceRoot.listEntries", "old/sub") => Ok(json!([{"name": "c.md", "type": "file", "size": *size.borrow(), "modifiedAt": 2}])),
+            ("localFs.resourceRoot.listEntries", "big") => Ok(Value::Array((0..crate::files::DELETE_MOST).map(|n| json!({"name": format!("{n}.md"), "type": "file"})).collect())),
             other => panic!("the check only reads: {other:?}"),
         });
         let ask = |method: &str, path: &str| crate::files::check_approval(&ctx(), json!({"method": method, "params": {"path": path, "basePath": "/d"}, "caller": {"kind": "agent"}})).unwrap();
-        let file = ask("@rightplace/docs.delete", "/d/a.md");
-        assert_eq!((file["answer"].as_str(), file["title"].as_str(), file["state"].as_str()), (Some("ask"), Some("Delete \"a.md\""), Some("3:7")));
+        let delete = |path: &str| ask("@rightplace/docs.delete", path);
+        let file = delete("/d/a.md");
+        assert_eq!((file["answer"].as_str(), file["title"].as_str(), &file["items"]), (Some("ask"), Some("Delete \"a.md\""), &json!(["a.md"])));
         assert!(file["warning"].is_string());
-        let folder = ask("@rightplace/docs.delete", "/d/old");
-        assert_eq!(folder["items"], json!(["old", "old/b.md"]));
-        assert_eq!(folder["itemCount"], 2);
-        for refused in [ask("@rightplace/docs.delete", "/d"), ask("@rightplace/docs.delete", "/elsewhere/a.md"), ask("@rightplace/docs.delete", "/d/none.md"), ask("@rightplace/docs.trash", "/d/a.md")] {
+        // What lies deeper, and the formatting of a CSV, is named and watched too.
+        let (folder, sheet) = (delete("/d/old"), delete("/d/Sheet.CSV"));
+        assert_eq!(folder["items"], json!(["old", "old/.b", "old/sub", "old/sub/c.md"]));
+        assert_eq!(folder["itemCount"], 4);
+        assert_eq!(sheet["items"], json!(["Sheet.CSV", "Sheet.CSV.layout.json"]));
+        assert_eq!(delete("/d/plain.csv")["items"], json!(["plain.csv"]));
+        assert_eq!(delete("/d/old")["state"], folder["state"]);
+        *deep.borrow_mut() = 6;
+        assert_ne!(delete("/d/old")["state"], folder["state"]);
+        assert_ne!(delete("/d/Sheet.CSV")["state"], sheet["state"]);
+        for refused in [delete("/d"), delete("/elsewhere/a.md"), delete("/d/none.md"), delete("/d/big"), ask("@rightplace/docs.trash", "/d/a.md")] {
             assert_eq!(refused["answer"], "refuse");
         }
     }
