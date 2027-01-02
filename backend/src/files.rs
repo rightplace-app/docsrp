@@ -240,6 +240,43 @@ pub fn delete(ctx: &Ctx, params: Value) -> R {
     Ok(Value::Null)
 }
 
+/// What the person is asked before an agent's, or another Applet's, [`delete`] runs (`approval: "check"`).
+/// It only reads.
+pub fn check_approval(ctx: &Ctx, params: Value) -> R {
+    let refuse = |reason: &str| Ok(json!({ "answer": "refuse", "reason": reason }));
+    if params["method"] != "@rightplace/docs.delete" {
+        return refuse("Docs asks for nothing else.");
+    }
+    let rel = match relative(&params["params"], "path") {
+        Ok(rel) => rel,
+        Err(error) => return refuse(&error.message),
+    };
+    if rel.is_empty() {
+        return refuse("This is the Docs folder itself. It is not deleted from here.");
+    }
+    let root = Root::open(ctx)?;
+    let Some(stat) = root.stat_if_present(&rel)? else {
+        return refuse(&format!("There is no \"{rel}\" in this Docs folder."));
+    };
+    let stamp = |of: &Value| format!("{}:{}", of["size"], of["modifiedAt"]);
+    let (mut items, mut state) = (vec![rel.clone()], stamp(&stat));
+    let folder = stat["isDir"] == true;
+    if folder {
+        let listed = root.call("listEntries", &rel, json!({ "options": {} }))?;
+        let inside: Vec<&Value> = listed.as_array().into_iter().flatten().collect();
+        items.extend(inside.iter().filter_map(|entry| Some(format!("{rel}/{}", entry["name"].as_str()?))));
+        state = inside.iter().map(|entry| format!("{} {}", entry["name"], stamp(entry))).collect::<Vec<_>>().join("\n");
+    }
+    let name = rel.rsplit('/').next().unwrap_or(&rel);
+    Ok(json!({
+        "answer": "ask", "action": "delete", "actionLabel": "Delete files for good",
+        "title": if folder { format!("Delete the folder \"{name}\" and everything in it") } else { format!("Delete \"{name}\"") },
+        "items": items, "itemCount": items.len(),
+        "warning": "It is deleted for good and is not in the Trash.",
+        "state": state,
+    }))
+}
+
 pub fn trash(ctx: &Ctx, params: Value) -> R {
     if transfer(ctx, &params, "path", None, Operation::Trash)? {
         return Ok(Value::Null);
@@ -633,6 +670,29 @@ mod portable_import_tests {
 
     fn entry(name: &str, folder: bool) -> Value {
         json!({"id": format!("/d/{name}"), "name": name, "type": if folder { "folder" } else { "file" }})
+    }
+
+    #[test]
+    fn a_delete_for_good_is_described_to_the_person_first() {
+        set_realm(Realm::Shared);
+        rp_applet_guest::testing::set_op_handler_with_details(|op, params| match (op, params["path"].as_str().unwrap_or_default()) {
+            ("localFs.openResourceRoot", _) => Ok(json!({"rootGrantId": "g"})),
+            ("localFs.resourceRoot.stat", "a.md") => Ok(json!({"isDir": false, "size": 3, "modifiedAt": 7})),
+            ("localFs.resourceRoot.stat", "old") => Ok(json!({"isDir": true, "modifiedAt": 9})),
+            ("localFs.resourceRoot.stat", _) => Err(("failed".to_owned(), "gone".to_owned(), Some(json!({"code": "not_found"})))),
+            ("localFs.resourceRoot.listEntries", "old") => Ok(json!([{"name": "b.md", "type": "file", "size": 1, "modifiedAt": 2}])),
+            other => panic!("the check only reads: {other:?}"),
+        });
+        let ask = |method: &str, path: &str| crate::files::check_approval(&ctx(), json!({"method": method, "params": {"path": path, "basePath": "/d"}, "caller": {"kind": "agent"}})).unwrap();
+        let file = ask("@rightplace/docs.delete", "/d/a.md");
+        assert_eq!((file["answer"].as_str(), file["title"].as_str(), file["state"].as_str()), (Some("ask"), Some("Delete \"a.md\""), Some("3:7")));
+        assert!(file["warning"].is_string());
+        let folder = ask("@rightplace/docs.delete", "/d/old");
+        assert_eq!(folder["items"], json!(["old", "old/b.md"]));
+        assert_eq!(folder["itemCount"], 2);
+        for refused in [ask("@rightplace/docs.delete", "/d"), ask("@rightplace/docs.delete", "/elsewhere/a.md"), ask("@rightplace/docs.delete", "/d/none.md"), ask("@rightplace/docs.trash", "/d/a.md")] {
+            assert_eq!(refused["answer"], "refuse");
+        }
     }
 
     /// A dropped (imported) foreign name gets the first free lower-cased portable name; a name another

@@ -40,8 +40,9 @@ intended change before applying.
      selected, move the folder once.
    - Copy →
      `@rightplace/docs.copyFiles({ sourcePaths: [...], destDir, basePath })`.
-   - Delete a file or folder →
-     `@rightplace/docs.delete({ path, basePath })`. **Irreversible** — see guardrails.
+   - Put a file or folder in the system Trash → `@rightplace/docs.trash({ path, basePath })`. Use this unless
+     the user asked to delete it for good.
+   - Delete for good → `@rightplace/docs.delete({ path, basePath })`. **Irreversible** — see guardrails.
 
 5. **Confirm** the new state with `listEntries`.
 
@@ -50,6 +51,8 @@ intended change before applying.
 - **Only on an explicit user instruction** ("delete X", "remove the draft"). Never
   delete to "tidy up" on your own initiative.
 - Echo the exact target path back to the user before calling `delete`.
+- RightPlace asks the user each time. The call answers `approval_required` and nothing is deleted yet; after
+  their yes RightPlace runs it itself. Do not repeat the call, and never delete another way.
 - Deleting a folder removes it and everything under it.
 
 ## Notes

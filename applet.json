@@ -1643,8 +1643,9 @@
       "name": "@rightplace/docs.delete",
       "category": "files",
       "permission": "docs:write",
+      "approval": "ask",
       "defaultEnabled": true,
-      "description": "Delete a file or folder, constrained to basePath.",
+      "description": "Delete a file or folder for good, constrained to basePath. RightPlace asks the person each time an agent calls it. To keep it recoverable use `trash`.",
       "handler": "backend",
       "paramsSchema": {
         "type": "object",
@@ -1666,6 +1667,47 @@
       "tags": [
         "kind:setter",
         "safety:destructive"
+      ]
+    },
+    {
+      "name": "@rightplace/docs.checkApproval",
+      "category": "files",
+      "permission": "docs:read",
+      "approval": "check",
+      "defaultEnabled": true,
+      "description": "What a call of delete would delete, for RightPlace to ask the person about.",
+      "handler": "backend",
+      "paramsSchema": {
+        "type": "object",
+        "properties": {
+          "method": {
+            "type": "string",
+            "minLength": 1
+          },
+          "params": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": true
+          },
+          "caller": {
+            "type": "object",
+            "properties": {},
+            "required": [],
+            "additionalProperties": true
+          }
+        },
+        "required": [
+          "method",
+          "params",
+          "caller"
+        ],
+        "additionalProperties": true
+      },
+      "returnsSchema": {},
+      "tags": [
+        "kind:getter",
+        "safety:read-only"
       ]
     },
     {
@@ -3956,6 +3998,7 @@
     "@rightplace/docs.createFolder",
     "@rightplace/docs.createFromData",
     "@rightplace/docs.delete",
+    "@rightplace/docs.trash",
     "@rightplace/docs.docxExtractText",
     "@rightplace/docs.docxReplaceText",
     "@rightplace/docs.docxSetParagraphText",
